@@ -5,3 +5,5 @@ result
 decision.tsv
 bench/corpus/
 bench/results/
+__pycache__/
+*.pyc

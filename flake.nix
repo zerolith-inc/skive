@@ -30,6 +30,8 @@
               pkgs.mupdf
               pkgs.poppler-utils
               pkgs.qpdf
+              pkgs.pkg-config
+              pkgs.utf8proc
             ];
           };
         }

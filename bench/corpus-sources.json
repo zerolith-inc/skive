@@ -1,0 +1,245 @@
+{
+  "required_categories": [
+    "invoice_forms",
+    "two_column_papers",
+    "financial_tables",
+    "japanese_cjk_vertical",
+    "objstm_hybrid_xref",
+    "empty_password_encrypted",
+    "large_200_plus_pages",
+    "scanned_outlined",
+    "malformed_fuzz"
+  ],
+  "fast_target_min": 200,
+  "fast_target_max": 250,
+  "fast_category_quotas": {
+    "invoice_forms": 25,
+    "two_column_papers": 25,
+    "financial_tables": 30,
+    "japanese_cjk_vertical": 20,
+    "objstm_hybrid_xref": 30,
+    "empty_password_encrypted": 25,
+    "large_200_plus_pages": 10,
+    "scanned_outlined": 25,
+    "malformed_fuzz": 45
+  },
+  "sources": [
+    {
+      "id": "py-pdf-benchmarks",
+      "tiers": ["fast", "full"],
+      "type": "http_files",
+      "pin_in_fast": true,
+      "license": "BSD-3-Clause (benchmark manifest); arXiv/public source PDFs",
+      "default_category": "two_column_papers",
+      "files": [
+        {
+          "name": "2201.00214.pdf",
+          "url": "https://arxiv.org/pdf/2201.00214v1",
+          "sha256": "9ea7ed2fd1e4eb364ee96c089a61c71f29613c3768cdb7c41daf7314ab62ae91",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "GeoTopo.pdf",
+          "url": "https://github.com/py-pdf/sample-files/raw/80d67b91f3e28909756ca7807bbe8f43b599d12f/009-pdflatex-geotopo/GeoTopo.pdf",
+          "sha256": "a0b9242aef9b5a2c4850160cc9aaf64f5c7b8be705d6872ae28aebf5ab512540",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "2201.00151.pdf",
+          "url": "https://arxiv.org/pdf/2201.00151v1",
+          "sha256": "886051363eeb8c219bff72cf46437b2f5787bbe7f22ecbce058515549e15aed9",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "1707.09725.pdf",
+          "url": "https://arxiv.org/pdf/1707.09725v1",
+          "sha256": "15d73fe4d8abe5122d547118bdb0accb930737a7c656c9228ad4bee5a5753532",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "2201.00021.pdf",
+          "url": "https://arxiv.org/pdf/2201.00021v3",
+          "sha256": "984ace89eb23ff4cb9cd6705a191a3eeea267a6ef42d05c782a10ca97d0f579a",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "2201.00037.pdf",
+          "url": "https://arxiv.org/pdf/2201.00037v1",
+          "sha256": "a1a62e45b4e3f3c89e2a0336de29631afa7e9e712d3a268f14f3ad5e35284a20",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "2201.00069.pdf",
+          "url": "https://arxiv.org/pdf/2201.00069v1",
+          "sha256": "51ff3326533a385e57506bbcb142cda45e2cdcfa170f77c9c6f512c9e1dddbf3",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "2201.00178.pdf",
+          "url": "https://arxiv.org/pdf/2201.00178v1",
+          "sha256": "f30563de6c6973cfc6aa4670113d52855aadba7ddb006011a9978ca791f411f0",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "2201.00201.pdf",
+          "url": "https://arxiv.org/pdf/2201.00201v2",
+          "sha256": "095227891d4fcb6190f74a133c4895af73d2cedcf3676c8292fdf5915e46ed47",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "1602.06541.pdf",
+          "url": "https://arxiv.org/pdf/1602.06541v2",
+          "sha256": "8618a96fc965a31e843e6b96709e68bcbe2a825f32dc6b2ca67a4e60d38614c3",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "2201.00200.pdf",
+          "url": "https://arxiv.org/pdf/2201.00200v1",
+          "sha256": "edce7ae9870ad1608384ae40f86691566b8ce0013685496e3e4d1fda992dcac8",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "2201.00022.pdf",
+          "url": "https://arxiv.org/pdf/2201.00022v2",
+          "sha256": "c64924d5856c83bbd712aeec09cb7bbe6e4e71ef484eb6f8013aceccec015fa2",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "2201.00029.pdf",
+          "url": "https://arxiv.org/pdf/2201.00029v1",
+          "sha256": "ce6b2e656e9981ee0f4497f6638407370e603d0f7395c65e4431d3b7ddfca024",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "1601.03642.pdf",
+          "url": "https://arxiv.org/pdf/1601.03642v1",
+          "sha256": "c18ea7dc2e8d075f22ca0030e83000adc05cd4f75218c1d774564aa91b5edd94",
+          "category": "two_column_papers"
+        },
+        {
+          "name": "source2e.pdf",
+          "url": "https://github.com/latex3/latex2e/releases/download/dev-2027-06-01-0/latex-base-dev.zip",
+          "archive_member": "latex-base-dev/source2e.pdf",
+          "sha256": "33b4232d04b6bf39408eee342ddde964525461511199bf9e84f27280e6d6454c",
+          "category": "large_200_plus_pages"
+        }
+      ]
+    },
+    {
+      "id": "pdf20examples",
+      "tiers": ["fast", "full"],
+      "type": "git_repo",
+      "pin_in_fast": true,
+      "license": "PDF Association public examples",
+      "url": "https://github.com/pdf-association/pdf20examples.git",
+      "branch": "master",
+      "default_category": "objstm_hybrid_xref"
+    },
+    {
+      "id": "soumu-whitepaper",
+      "tiers": ["fast", "full"],
+      "type": "http_files",
+      "pin_in_fast": true,
+      "license": "Japan Government Standard Terms of Use (CC BY 4.0 compatible)",
+      "default_category": "japanese_cjk_vertical",
+      "files": [
+        {
+          "name": "soumu_r07_00zentai.pdf",
+          "url": "https://www.soumu.go.jp/johotsusintokei/whitepaper/ja/r07/pdf/00zentai.pdf",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "soumu_r06_00zentai.pdf",
+          "url": "https://www.soumu.go.jp/johotsusintokei/whitepaper/ja/r06/pdf/00zentai.pdf",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "soumu_r05_00zentai.pdf",
+          "url": "https://www.soumu.go.jp/johotsusintokei/whitepaper/ja/r05/pdf/00zentai.pdf",
+          "category": "japanese_cjk_vertical"
+        }
+      ]
+    },
+    {
+      "id": "killerpdf-fuzz",
+      "tiers": ["fast", "full"],
+      "type": "http_zip",
+      "license": "KillerPDF-Corpus v1.8.1 (local benchmark fetch only)",
+      "url": "https://github.com/SteveTheKiller/KillerPDF-Corpus/releases/download/v1.8.1/killerpdf-corpus-fuzz-v1.8.1.zip",
+      "archive_name": "killerpdf-corpus-fuzz-v1.8.1.zip",
+      "sha256": "8c76c46dd58c2a7bf141c741484baf5a7f0d425961f5674a28d24b3e65b0c77a",
+      "extensions": [".pdf", ".fuzz"],
+      "default_category": "malformed_fuzz"
+    },
+    {
+      "id": "tabula-java",
+      "tiers": ["fast", "full"],
+      "type": "git_sparse",
+      "license": "MIT",
+      "url": "https://github.com/tabulapdf/tabula-java.git",
+      "branch": "master",
+      "sparse_paths": ["src/test/resources/technology/tabula"],
+      "default_category": "financial_tables"
+    },
+    {
+      "id": "safedocs",
+      "tiers": ["fast", "full"],
+      "type": "git_repo",
+      "license": "Apache-2.0",
+      "url": "https://github.com/pdf-association/safedocs.git",
+      "branch": "main",
+      "default_category": "objstm_hybrid_xref"
+    },
+    {
+      "id": "qpdf",
+      "tiers": ["fast", "full"],
+      "type": "git_sparse",
+      "license": "Apache-2.0",
+      "url": "https://github.com/qpdf/qpdf.git",
+      "branch": "main",
+      "sparse_paths": ["qpdf/qtest/qpdf"],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "pdfjs-test",
+      "tiers": ["fast", "full"],
+      "type": "git_sparse",
+      "license": "Apache-2.0",
+      "url": "https://github.com/mozilla/pdf.js.git",
+      "branch": "master",
+      "sparse_paths": ["test/pdfs"],
+      "default_category": "wild_general"
+    },
+    {
+      "id": "cc-main-0000",
+      "tiers": ["full"],
+      "type": "s3_or_http_zip",
+      "license": "AWS Open Data / Common Crawl Terms (local evaluation only)",
+      "s3_uri": "s3://digitalcorpora/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/zipfiles/0000-0999/0000.zip",
+      "url": "https://downloads.digitalcorpora.org/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/zipfiles/0000-0999/0000.zip",
+      "archive_name": "cc-main-2021-31-0000.zip",
+      "provenance_s3_uri": "s3://digitalcorpora/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/metadata/cc-provenance-20230324-1k.csv",
+      "provenance_url": "https://downloads.digitalcorpora.org/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/metadata/cc-provenance-20230324-1k.csv",
+      "default_category": "wild_general"
+    },
+    {
+      "id": "verapdf-corpus",
+      "tiers": ["full"],
+      "type": "git_repo",
+      "license": "CC BY 4.0",
+      "url": "https://github.com/veraPDF/veraPDF-corpus.git",
+      "branch": "staging",
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "killerpdf-standards",
+      "tiers": ["full"],
+      "type": "http_zip",
+      "license": "KillerPDF-Corpus v1.8.1 (local benchmark fetch only)",
+      "url": "https://github.com/SteveTheKiller/KillerPDF-Corpus/releases/download/v1.8.1/killerpdf-corpus-standards-v1.8.1.zip",
+      "archive_name": "killerpdf-corpus-standards-v1.8.1.zip",
+      "sha256": "7f6347de9243d54816bd00b176c383a8e082b8e298486e455cd1c1f83227468a",
+      "default_category": "spec_compliance"
+    }
+  ]
+}

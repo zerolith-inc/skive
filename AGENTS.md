@@ -1,20 +1,30 @@
 # skive
 
-Pure Zig PDF engine (MIT) shipping native CLI, C-ABI, and `wasm32-freestanding` targets from one codebase.
+Pure Zig PDF engine (MIT) producing a native CLI, a static C-ABI library (`libskive.a`), and a `wasm32-freestanding` module from one codebase.
 
 ## Commands
 
-Run inside `nix develop`:
+Run Zig commands inside `nix develop` (pinned to Zig 0.16.0):
 
-- `zig build test` — run unit and integration tests
-- `zig build` — build native CLI (`zig-out/bin/skive`)
-- `zig build wasm` — build `wasm32-freestanding` ReleaseSmall module (`zig-out/bin/skive.wasm`)
+- `nix develop -c zig build test` runs unit and integration tests.
+- `nix develop -c zig build` builds the native CLI (`zig-out/bin/skive`).
+- `nix develop -c zig build lib` builds the C-ABI static library (`zig-out/lib/libskive.a`).
+- `nix develop -c zig build wasm` builds the `wasm32-freestanding` `ReleaseSmall` module (`zig-out/bin/skive.wasm`).
+- `nix develop -c zig build bench` builds the frozen in-process benchmark runner (`zig-out/bin/skive-bench`).
+- `python3 -m unittest scripts/test_fetch_corpus.py` tests the corpus fetcher and manifest generator.
+- `python3 scripts/fetch-corpus.py --tier fast` fetches Tier 0 plus stratified fast-loop PDFs into `bench/corpus/manifest-fast.tsv`.
+- `python3 scripts/fetch-corpus.py --tier full` fetches the full compatibility corpus (3,000+ PDFs) and writes both `manifest-fast.tsv` and `manifest-full.tsv`.
 
 ## Invariants
 
-- Keep core modules pure Zig with zero C dependencies so cross-compilation and `wasm32-freestanding` always build cleanly.
-- Keep input PDF bytes (`[]const u8`) immutable after load and share no mutable state across pages.
-- Do not report or act on performance numbers without passing the oracle correctness gate (`pdftotext`, `mutool`, `qpdf`), alternating runs (`A, B, A, B`), reporting median and range, and naming the profiled limiter.
-- Log hillclimb attempts in `decision.tsv` (gitignored), one hypothesis per commit for accepted changes.
+- Keep core modules (`src/core`, `src/crypto`, `src/filter`, `src/font`, `src/content`, `src/extract`, `src/edit`, `src/render`) pure Zig with zero C dependencies, zero OS or filesystem calls, and zero `std.Io` instance dependencies. Keep platform adapters in `src/targets/`.
+- Keep input PDFs immutable through `ByteSource` (native `mmap` slice or WASM/HTTP `read_at` with 2 MiB `BlockCache`).
+- Keep page execution lock-free via three phases: resource discovery, parallel immutable `ResourceTable` decode, and worker-owned `PageScratch` (including a 4-slot `/ObjStm` LRU) reset between pages.
+- Cap WASM allocations with a 64 MiB `BudgetAllocator`, reset the reusable arena after every request, and render in 256 px horizontal bands to stay inside Cloudflare Workers 128 MB isolate limits.
+- Emit deterministic outputs (`threads=1`, `threads=N`, and `wasm32` must match UTF-8 SHA-256) with `GroundedSpan` locators and five-class `PageTriage` for `semantics`.
+- Never edit frozen `bench/abi.zig` or `bench/` oracle rules during Arena or Hillclimb worktree runs.
+- Never report or accept performance numbers unless Gates 1 through 3 pass, `SkiveBenchStats` proves real work ran, alternating runs (`A, B, A, B...`, minimum 7 pairs) beat run-to-run noise, and a `perf` profile names the limiter.
+- Record every Arena and Hillclimb trial in gitignored `decision.tsv`. Keep one accepted hypothesis per commit.
+- Never commit PDFs into git. All corpus files live in gitignored `bench/corpus/` and are fetched from `bench/corpus-sources.json`.
 
-See [docs/architecture.md](docs/architecture.md) for module layout and architectural forks.
+See [docs/architecture.md](docs/architecture.md) for data structures, memory budgets, the four Arena forks, the four-layer oracle, and the Slice 0 through 4 plan.

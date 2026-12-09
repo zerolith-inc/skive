@@ -10,6 +10,33 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const abi_mod = b.createModule(.{
+        .root_source_file = b.path("bench/abi.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const c_api_mod = b.createModule(.{
+        .root_source_file = b.path("src/c_api.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "skive", .module = mod },
+            .{ .name = "skive_abi", .module = abi_mod },
+        },
+    });
+
+    const oracle_mod = b.createModule(.{
+        .root_source_file = b.path("bench/oracle.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "skive_abi", .module = abi_mod },
+        },
+    });
+    oracle_mod.linkSystemLibrary("libutf8proc", .{});
+
     const exe = b.addExecutable(.{
         .name = "skive",
         .root_module = b.createModule(.{
@@ -31,6 +58,36 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the skive CLI");
     run_step.dependOn(&run_cmd.step);
 
+    // Static C-ABI library: zig-out/lib/libskive.a
+    const static_lib = b.addLibrary(.{
+        .linkage = .static,
+        .name = "skive",
+        .root_module = c_api_mod,
+    });
+    const install_lib = b.addInstallArtifact(static_lib, .{});
+    const lib_step = b.step("lib", "Build static C-ABI library (libskive.a)");
+    lib_step.dependOn(&install_lib.step);
+
+    // Deterministic benchmark + oracle harness: zig-out/bin/skive-bench
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("bench/runner.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "skive", .module = mod },
+            .{ .name = "skive_abi", .module = abi_mod },
+            .{ .name = "oracle", .module = oracle_mod },
+            .{ .name = "c_api", .module = c_api_mod },
+        },
+    });
+    const bench_exe = b.addExecutable(.{
+        .name = "skive-bench",
+        .root_module = bench_mod,
+    });
+    const install_bench = b.addInstallArtifact(bench_exe, .{});
+    const bench_step = b.step("bench", "Build skive-bench harness");
+    bench_step.dependOn(&install_bench.step);
+
     const mod_tests = b.addTest(.{
         .root_module = mod,
     });
@@ -41,9 +98,33 @@ pub fn build(b: *std.Build) void {
     });
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
+    const c_api_tests = b.addTest(.{
+        .root_module = c_api_mod,
+    });
+    const run_c_api_tests = b.addRunArtifact(c_api_tests);
+
+    const abi_tests = b.addTest(.{
+        .root_module = abi_mod,
+    });
+    const run_abi_tests = b.addRunArtifact(abi_tests);
+
+    const oracle_tests = b.addTest(.{
+        .root_module = oracle_mod,
+    });
+    const run_oracle_tests = b.addRunArtifact(oracle_tests);
+
+    const bench_tests = b.addTest(.{
+        .root_module = bench_mod,
+    });
+    const run_bench_tests = b.addRunArtifact(bench_tests);
+
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
+    test_step.dependOn(&run_c_api_tests.step);
+    test_step.dependOn(&run_abi_tests.step);
+    test_step.dependOn(&run_oracle_tests.step);
+    test_step.dependOn(&run_bench_tests.step);
 
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,

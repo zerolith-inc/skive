@@ -8,23 +8,13 @@ extern "env" fn skive_host_read_at(offset: u64, dest_ptr: [*]u8, dest_len: usize
 
 /// Reusable 64 MiB `BudgetAllocator` wrapping `std.heap.wasm_allocator`
 /// to keep Cloudflare Workers isolate memory flat and bounded across requests.
+/// Core extraction functions already manage per-page `PageScratch` arenas and free
+/// every allocation on exit, so passing `wasm_budget.allocator()` directly allows
+/// `wasm_allocator` to recycle slabs between pages and across consecutive requests.
 var wasm_budget = skive.BudgetAllocator.init(
     std.heap.wasm_allocator,
     skive.BudgetAllocator.default_wasm_limit,
 );
-
-/// Reusable per-request scratch arena reset after every extraction call so peak
-/// memory stays flat across 100+ consecutive requests.
-var request_arena: std.heap.ArenaAllocator = undefined;
-var request_arena_ready: bool = false;
-
-fn getRequestArena() *std.heap.ArenaAllocator {
-    if (!request_arena_ready) {
-        request_arena = std.heap.ArenaAllocator.init(wasm_budget.allocator());
-        request_arena_ready = true;
-    }
-    return &request_arena;
-}
 
 /// Allocates `len` 8-byte aligned bytes inside the 64 MiB WASM memory budget.
 export fn skive_alloc(len: usize) ?[*]u8 {
@@ -65,50 +55,38 @@ fn wasmHostReadAt(_: *anyopaque, offset: u64, dest: []u8) anyerror!usize {
 }
 
 fn extractUtf8FromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_len: ?*usize) i32 {
-    const arena = getRequestArena();
-    defer _ = arena.reset(.free_all);
-
-    const work_alloc = arena.allocator();
-    const remaining_budget = wasm_budget.limit_bytes -| wasm_budget.current_bytes;
-
-    const res = skive.extractUtf8(work_alloc, source, .{
+    const alloc = wasm_budget.allocator();
+    var res = skive.extractUtf8(alloc, source, .{
         .threads = 1,
-        .mem_budget_bytes = remaining_budget,
+        .mem_budget_bytes = 0,
     }) catch |err| {
         return mapWasmError(err);
     };
+    defer res.deinit(alloc);
     return copyToCallerBuffer(res.utf8, out_ptr, out_len);
 }
 
 fn extractMarkdownFromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_len: ?*usize) i32 {
-    const arena = getRequestArena();
-    defer _ = arena.reset(.free_all);
-
-    const work_alloc = arena.allocator();
-    const remaining_budget = wasm_budget.limit_bytes -| wasm_budget.current_bytes;
-
-    const res = skive.extractMarkdown(work_alloc, source, .{
+    const alloc = wasm_budget.allocator();
+    var res = skive.extractMarkdown(alloc, source, .{
         .threads = 1,
-        .mem_budget_bytes = remaining_budget,
+        .mem_budget_bytes = 0,
     }) catch |err| {
         return mapWasmError(err);
     };
+    defer res.deinit(alloc);
     return copyToCallerBuffer(res.markdown, out_ptr, out_len);
 }
 
 fn extractJsonFromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_len: ?*usize) i32 {
-    const arena = getRequestArena();
-    defer _ = arena.reset(.free_all);
-
-    const work_alloc = arena.allocator();
-    const remaining_budget = wasm_budget.limit_bytes -| wasm_budget.current_bytes;
-
-    const json = skive.extractJson(work_alloc, source, .{
+    const alloc = wasm_budget.allocator();
+    const json = skive.extractJson(alloc, source, .{
         .threads = 1,
-        .mem_budget_bytes = remaining_budget,
+        .mem_budget_bytes = 0,
     }) catch |err| {
         return mapWasmError(err);
     };
+    defer alloc.free(json);
     return copyToCallerBuffer(json, out_ptr, out_len);
 }
 
@@ -157,8 +135,10 @@ export fn skive_extract_json(
     return extractJsonFromSource(skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), out_ptr, out_len);
 }
 
-/// Extracts UTF-8 text from a host-paged PDF (`skive_host_read_at`) via a 2 MiB `BlockCache`.
-export fn skive_extract_paged_utf8(
+const PagedMode = enum { utf8, markdown, json };
+
+fn extractPaged(
+    mode: PagedMode,
     pdf_len: u64,
     out_ptr: ?*?[*]u8,
     out_len: ?*usize,
@@ -167,10 +147,10 @@ export fn skive_extract_paged_utf8(
     if (out_len) |ol| ol.* = 0;
     if (pdf_len == 0) return 2;
 
-    const arena = getRequestArena();
-    defer _ = arena.reset(.free_all);
+    const alloc = wasm_budget.allocator();
+    const cache = skive.core.BlockCache.create(alloc) catch return 5;
+    defer cache.destroy(alloc);
 
-    const cache = skive.core.BlockCache.create(arena.allocator()) catch return 5;
     var dummy_ctx: u8 = 0;
     const source = skive.ByteSource{
         .paged = .{
@@ -180,14 +160,20 @@ export fn skive_extract_paged_utf8(
             .cache = cache,
         },
     };
-    const remaining_budget = wasm_budget.limit_bytes -| wasm_budget.current_bytes;
-    const res = skive.extractUtf8(arena.allocator(), source, .{
-        .threads = 1,
-        .mem_budget_bytes = remaining_budget,
-    }) catch |err| {
-        return mapWasmError(err);
+    return switch (mode) {
+        .utf8 => extractUtf8FromSource(source, out_ptr, out_len),
+        .markdown => extractMarkdownFromSource(source, out_ptr, out_len),
+        .json => extractJsonFromSource(source, out_ptr, out_len),
     };
-    return copyToCallerBuffer(res.utf8, out_ptr, out_len);
+}
+
+/// Extracts UTF-8 text from a host-paged PDF (`skive_host_read_at`) via a 2 MiB `BlockCache`.
+export fn skive_extract_paged_utf8(
+    pdf_len: u64,
+    out_ptr: ?*?[*]u8,
+    out_len: ?*usize,
+) i32 {
+    return extractPaged(.utf8, pdf_len, out_ptr, out_len);
 }
 
 /// Extracts GFM Markdown from a host-paged PDF (`skive_host_read_at`) via a 2 MiB `BlockCache`.
@@ -196,31 +182,7 @@ export fn skive_extract_paged_markdown(
     out_ptr: ?*?[*]u8,
     out_len: ?*usize,
 ) i32 {
-    if (out_ptr) |op| op.* = null;
-    if (out_len) |ol| ol.* = 0;
-    if (pdf_len == 0) return 2;
-
-    const arena = getRequestArena();
-    defer _ = arena.reset(.free_all);
-
-    const cache = skive.core.BlockCache.create(arena.allocator()) catch return 5;
-    var dummy_ctx: u8 = 0;
-    const source = skive.ByteSource{
-        .paged = .{
-            .ctx = &dummy_ctx,
-            .len = pdf_len,
-            .read_at = wasmHostReadAt,
-            .cache = cache,
-        },
-    };
-    const remaining_budget = wasm_budget.limit_bytes -| wasm_budget.current_bytes;
-    const res = skive.extractMarkdown(arena.allocator(), source, .{
-        .threads = 1,
-        .mem_budget_bytes = remaining_budget,
-    }) catch |err| {
-        return mapWasmError(err);
-    };
-    return copyToCallerBuffer(res.markdown, out_ptr, out_len);
+    return extractPaged(.markdown, pdf_len, out_ptr, out_len);
 }
 
 /// Extracts Grounded JSON from a host-paged PDF (`skive_host_read_at`) via a 2 MiB `BlockCache`.
@@ -229,31 +191,7 @@ export fn skive_extract_paged_json(
     out_ptr: ?*?[*]u8,
     out_len: ?*usize,
 ) i32 {
-    if (out_ptr) |op| op.* = null;
-    if (out_len) |ol| ol.* = 0;
-    if (pdf_len == 0) return 2;
-
-    const arena = getRequestArena();
-    defer _ = arena.reset(.free_all);
-
-    const cache = skive.core.BlockCache.create(arena.allocator()) catch return 5;
-    var dummy_ctx: u8 = 0;
-    const source = skive.ByteSource{
-        .paged = .{
-            .ctx = &dummy_ctx,
-            .len = pdf_len,
-            .read_at = wasmHostReadAt,
-            .cache = cache,
-        },
-    };
-    const remaining_budget = wasm_budget.limit_bytes -| wasm_budget.current_bytes;
-    const json = skive.extractJson(arena.allocator(), source, .{
-        .threads = 1,
-        .mem_budget_bytes = remaining_budget,
-    }) catch |err| {
-        return mapWasmError(err);
-    };
-    return copyToCallerBuffer(json, out_ptr, out_len);
+    return extractPaged(.json, pdf_len, out_ptr, out_len);
 }
 
 export fn skive_wasm_current_bytes() usize {

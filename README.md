@@ -1,29 +1,169 @@
 # skive
 
-Pure Zig PDF engine (MIT) built for a native CLI, a static C-ABI library (`libskive.a`), and small `wasm32-freestanding` modules for Cloudflare Workers and browsers.
+`skive` v0.1.0 is a pure Zig PDF engine under the MIT license. One codebase builds three outputs: a native CLI (`zig-out/bin/skive`), a static C-ABI library (`zig-out/lib/libskive.a` and `include/skive.h`), and a `wasm32-freestanding` module (`zig-out/bin/skive.wasm`, 245,122 bytes gzipped).
 
-## Goals
+## What v0.1 ships
 
-- Replace `PDFBox`, `MuPDF`, and `qpdf` with one zero-C-dependency Zig codebase.
-- Extract text, reading order, tables, `GroundedSpan` locators, and five-class `PageTriage` (`needs_ocr`) deterministically across native threads and WebAssembly.
-- Support structural editing, true content-stream redaction, and 256 px banded 2D page rendering inside Cloudflare Workers 128 MB isolate limits.
+Version 0.1.0 covers PDF container parsing, decryption, font decoding, and structured extraction across three targets:
+
+- **Container and decryption.** Parses PDF 1.0 through 2.0 with `header_offset` adjustment, ASCII XRef tables, XRef streams, hybrid `/XRefStm`, linear scan recovery, `/ObjStm` caching, and Standard Security Handler R2 through R6 empty-password decryption.
+- **Stream filters and fonts.** Decodes `FlateDecode` (11-bit bulk Inflate with tolerant footers), `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, `LZWDecode`, and SIMD PNG and TIFF predictors. Resolves text through `WinAnsi`, `MacRoman`, `Differences`, and AGL encodings, variable-length CMap and `ToUnicode` tables, static CJK CID tables (Adobe-Japan1, GB1, CNS1, and Korea1), and TrueType and CFF `cmap` and `hmtx` readers.
+- **Extraction and layout.** Runs lock-free multi-threaded UTF-8 extraction, XY-Cut++ reading order with ruled and borderless table recovery, GFM Markdown, `GroundedSpan` JSON with fixed-point bounding boxes, and five-class `PageTriage` (`born_digital`, `image_only_scan`, `vector_outlined_text`, `garbled_encoding`, and `hybrid_partial_scan`).
+- **Targets.** Keeps core modules (`src/core` through `src/extract`) pure Zig with zero C dependencies. Ships a native multi-threaded CLI, a PIE static C-ABI library (`libskive.a`) with bundled `compiler_rt`, and a `wasm32-freestanding` module capped by a 64 MiB `BudgetAllocator` and a 2 MiB `BlockCache` for host-paged PDFs.
+
+Structural editing and content-stream redaction (Slice 3) and 256 px banded 2D page rendering (Slice 4) are planned for later releases.
 
 ## Build and test
 
-Enter the Nix shell to load pinned Zig 0.16.0 and reference PDF tools (`mupdf`, `poppler-utils`, `qpdf`, `hyperfine`):
+Enter the Nix shell to load pinned Zig 0.16.0 and reference PDF tools (`mupdf`, `poppler-utils`, `qpdf`, `hyperfine`, `utf8proc`):
 
 ```sh
 nix develop
-zig build test
-zig build
-zig build lib
+zig build -Doptimize=ReleaseFast
+zig build lib -Doptimize=ReleaseFast
 zig build wasm
-zig build bench
+zig build bench -Doptimize=ReleaseFast
+zig build test
 ```
 
-## Fetch the benchmark corpus
+## Quickstart
 
-Benchmark PDFs are gitignored under `bench/corpus/` and managed via `bench/corpus-sources.json`:
+### CLI
+
+Inspect metadata, extract UTF-8 text (`\f` page delimiter), emit GFM Markdown, or emit `GroundedSpan` JSON:
+
+```sh
+zig-out/bin/skive --version
+zig-out/bin/skive info document.pdf
+zig-out/bin/skive extract --threads 4 document.pdf
+zig-out/bin/skive markdown --threads 4 document.pdf
+zig-out/bin/skive json --threads 4 document.pdf
+```
+
+### C-ABI
+
+Include `include/skive.h` and link `zig-out/lib/libskive.a` with `-lm`:
+
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include "skive.h"
+
+int extract_example(const uint8_t *pdf_bytes, size_t pdf_len) {
+	int32_t ver = skive_parse_header(pdf_bytes, pdf_len);
+	if (ver < 0) return 1;
+
+	uint8_t *out_ptr = NULL;
+	size_t out_len = 0;
+	int32_t rc = skive_extract_markdown_alloc(pdf_bytes, pdf_len, 4, &out_ptr, &out_len);
+	if (rc != SKIVE_OK) return rc;
+
+	fwrite(out_ptr, 1, out_len, stdout);
+	skive_free_buffer(out_ptr, out_len);
+	return 0;
+}
+```
+
+Compile a C caller against the static library:
+
+```sh
+cc -O2 -Iinclude scripts/verify-c-abi.c zig-out/lib/libskive.a -lm -o /tmp/skive-c-verify
+```
+
+`include/skive.h` also exports `skive_extract_utf8_alloc`, `skive_extract_json_alloc`, and `skive_bench_vtable`.
+
+### WebAssembly
+
+Instantiate `zig-out/bin/skive.wasm` with one host import, `env.skive_host_read_at(offsetBigInt, destPtr, destLen)`. Use `skive_extract_utf8`, `skive_extract_markdown`, or `skive_extract_json` for in-memory PDFs. Use `skive_extract_paged_utf8`, `skive_extract_paged_markdown`, or `skive_extract_paged_json` for large PDFs so the file stays outside WASM linear memory and streams through a 2 MiB `BlockCache`.
+
+```js
+import fs from "node:fs";
+
+let activeFd = -1;
+let instance = null;
+
+const wasmBytes = fs.readFileSync("zig-out/bin/skive.wasm");
+({ instance } = await WebAssembly.instantiate(wasmBytes, {
+	env: {
+		skive_host_read_at(offsetBig, destPtr, destLen) {
+			const buf = new Uint8Array(instance.exports.memory.buffer, destPtr >>> 0, destLen >>> 0);
+			return fs.readSync(activeFd, buf, 0, destLen >>> 0, Number(offsetBig));
+		},
+	},
+}));
+
+const ex = instance.exports;
+const filePath = "document.pdf";
+const size = fs.statSync(filePath).size;
+activeFd = fs.openSync(filePath, "r");
+
+const slots = ex.skive_alloc(8) >>> 0;
+const rc = ex.skive_extract_paged_utf8(BigInt(size), slots, slots + 4);
+const view = new DataView(ex.memory.buffer);
+const outPtr = view.getUint32(slots, true);
+const outLen = view.getUint32(slots + 4, true);
+const text = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, outPtr, outLen));
+
+ex.skive_free(outPtr, outLen);
+ex.skive_free(slots, 8);
+fs.closeSync(activeFd);
+```
+
+See [scripts/verify-wasm.mjs](scripts/verify-wasm.mjs) for a full runnable example covering all exports and leak checks (`skive_wasm_current_bytes() === 0`).
+
+## Verified v0.1 benchmarks
+
+All measurements below ran on Linux x86_64 with a 12th Gen Intel Core i5-12400 (12 logical cores), Zig 0.16.0 (`ReleaseFast` native, `ReleaseSmall` wasm32), `mutool 1.28.5`, and `pdftotext 26.11.0`.
+
+### In-process fast corpus (209 PDFs, 157.0 MiB, 4,274 pages)
+
+Measured with `zig-out/bin/skive-bench` over 7 runs (`6,689,100` glyphs extracted, `177,866,988` decompressed stream bytes, `21` `needs_ocr` pages, `30.85 MiB` peak arena):
+
+| Mode | Median | Range (min to max) | Throughput | Pages per second |
+| --- | ---: | ---: | ---: | ---: |
+| `skive` (`threads=1`) | 1,641.7 ms | 1,556.6 to 1,965.1 ms | 95.62 MB/s | 2,603.4 pages/s |
+| `skive` (`threads=4`) | 1,144.5 ms | 1,051.8 to 1,214.3 ms | 137.16 MB/s | 3,734.3 pages/s |
+
+### CLI comparison against MuPDF and Poppler
+
+The table below reports `hyperfine --shell=none` results across 7 runs on `tracemonkey.pdf` and 5 runs on `source2e.pdf` and `soumu_r07_00zentai.pdf`.
+
+| File | Command | Mean wall time | Range (min to max) | Peak RSS | Speedup versus baseline |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `tracemonkey.pdf` (14 pages, 1.0 MiB) | `skive extract --threads 1` | 19.2 ms | 16.5 to 21.7 ms | 5.2 MiB | 4.2x `mutool`, 7.6x `pdftotext` |
+| `tracemonkey.pdf` (14 pages, 1.0 MiB) | `skive extract --threads 4` | 11.6 ms | 10.0 to 12.8 ms | 8.0 MiB | 6.9x `mutool`, 12.5x `pdftotext` |
+| `tracemonkey.pdf` (14 pages, 1.0 MiB) | `mutool draw -F txt` | 80.5 ms | 77.2 to 84.4 ms | 16.6 MiB | 1.0x (`mutool`) |
+| `tracemonkey.pdf` (14 pages, 1.0 MiB) | `pdftotext` | 145.0 ms | 122.6 to 178.6 ms | 19.5 MiB | 1.0x (`pdftotext`) |
+| `source2e.pdf` (1,617 pages, 6.6 MiB) | `skive extract --threads 1` | 590.4 ms | 572.2 to 630.5 ms | 19.1 MiB | 3.6x `mutool`, 12.0x `pdftotext` |
+| `source2e.pdf` (1,617 pages, 6.6 MiB) | `skive extract --threads 4` | 300.7 ms | 263.6 to 335.4 ms | 24.9 MiB | 7.2x `mutool`, 23.6x `pdftotext` |
+| `source2e.pdf` (1,617 pages, 6.6 MiB) | `mutool draw -F txt` | 2,154.9 ms | 1,852.2 to 2,404.7 ms | 102.8 MiB | 1.0x (`mutool`) |
+| `source2e.pdf` (1,617 pages, 6.6 MiB) | `pdftotext` | 7,088.7 ms | 6,364.0 to 7,366.1 ms | 217.2 MiB | 1.0x (`pdftotext`) |
+| `soumu_r07_00zentai.pdf` (256 pages, 39.2 MiB) | `skive extract --threads 1` | 294.5 ms | 291.4 to 298.0 ms | 55.5 MiB | 17.3x `mutool`, 24.1x `pdftotext` |
+| `soumu_r07_00zentai.pdf` (256 pages, 39.2 MiB) | `skive extract --threads 4` | 169.8 ms | 156.9 to 176.2 ms | 59.2 MiB | 30.0x `mutool`, 41.9x `pdftotext` |
+| `soumu_r07_00zentai.pdf` (256 pages, 39.2 MiB) | `mutool draw -F txt` | 5,100.2 ms | 4,727.8 to 5,345.2 ms | 340.4 MiB | 1.0x (`mutool`) |
+| `soumu_r07_00zentai.pdf` (256 pages, 39.2 MiB) | `pdftotext` | 7,106.7 ms | 6,531.9 to 7,519.7 ms | 28.2 MiB | 1.0x (`pdftotext`) |
+
+### Full corpus compatibility sweep (6,416 PDFs, 2,187.2 MiB)
+
+A `ReleaseSafe` `libskive.a` driver swept all 6,416 files in `bench/corpus/manifest-full.tsv` (including 192 malformed and fuzz files) under a 64 MiB memory budget and a 20-second per-file timeout:
+
+- **Panics.** 0.
+- **Hangs or timeouts.** 0.
+- **Valid oracle page-count parity.** 6,199 of 6,224 (99.60%).
+- **Work completed.** 45,268 pages and 53,780,986 glyphs extracted in 7.87 seconds across 8 workers.
+
+### WebAssembly size, cross-target determinism, and 100-run memory proof
+
+The verification script `bash scripts/verify-targets.sh` confirmed the following results in Node.js WebAssembly:
+
+- **Module size.** `zig-out/bin/skive.wasm` (`ReleaseSmall`) is 653,411 bytes raw and 245,122 bytes gzipped (239.4 KiB, under the 250 KiB target).
+- **Cross-target determinism.** UTF-8, Markdown, and JSON outputs match SHA-256 identically across CLI (`--threads 1` and `--threads 4`), C-ABI (`threads=1`, `threads=4`, and `skive_bench_vtable`), WASM in-memory, and WASM paged on `tracemonkey.pdf`, `us-007.pdf`, `MultiColumn.pdf`, and `vertical.pdf`. UTF-8 outputs also match identically on `source2e.pdf` and `soumu_r07_00zentai.pdf`.
+- **100 consecutive runs on `source2e.pdf`.** Across 100 in-memory `skive_extract_utf8` runs (1,617 pages, 6.6 MiB), `skive_wasm_peak_bytes` stayed at 19.97 MiB, `memory.buffer.byteLength` stayed flat at 36.00 MiB from run 1 through run 100, and `skive_wasm_current_bytes` returned 0 after every call (109.49 seconds total).
+- **100 consecutive runs on `soumu_r07_00zentai.pdf`.** Across 100 paged `skive_extract_paged_utf8` runs (256 pages, 39.2 MiB), `skive_wasm_peak_bytes` stayed at 22.03 MiB, `memory.buffer.byteLength` stayed flat at 40.56 MiB from run 1 through run 100, and `skive_wasm_current_bytes` returned 0 after every call (49.57 seconds total).
+
+## Reproduce benchmarks and target checks
+
+Fetch the gitignored benchmark corpus defined in [bench/corpus-sources.json](bench/corpus-sources.json):
 
 ```sh
 python3 -m unittest scripts/test_fetch_corpus.py
@@ -31,6 +171,34 @@ python3 scripts/fetch-corpus.py --tier fast
 python3 scripts/fetch-corpus.py --tier full
 ```
 
-`--tier fast` builds `bench/corpus/manifest-fast.tsv` (209 stratified files, 157.0 MiB, covering all 9 required categories). `--tier full` adds large wild and specification suites (6,416 unique files, 2,187.2 MiB payload) and writes both `manifest-fast.tsv` and `manifest-full.tsv`.
+`--tier fast` writes `bench/corpus/manifest-fast.tsv` (209 stratified files, 157.0 MiB across all 9 categories). `--tier full` adds large wild and specification suites (6,416 unique files, 2,187.2 MiB) and writes both manifests.
 
-See [docs/architecture.md](docs/architecture.md) for the full architecture, memory budgets, parallel Arena forks, deterministic oracle, and slice roadmap.
+Run the cross-target SHA-256 and 100-run WebAssembly verification suite:
+
+```sh
+bash scripts/verify-targets.sh
+```
+
+Run the in-process benchmark runner and `hyperfine` CLI comparisons inside `nix develop`:
+
+```sh
+nix develop -c bash -c '
+	./zig-out/bin/skive-bench run \
+		--manifest bench/corpus/manifest-fast.tsv \
+		--corpus-dir bench/corpus \
+		--oracle bench/results/oracle-fast.jsonl \
+		--runs 7 --threads 1
+	./zig-out/bin/skive-bench run \
+		--manifest bench/corpus/manifest-fast.tsv \
+		--corpus-dir bench/corpus \
+		--oracle bench/results/oracle-fast.jsonl \
+		--runs 7 --threads 4
+	hyperfine --shell=none --warmup 1 --runs 5 \
+		"./zig-out/bin/skive extract --threads 1 bench/corpus/sources/py-pdf-benchmarks/source2e.pdf" \
+		"./zig-out/bin/skive extract --threads 4 bench/corpus/sources/py-pdf-benchmarks/source2e.pdf" \
+		"mutool draw -F txt -o /dev/null bench/corpus/sources/py-pdf-benchmarks/source2e.pdf" \
+		"pdftotext bench/corpus/sources/py-pdf-benchmarks/source2e.pdf -"
+'
+```
+
+See [docs/architecture.md](docs/architecture.md) for the data model, memory budgets, parallel execution phases, deterministic oracle, and slice roadmap.

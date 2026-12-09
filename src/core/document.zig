@@ -417,15 +417,28 @@ pub const Document = struct {
             .visited = visited,
         };
 
-        // Zero-copy slice for `.memory`; growing window starting at 64 KiB for `.paged`.
-        var window_size: usize = 64 * 1024;
+        // Zero-copy slice for `.memory`; stack-buffered 2 KiB window (growing on `backing_allocator`
+        // and freed immediately) for `.paged` so `scratch.allocator()` never accumulates raw windows.
+        var stack_buf: [2048]u8 = undefined;
+        var window_size: usize = stack_buf.len;
         while (true) {
-            const view = switch (self.source) {
-                .memory => |m| types.ByteView{ .bytes = m[@intCast(abs_off)..], .owned = false },
-                .paged => try self.source.sliceAt(scratch.allocator(), abs_off, window_size),
+            var heap_view: ?types.ByteView = null;
+            defer if (heap_view) |hv| hv.deinit(scratch.backing_allocator);
+
+            const slice: []const u8 = switch (self.source) {
+                .memory => |m| m[@intCast(abs_off)..],
+                .paged => blk: {
+                    if (window_size <= stack_buf.len) {
+                        const got = try self.source.readRange(abs_off, &stack_buf);
+                        break :blk stack_buf[0..got];
+                    }
+                    const hv = try self.source.sliceAt(scratch.backing_allocator, abs_off, window_size);
+                    heap_view = hv;
+                    break :blk hv.bytes;
+                },
             };
 
-            var lex = Lexer.init(view.bytes);
+            var lex = Lexer.init(slice);
             var pctx = parser_mod.ParseContext{
                 .allocator = scratch.allocator(),
                 .names = names,
@@ -434,6 +447,7 @@ pub const Document = struct {
                 .source = self.source,
                 .length_resolver = .{ .ctx = &len_ctx, .resolve = LengthCtx.resolve },
                 .decryptor = self.decryptor,
+                .copy_strings = self.source == .paged,
             };
 
             const parsed = parser_mod.parseIndirectObject(&lex, &pctx) catch |err| {

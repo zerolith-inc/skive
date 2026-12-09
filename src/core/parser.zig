@@ -45,6 +45,8 @@ pub const ParseContext = struct {
     decryptor: ?Decryptor = null,
     /// Current enclosing indirect object reference (needed by `decryptor`).
     current_obj_ref: ?ObjRef = null,
+    /// When true, copy unescaped literal strings into `allocator` instead of borrowing `lexer.input`.
+    copy_strings: bool = false,
 };
 
 pub const ParsedIndirectObject = struct {
@@ -111,7 +113,11 @@ fn parseValueFromToken(
         },
         .literal_string => |raw| {
             const unescaped = try lexer_mod.unescapeLiteralString(ctx.allocator, raw);
-            const final_bytes = try maybeDecryptString(ctx, unescaped);
+            const owned = if (ctx.copy_strings and unescaped.ptr == raw.ptr and unescaped.len > 0)
+                try ctx.allocator.dupe(u8, unescaped)
+            else
+                unescaped;
+            const final_bytes = try maybeDecryptString(ctx, owned);
             return .{ .string = .{ .bytes = final_bytes, .is_hex = false } };
         },
         .hex_string => |raw| {

@@ -17,6 +17,10 @@ pub fn main(init: std.process.Init) !void {
         try printUsage(stdout);
         return;
     }
+    if (std.mem.eql(u8, args[1], "--version") or std.mem.eql(u8, args[1], "-V")) {
+        try stdout.print("skive 0.1.0\n", .{});
+        return;
+    }
 
     const cmd = args[1];
     if (std.mem.eql(u8, cmd, "info")) {
@@ -56,13 +60,14 @@ pub fn main(init: std.process.Init) !void {
 
 fn printUsage(stdout: *Io.Writer) !void {
     try stdout.print(
-        \\skive 0.1.0 — pure Zig PDF engine
+        \\skive 0.1.0 - pure Zig PDF engine
         \\
         \\Usage:
         \\  skive info <pdf>
         \\  skive extract [--threads N] <pdf>
         \\  skive markdown [--threads N] <pdf>
         \\  skive json [--threads N] <pdf>
+        \\  skive --version
         \\
     , .{});
 }
@@ -109,9 +114,6 @@ fn runMarkdown(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const
     defer res.deinit(gpa);
 
     try stdout.writeAll(res.markdown);
-    if (res.markdown.len > 0 and res.markdown[res.markdown.len - 1] != '\n') {
-        try stdout.writeByte('\n');
-    }
 }
 
 fn runJson(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const u8, threads: u32) !void {

@@ -387,6 +387,15 @@ pub const ResourceTable = struct {
     gpa: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
     fonts: std.AutoHashMapUnmanaged(u64, font.FontMetrics) = .empty,
+    /// Packed per-page bitset: bit `p` is 1 iff page `p` has at least one visible annotation
+    /// with `/AP` or `/Subtype /Widget` (or unknown/fallback annotation requiring Phase 3 execution).
+    page_annot_bits: []const u64 = &.{},
+    page_annot_count: usize = 0,
+
+    pub inline fn pageHasTextAnnots(self: *const ResourceTable, page_idx: usize) bool {
+        if (page_idx >= self.page_annot_count) return true;
+        return (self.page_annot_bits[page_idx >> 6] & (@as(u64, 1) << @as(u6, @intCast(page_idx & 63)))) != 0;
+    }
 
     /// Phase 1 (resource discovery) + Phase 2 (decode unique font `ObjRef`s into immutable table).
     pub fn buildForDocument(doc: *const core.Document, gpa: std.mem.Allocator) anyerror!ResourceTable {
@@ -396,6 +405,16 @@ pub const ResourceTable = struct {
             .fonts = .empty,
         };
         errdefer table.deinit();
+
+        const page_count = doc.pages.len;
+        const bit_words = (page_count + 63) / 64;
+        const page_annot_bits_mut: []u64 = if (bit_words > 0) blk: {
+            const w = try table.arena.allocator().alloc(u64, bit_words);
+            @memset(w, 0);
+            break :blk w;
+        } else &.{};
+        table.page_annot_bits = page_annot_bits_mut;
+        table.page_annot_count = page_count;
 
         // Phase 1: Walk every page's `/Resources` chain and Form XObject `/Resources` (depth <= 16)
         // to collect unique indirect font `ObjRef`s.
@@ -436,36 +455,106 @@ pub const ResourceTable = struct {
             }
         }
 
-        // Discover annotation appearance resources in /ObjStm-grouped order so `ObjStmCache` does not thrash.
+        // Discover annotation appearance resources in /ObjStm-grouped order so `ObjStmCache` does not thrash,
+        // and record which pages actually have visible `/AP` or `/Widget` annotations.
         {
-            var page_refs: std.ArrayListUnmanaged(core.ObjRef) = .empty;
+            const PageRefIdx = struct {
+                ref: core.ObjRef,
+                page_idx: usize,
+            };
+            var page_refs: std.ArrayListUnmanaged(PageRefIdx) = .empty;
             defer page_refs.deinit(gpa);
             try page_refs.ensureTotalCapacity(gpa, doc.pages.len);
             for (doc.pages) |page| {
-                if (page.ref.num != 0) page_refs.appendAssumeCapacity(page.ref);
+                if (page.ref.num != 0) {
+                    page_refs.appendAssumeCapacity(.{ .ref = page.ref, .page_idx = page.index.toInt() });
+                }
             }
-            sortObjRefsByLocality(doc, page_refs.items);
-
-            var annot_refs: std.ArrayListUnmanaged(core.ObjRef) = .empty;
-            defer annot_refs.deinit(gpa);
-            var seen_annots: core.VisitedSet = .{};
-            defer seen_annots.deinit(gpa);
-
-            for (page_refs.items) |page_ref| {
-                scratch.reset();
-                try collectPageAnnotRefs(doc, &scratch, gpa, page_ref, &seen_annots, &annot_refs, &seen_res, &seen_forms, &font_refs);
+            if (page_refs.items.len > 1) {
+                std.mem.sort(PageRefIdx, page_refs.items, doc, struct {
+                    fn lt(d: *const core.Document, a: PageRefIdx, b: PageRefIdx) bool {
+                        return objSortKey(d, a.ref) < objSortKey(d, b.ref);
+                    }
+                }.lt);
             }
 
-            sortObjRefsByLocality(doc, annot_refs.items);
-            for (annot_refs.items) |aref| {
+            const AnnotPageLink = struct {
+                ref: core.ObjRef,
+                page_idx: usize,
+            };
+            var annot_links: std.ArrayListUnmanaged(AnnotPageLink) = .empty;
+            defer annot_links.deinit(gpa);
+
+            for (page_refs.items) |pr| {
                 scratch.reset();
-                const annot_val = doc.resolveObject(&scratch, aref) catch |err| switch (err) {
+                const page_val = doc.resolveObject(&scratch, pr.ref) catch |err| switch (err) {
                     error.OutOfMemory => return err,
                     else => continue,
                 };
-                if (annot_val.asDict()) |annot_dict| {
-                    try discoverAnnotDictResources(doc, &scratch, gpa, annot_dict, &seen_res, &seen_forms, &font_refs);
+                const page_dict = page_val.asDict() orelse continue;
+                const annots_entry = page_dict.get(.Annots) orelse continue;
+                const annots_val = doc.resolveIndirect(&scratch, annots_entry) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => continue,
+                };
+                const annots_arr = annots_val.asArray() orelse continue;
+
+                for (annots_arr) |annot_item| {
+                    switch (annot_item) {
+                        .indirect => |ref| {
+                            try annot_links.append(gpa, .{ .ref = ref, .page_idx = pr.page_idx });
+                        },
+                        .dict => |annot_dict| {
+                            if (try inspectAndDiscoverAnnotDict(doc, &scratch, gpa, annot_dict, &seen_res, &seen_forms, &font_refs)) {
+                                setPageAnnotBit(page_annot_bits_mut, pr.page_idx);
+                            }
+                        },
+                        else => {},
+                    }
                 }
+            }
+
+            if (annot_links.items.len > 1) {
+                std.mem.sort(AnnotPageLink, annot_links.items, doc, struct {
+                    fn lt(d: *const core.Document, a: AnnotPageLink, b: AnnotPageLink) bool {
+                        const ka = objSortKey(d, a.ref);
+                        const kb = objSortKey(d, b.ref);
+                        if (ka != kb) return ka < kb;
+                        return a.ref.toKey() < b.ref.toKey();
+                    }
+                }.lt);
+            }
+
+            var resolved_since_reset: usize = 0;
+            var i: usize = 0;
+            while (i < annot_links.items.len) {
+                const ref = annot_links.items[i].ref;
+                const key = ref.toKey();
+                var group_end = i + 1;
+                while (group_end < annot_links.items.len and annot_links.items[group_end].ref.toKey() == key) : (group_end += 1) {}
+
+                if (!doc.isLinkAnnotWithoutAp(&scratch, ref)) {
+                    resolved_since_reset += 1;
+                    if (resolved_since_reset >= 64) {
+                        scratch.reset();
+                        resolved_since_reset = 0;
+                    }
+                    const annot_val = doc.resolveObject(&scratch, ref) catch |err| switch (err) {
+                        error.OutOfMemory => return err,
+                        else => {
+                            i = group_end;
+                            continue;
+                        },
+                    };
+                    if (annot_val.asDict()) |annot_dict| {
+                        if (try inspectAndDiscoverAnnotDict(doc, &scratch, gpa, annot_dict, &seen_res, &seen_forms, &font_refs)) {
+                            for (annot_links.items[i..group_end]) |link| {
+                                setPageAnnotBit(page_annot_bits_mut, link.page_idx);
+                            }
+                        }
+                    }
+                }
+                i = group_end;
             }
         }
 
@@ -593,45 +682,16 @@ fn sortObjRefsByLocality(doc: *const core.Document, refs: []core.ObjRef) void {
     }.lt);
 }
 
-fn collectPageAnnotRefs(
-    doc: *const core.Document,
-    scratch: *core.PageScratch,
-    gpa: std.mem.Allocator,
-    page_ref: core.ObjRef,
-    seen_annots: *core.VisitedSet,
-    annot_refs: *std.ArrayListUnmanaged(core.ObjRef),
-    seen_res: *core.VisitedSet,
-    seen_forms: *core.VisitedSet,
-    font_refs: *std.AutoHashMapUnmanaged(u64, core.ObjRef),
-) anyerror!void {
-    const page_val = doc.resolveObject(scratch, page_ref) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => return,
-    };
-    const page_dict = page_val.asDict() orelse return;
-    const annots_entry = page_dict.get(.Annots) orelse return;
-    const annots_val = doc.resolveIndirect(scratch, annots_entry) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => return,
-    };
-    const annots_arr = annots_val.asArray() orelse return;
-
-    for (annots_arr) |annot_item| {
-        switch (annot_item) {
-            .indirect => |ref| {
-                if (try seen_annots.insert(gpa, ref.toKey())) {
-                    try annot_refs.append(gpa, ref);
-                }
-            },
-            .dict => |annot_dict| {
-                try discoverAnnotDictResources(doc, scratch, gpa, annot_dict, seen_res, seen_forms, font_refs);
-            },
-            else => {},
-        }
+inline fn setPageAnnotBit(bits: []u64, page_idx: usize) void {
+    const word = page_idx >> 6;
+    if (word < bits.len) {
+        bits[word] |= (@as(u64, 1) << @as(u6, @intCast(page_idx & 63)));
     }
 }
 
-fn discoverAnnotDictResources(
+/// Inspects an annotation dictionary, discovers any `/AP /N` Form XObject fonts, and returns
+/// `true` iff this annotation can emit text during Phase 3 (visible with `/AP` or `/Subtype /Widget`).
+fn inspectAndDiscoverAnnotDict(
     doc: *const core.Document,
     scratch: *core.PageScratch,
     gpa: std.mem.Allocator,
@@ -639,47 +699,52 @@ fn discoverAnnotDictResources(
     seen_res: *core.VisitedSet,
     seen_forms: *core.VisitedSet,
     font_refs: *std.AutoHashMapUnmanaged(u64, core.ObjRef),
-) anyerror!void {
+) anyerror!bool {
+    const ap_entry_opt = annot_dict.get(.AP);
+    const is_widget = annot_dict.getName(.Subtype) == .Widget;
+    if (ap_entry_opt == null and !is_widget) return false;
+
     const flags = resolveInt(doc, scratch, annot_dict.get(.F)) orelse 0;
     // Skip Hidden (bit 2 = 0x02) and NoView (bit 6 = 0x20) annotations.
-    if ((flags & 0x22) != 0) return;
+    if ((flags & 0x22) != 0) return false;
 
-    const ap_entry = annot_dict.get(.AP) orelse return;
+    const ap_entry = ap_entry_opt orelse return true;
     const ap_val = doc.resolveIndirect(scratch, ap_entry) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        else => return,
+        else => return is_widget,
     };
-    const ap_dict = ap_val.asDict() orelse return;
-    const n_entry = ap_dict.get(.N) orelse return;
+    const ap_dict = ap_val.asDict() orelse return is_widget;
+    const n_entry = ap_dict.get(.N) orelse return is_widget;
 
     var target_entry: core.Value = n_entry;
     const n_val = doc.resolveIndirect(scratch, n_entry) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        else => return,
+        else => return is_widget,
     };
     const st: core.StreamRef = switch (n_val) {
         .stream => |s| s,
         .dict => |state_dict| blk: {
-            const as_val = annot_dict.get(.AS) orelse return;
-            const as_direct = doc.resolveIndirect(scratch, as_val) catch return;
-            const as_nid = as_direct.asName() orelse return;
-            const chosen = state_dict.get(as_nid) orelse return;
+            const as_val = annot_dict.get(.AS) orelse return is_widget;
+            const as_direct = doc.resolveIndirect(scratch, as_val) catch return is_widget;
+            const as_nid = as_direct.asName() orelse return is_widget;
+            const chosen = state_dict.get(as_nid) orelse return is_widget;
             target_entry = chosen;
             const chosen_val = doc.resolveIndirect(scratch, chosen) catch |err| switch (err) {
                 error.OutOfMemory => return err,
-                else => return,
+                else => return is_widget,
             };
-            break :blk chosen_val.asStream() orelse return;
+            break :blk chosen_val.asStream() orelse return is_widget;
         },
-        else => return,
+        else => return is_widget,
     };
 
     if (target_entry == .indirect) {
-        if (!try seen_forms.insert(gpa, target_entry.indirect.toKey())) return;
+        if (!try seen_forms.insert(gpa, target_entry.indirect.toKey())) return true;
     }
     if (st.dict.get(.Resources)) |form_res| {
         try discoverResources(doc, scratch, gpa, form_res, 1, seen_res, seen_forms, font_refs);
     }
+    return true;
 }
 
 /// Decodes a PDF font dictionary (Type0/CIDFont, Type1, MMType1, TrueType, Type3) into `FontMetrics`.

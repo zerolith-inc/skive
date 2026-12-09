@@ -133,12 +133,12 @@ pub const PageTape = struct {
     ) std.mem.Allocator.Error!void {
         if (self.glyphs.len == 0) return;
 
-        // Pre-reserve an exact upper bound for non-aliased builder tapes so the hot loop
-        // avoids repeated heap reallocations.
-        const page_start = out_buf.items.len;
-        const est_max = self.utf8_bytes.len + self.glyphs.len + 1;
+        var total_utf8: usize = 0;
+        for (self.glyphs) |q| total_utf8 += q.utf8_len;
+        const est_max = total_utf8 + self.glyphs.len + 1;
         try out_buf.ensureUnusedCapacity(gpa, est_max);
 
+        const page_start = out_buf.items.len;
         var has_prev = false;
         var prev_origin_x: f32 = 0.0;
         var prev_origin_y: f32 = 0.0;
@@ -158,7 +158,7 @@ pub const PageTape = struct {
                     const dy = @abs(q.origin_y - prev_origin_y);
                     if (dy > 0.55 * max_fs) {
                         if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
-                            try out_buf.append(gpa, '\n');
+                            out_buf.appendAssumeCapacity('\n');
                             last_was_ws = true;
                         }
                     } else if (!is_ws and !last_was_ws) {
@@ -166,7 +166,7 @@ pub const PageTape = struct {
                         const ref_space = @max(q.space_width, prev_space_width);
                         const space_thresh = @max(0.20 * fs, 0.35 * ref_space);
                         if (gap > space_thresh or gap < -0.5 * max_fs) {
-                            try out_buf.append(gpa, ' ');
+                            out_buf.appendAssumeCapacity(' ');
                             last_was_ws = true;
                         }
                     }
@@ -174,13 +174,13 @@ pub const PageTape = struct {
                     const dx = @abs(q.origin_x - prev_origin_x);
                     if (dx > 0.55 * max_fs) {
                         if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
-                            try out_buf.append(gpa, '\n');
+                            out_buf.appendAssumeCapacity('\n');
                             last_was_ws = true;
                         }
                     } else if (!is_ws and !last_was_ws) {
                         const v_gap = prev_end_y - q.origin_y;
                         if (v_gap > 0.35 * fs or v_gap < -0.5 * max_fs) {
-                            try out_buf.append(gpa, ' ');
+                            out_buf.appendAssumeCapacity(' ');
                             last_was_ws = true;
                         }
                     }
@@ -189,12 +189,12 @@ pub const PageTape = struct {
 
             if (is_ws) {
                 if (!last_was_ws) {
-                    try out_buf.append(gpa, ' ');
+                    out_buf.appendAssumeCapacity(' ');
                     last_was_ws = true;
                 }
             } else {
                 const slice = q.utf8Slice(self.utf8_bytes);
-                try out_buf.appendSlice(gpa, slice);
+                out_buf.appendSliceAssumeCapacity(slice);
                 last_was_ws = false;
             }
 
@@ -308,9 +308,11 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
         pending_form_ref: ?core.ObjRef = null,
         pending_image_ref: ?core.ObjRef = null,
 
-        // Compact 64-byte index ring referencing recent non-ws glyphs in `self.glyphs`
-        // for zero-copy pseudo-bold duplicate detection.
+        // Compact index + L1-hot SoA coordinate ring referencing recent non-ws glyphs
+        // in `self.glyphs` for SIMD-accelerated zero-copy pseudo-bold duplicate detection.
         recent_indices: [recent_ring_size]u32 = undefined,
+        recent_x: [recent_ring_size]f32 = .{std.math.inf(f32)} ** recent_ring_size,
+        recent_y: [recent_ring_size]f32 = .{std.math.inf(f32)} ** recent_ring_size,
         recent_len: usize = 0,
         recent_head: usize = 0,
 
@@ -462,6 +464,8 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
                 }
                 if (take_len <= 16) {
                     self.recent_indices[self.recent_head] = quad_idx;
+                    self.recent_x[self.recent_head] = ev.origin_x;
+                    self.recent_y[self.recent_head] = ev.origin_y;
                     self.recent_head = (self.recent_head + 1) % recent_ring_size;
                     if (self.recent_len < recent_ring_size) self.recent_len += 1;
                 }
@@ -518,16 +522,29 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
             const fs: f32 = if (ev.font_size > 0.1) ev.font_size else 12.0;
             const max_disp: f32 = 0.15 * fs;
 
+            const Vec = @Vector(recent_ring_size, f32);
+            const vx: Vec = self.recent_x;
+            const vy: Vec = self.recent_y;
+            const ex: Vec = @splat(ev.origin_x);
+            const ey: Vec = @splat(ev.origin_y);
+            const md: Vec = @splat(max_disp);
+
+            const close_x = @abs(ex - vx) < md;
+            const close_y = @abs(ey - vy) < md;
+            var mask: u16 = @bitCast(close_x & close_y);
+            if (mask == 0) return false;
+
             const utf8_pool = self.utf8_bytes.items;
-            for (0..self.recent_len) |i| {
+            while (mask != 0) {
+                const i: usize = @ctz(mask);
+                mask &= mask - 1;
+                if (i >= self.recent_len) continue;
                 const prev = self.glyphs.at(self.recent_indices[i]);
                 if (prev.utf8_len != ev.utf8.len) continue;
                 if (!std.mem.eql(u8, prev.utf8Slice(utf8_pool), ev.utf8)) continue;
 
                 const dx = @abs(ev.origin_x - prev.origin_x);
                 const dy = @abs(ev.origin_y - prev.origin_y);
-                if (dx >= max_disp or dy >= max_disp) continue;
-
                 const overlap = bboxOverlapRatio(prev.bbox, ev.bbox);
                 if (overlap >= 0.85 or (dx < 0.06 * fs and dy < 0.06 * fs)) {
                     return true;

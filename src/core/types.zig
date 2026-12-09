@@ -1063,20 +1063,27 @@ pub const CachedObjStm = struct {
     }
 };
 
-/// 4-slot mini-LRU cache for decoded `/ObjStm` streams, owned by `PageScratch`.
+/// Bounded 24-slot / 8 MiB mini-LRU cache for decoded `/ObjStm` streams, owned by `PageScratch`.
 pub const ObjStmCache = struct {
-    pub const num_slots: usize = 4;
+    pub const num_slots: usize = 24;
+    pub const max_bytes: usize = 8 * 1024 * 1024;
 
     slots: [num_slots]CachedObjStm = [_]CachedObjStm{.{}} ** num_slots,
+    total_bytes: usize = 0,
     tick: u64 = 0,
     hits: u64 = 0,
     misses: u64 = 0,
     evictions: u64 = 0,
 
+    fn slotBytes(slot: CachedObjStm) usize {
+        return slot.data.len + slot.entries.len * @sizeOf(ObjStmEntry);
+    }
+
     pub fn deinit(self: *ObjStmCache, allocator: std.mem.Allocator) void {
         for (&self.slots) |*slot| {
             slot.clear(allocator);
         }
+        self.total_bytes = 0;
     }
 
     pub fn lookup(self: *ObjStmCache, objstm_num: ObjNum) ?*const CachedObjStm {
@@ -1101,6 +1108,24 @@ pub const ObjStmCache = struct {
         data: []u8,
         entries: []ObjStmEntry,
     ) *const CachedObjStm {
+        const incoming_bytes = data.len + entries.len * @sizeOf(ObjStmEntry);
+
+        // Enforce byte cap by evicting LRU slots while total_bytes + incoming_bytes > max_bytes.
+        while (self.total_bytes + incoming_bytes > max_bytes) {
+            var lru_idx: ?usize = null;
+            var min_t: u64 = std.math.maxInt(u64);
+            for (self.slots, 0..) |slot, i| {
+                if (slot.objstm_num != null and slot.last_used < min_t) {
+                    min_t = slot.last_used;
+                    lru_idx = i;
+                }
+            }
+            const idx = lru_idx orelse break;
+            self.total_bytes -|= slotBytes(self.slots[idx]);
+            self.slots[idx].clear(allocator);
+            self.evictions += 1;
+        }
+
         var victim: usize = 0;
         var min_tick: u64 = std.math.maxInt(u64);
         for (self.slots, 0..) |slot, i| {
@@ -1115,6 +1140,9 @@ pub const ObjStmCache = struct {
         }
 
         const was_occupied = self.slots[victim].objstm_num != null;
+        if (was_occupied) {
+            self.total_bytes -|= slotBytes(self.slots[victim]);
+        }
         self.slots[victim].clear(allocator);
 
         self.tick += 1;
@@ -1125,6 +1153,7 @@ pub const ObjStmCache = struct {
             .entries = entries,
             .last_used = self.tick,
         };
+        self.total_bytes += incoming_bytes;
         self.misses += 1;
         if (was_occupied) self.evictions += 1;
         return &self.slots[victim];
@@ -1370,12 +1399,13 @@ test "VisitedSet inline fast path and spill to hash map" {
     try std.testing.expectEqual(@as(usize, 65), set.count());
 }
 
-test "PageScratch resets arena while retaining 4-slot ObjStm mini-LRU" {
+test "PageScratch resets arena while retaining ObjStm mini-LRU" {
     var scratch = PageScratch.init(std.testing.allocator, null);
     defer scratch.deinit();
 
-    // Populate 4 slots + 1 eviction.
-    for (1..6) |n| {
+    // Populate all slots + 1 eviction.
+    const count_plus_one = ObjStmCache.num_slots + 1;
+    for (1..count_plus_one + 1) |n| {
         const data = try std.testing.allocator.dupe(u8, "123");
         const entries = try std.testing.allocator.alloc(ObjStmEntry, 1);
         entries[0] = .{ .obj_num = ObjNum.fromInt(@intCast(n * 10)), .rel_offset = 0 };
@@ -1389,7 +1419,7 @@ test "PageScratch resets arena while retaining 4-slot ObjStm mini-LRU" {
     }
     try std.testing.expectEqual(@as(u64, 1), scratch.objstm_cache.evictions);
     try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(1)) == null);
-    try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(5)) != null);
+    try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(@intCast(count_plus_one))) != null);
     try std.testing.expectEqual(@as(u64, 1), scratch.objstm_cache.hits);
 
     // Allocate in page arena, then reset; ObjStm cache and reusable Flate slab remain intact.
@@ -1399,7 +1429,7 @@ test "PageScratch resets arena while retaining 4-slot ObjStm mini-LRU" {
     scratch.reset();
     const s2 = try scratch.ensureFlateSlab();
     try std.testing.expectEqual(s1.ptr, s2.ptr);
-    try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(5)) != null);
+    try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(@intCast(count_plus_one))) != null);
     try std.testing.expectEqual(@as(u64, 2), scratch.objstm_cache.hits);
 
     // Verify Slice 1 Track 3A static NameId additions.

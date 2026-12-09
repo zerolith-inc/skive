@@ -164,6 +164,69 @@ pub const Document = struct {
         return PageScratch.init(backing, &self.names);
     }
 
+    /// Fast zero-allocation pre-check returning `true` only when indirect object `ref`
+    /// is proven to be a `/Subtype /Link` dictionary with no top-level `/AP` entry and no
+    /// `#XX` hex-escaped names. Any ambiguous, huge, encrypted-in-file, or non-Link object
+    /// returns `false` so callers fall back to full parsing.
+    pub fn isLinkAnnotWithoutAp(self: *const Document, scratch: *PageScratch, ref: ObjRef) bool {
+        if (ref.num >= self.xref.len) return false;
+        const entry = self.xref[ref.num];
+        switch (entry.kind) {
+            .free => return false,
+            .compressed => {
+                const objstm_num = ObjNum.fromInt(@intCast(entry.payload_a));
+                if (objstm_num == ref.objNum()) return false;
+
+                var visited: VisitedSet = .{};
+                defer visited.deinit(scratch.backing_allocator);
+                const ObjStmLoader = struct {
+                    doc: *const Document,
+                    scratch: *PageScratch,
+                    visited: *VisitedSet,
+
+                    fn load(
+                        ctx_ptr: *anyopaque,
+                        backing_alloc: std.mem.Allocator,
+                        stm_num: ObjNum,
+                    ) anyerror!objstm_mod.LoadedObjStm {
+                        const lctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
+                        const stm_entry = lctx.doc.getXRefEntry(stm_num) orelse return error.InvalidObjStm;
+                        if (stm_entry.kind != .in_file) return error.InvalidObjStm;
+                        const stm_abs = std.math.add(u64, lctx.doc.xref_offset_base, stm_entry.payload_a) catch return error.InvalidObjStm;
+                        const stm_val = try lctx.doc.parseInFileObject(lctx.scratch, &lctx.scratch.local_names, stm_abs, 1, lctx.visited);
+                        const st = stm_val.asStream() orelse return error.InvalidObjStm;
+                        const n_val = try lctx.doc.resolveIndirectInternal(lctx.scratch, &lctx.scratch.local_names, st.dict.get(.N) orelse return error.InvalidObjStm, 1, lctx.visited);
+                        const first_val = try lctx.doc.resolveIndirectInternal(lctx.scratch, &lctx.scratch.local_names, st.dict.get(.First) orelse return error.InvalidObjStm, 1, lctx.visited);
+                        const n_i64 = n_val.asInt() orelse return error.InvalidObjStm;
+                        const first_i64 = first_val.asInt() orelse return error.InvalidObjStm;
+                        if (n_i64 < 0 or first_i64 < 0) return error.InvalidObjStm;
+                        const decoded = try lctx.doc.decodeStreamToAllocator(backing_alloc, lctx.scratch, &lctx.scratch.local_names, st, 1, lctx.visited, false);
+                        return .{
+                            .data = decoded,
+                            .n = std.math.cast(u32, n_i64) orelse return error.InvalidObjStm,
+                            .first = std.math.cast(u32, first_i64) orelse return error.InvalidObjStm,
+                        };
+                    }
+                };
+                var loader = ObjStmLoader{ .doc = self, .scratch = scratch, .visited = &visited };
+                const cached = objstm_mod.getOrLoad(scratch, objstm_num, &loader, ObjStmLoader.load) catch return false;
+                const slice = objstm_mod.findObjectSlice(cached, entry.payload_b, ref.objNum()) catch return false;
+                return sliceIsLinkAnnotWithoutAp(slice);
+            },
+            .in_file => {
+                if (entry.gen != ref.gen and ref.gen != 0) return false;
+                const mem = switch (self.source) {
+                    .memory => |m| m,
+                    .paged => return false,
+                };
+                const abs_off = std.math.add(u64, self.xref_offset_base, entry.payload_a) catch return false;
+                if (abs_off >= mem.len) return false;
+                const body = skipIndirectObjHeader(mem[@intCast(abs_off)..]) orelse return false;
+                return sliceIsLinkAnnotWithoutAp(body);
+            },
+        }
+    }
+
     /// Resolves an indirect object reference `ref` into `scratch`'s arena without mutating `Document`.
     pub fn resolveObject(self: *const Document, scratch: *PageScratch, ref: ObjRef) anyerror!Value {
         var visited: VisitedSet = .{};
@@ -1511,4 +1574,127 @@ test "Document accepts stream-wrapped /Page dictionary and rebuilds XRef when st
     try std.testing.expectEqual(@as(usize, 2), doc_rec.pageCount());
     try std.testing.expect(ObjRef.eql(ObjRef.init(3, 0), doc_rec.pageMeta(PageIndex.fromInt(0)).?.ref));
     try std.testing.expect(ObjRef.eql(ObjRef.init(5, 0), doc_rec.pageMeta(PageIndex.fromInt(1)).?.ref));
+}
+
+fn skipIndirectObjHeader(slice: []const u8) ?[]const u8 {
+    var p: usize = 0;
+    while (p < slice.len and lexer_mod.isWhitespace(slice[p])) : (p += 1) {}
+    const n_start = p;
+    while (p < slice.len and slice[p] >= '0' and slice[p] <= '9') : (p += 1) {}
+    if (p == n_start) return null;
+    while (p < slice.len and lexer_mod.isWhitespace(slice[p])) : (p += 1) {}
+    const g_start = p;
+    while (p < slice.len and slice[p] >= '0' and slice[p] <= '9') : (p += 1) {}
+    if (p == g_start) return null;
+    while (p < slice.len and lexer_mod.isWhitespace(slice[p])) : (p += 1) {}
+    if (p + 3 > slice.len or !std.mem.eql(u8, slice[p .. p + 3], "obj")) return null;
+    p += 3;
+    if (p < slice.len and lexer_mod.isRegular(slice[p])) return null;
+    return slice[p..];
+}
+
+pub fn sliceIsLinkAnnotWithoutAp(slice: []const u8) bool {
+    const limit = @min(slice.len, 4096);
+    var p: usize = 0;
+    while (p < limit and lexer_mod.isWhitespace(slice[p])) : (p += 1) {}
+    if (p + 2 > limit or slice[p] != '<' or slice[p + 1] != '<') return false;
+    p += 2;
+
+    var dict_depth: usize = 1;
+    var arr_depth: usize = 0;
+    var is_link = false;
+
+    while (p < limit and dict_depth > 0) {
+        const c = slice[p];
+        switch (c) {
+            '<' => {
+                if (p + 1 < limit and slice[p + 1] == '<') {
+                    dict_depth += 1;
+                    p += 2;
+                } else {
+                    p += 1;
+                    while (p < limit and slice[p] != '>') : (p += 1) {}
+                    if (p >= limit) return false;
+                    p += 1;
+                }
+            },
+            '>' => {
+                if (p + 1 < limit and slice[p + 1] == '>') {
+                    dict_depth -= 1;
+                    p += 2;
+                } else {
+                    p += 1;
+                }
+            },
+            '[' => {
+                arr_depth += 1;
+                p += 1;
+            },
+            ']' => {
+                if (arr_depth > 0) arr_depth -= 1;
+                p += 1;
+            },
+            '(' => {
+                p += 1;
+                var paren_depth: usize = 1;
+                while (p < limit and paren_depth > 0) {
+                    const ch = slice[p];
+                    if (ch == '\\') {
+                        p += 2;
+                    } else if (ch == '(') {
+                        paren_depth += 1;
+                        p += 1;
+                    } else if (ch == ')') {
+                        paren_depth -= 1;
+                        p += 1;
+                    } else {
+                        p += 1;
+                    }
+                }
+                if (paren_depth != 0) return false;
+            },
+            '%' => {
+                p += 1;
+                while (p < limit and slice[p] != '\n' and slice[p] != '\r') : (p += 1) {}
+            },
+            '/' => {
+                p += 1;
+                const name_start = p;
+                var has_hash = false;
+                while (p < limit and lexer_mod.isRegular(slice[p])) : (p += 1) {
+                    if (slice[p] == '#') has_hash = true;
+                }
+                if (dict_depth == 1 and arr_depth == 0) {
+                    if (has_hash) return false;
+                    const name = slice[name_start..p];
+                    if (std.mem.eql(u8, name, "AP")) return false;
+                    if (std.mem.eql(u8, name, "Subtype")) {
+                        while (p < limit and lexer_mod.isWhitespace(slice[p])) : (p += 1) {}
+                        if (p >= limit or slice[p] != '/') return false;
+                        p += 1;
+                        const val_start = p;
+                        while (p < limit and lexer_mod.isRegular(slice[p])) : (p += 1) {
+                            if (slice[p] == '#') return false;
+                        }
+                        if (!std.mem.eql(u8, slice[val_start..p], "Link")) return false;
+                        is_link = true;
+                    }
+                }
+            },
+            else => {
+                p += 1;
+            },
+        }
+    }
+
+    return dict_depth == 0 and is_link;
+}
+
+test "sliceIsLinkAnnotWithoutAp accurately classifies Link, AP, hex-escape, Widget, and nested dicts" {
+    try std.testing.expect(sliceIsLinkAnnotWithoutAp("<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [1 2 3 4] /A << /S /GoTo /D (foo /AP) >> >>"));
+    try std.testing.expect(sliceIsLinkAnnotWithoutAp("  <</Subtype/Link/A<</S/URI/URI(https://example.com)>>>>"));
+    try std.testing.expect(!sliceIsLinkAnnotWithoutAp("<< /Type /Annot /Subtype /Link /AP << /N 5 0 R >> >>"));
+    try std.testing.expect(!sliceIsLinkAnnotWithoutAp("<< /Type /Annot /Subtype /Link /#41P << /N 5 0 R >> >>"));
+    try std.testing.expect(!sliceIsLinkAnnotWithoutAp("<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] >>"));
+    try std.testing.expect(!sliceIsLinkAnnotWithoutAp("<< /Type /Annot /Subtype 10 0 R >>"));
 }

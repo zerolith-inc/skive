@@ -284,7 +284,6 @@ pub fn extractUtf8(
             scratch.reset();
             const pr = try extractSinglePage(&opened.doc, &res_table, &scratch, work_alloc, page);
             defer work_alloc.free(pr.text);
-
             try final_buf.appendSlice(gpa, pr.text);
             stats.glyphs_extracted += pr.glyphs_extracted;
             if (pr.needs_ocr) stats.needs_ocr_pages += 1;
@@ -438,33 +437,33 @@ pub fn extractPageTape(
     page_idx: usize,
 ) anyerror!PageTape {
     if (page_idx >= doc.pages.len) return error.InvalidPageIndex;
-    return extractPageTapeForMeta(doc, res_table, scratch, doc.pages[page_idx]);
+    const page = doc.pages[page_idx];
+    var resolver = try PageResolver.init(doc, res_table, scratch, page);
+    var builder = TapeBuilder.init(scratch.allocator(), &resolver, text.visiblePageBox(page));
+    try runPageIntoBuilder(doc, res_table, scratch, page, &builder);
+    return builder.finish();
 }
 
-fn extractPageTapeForMeta(
+fn runPageIntoBuilder(
     doc: *const core.Document,
     res_table: *const ResourceTable,
     scratch: *core.PageScratch,
     page: core.PageMeta,
-) anyerror!PageTape {
-    var resolver = try PageResolver.init(doc, res_table, scratch, page);
-    var builder = TapeBuilder.init(scratch.allocator(), &resolver, text.visiblePageBox(page));
-
+    builder: *TapeBuilder,
+) anyerror!void {
     if (page.contents) |contents_val| {
         builder.setSourceStream(primaryContentStreamRef(contents_val, page.ref));
         const stream_bytes = try collectPageContentBytes(doc, scratch, contents_val);
         if (stream_bytes.len > 0) {
-            var exec = content.Executor(TapeBuilder).init(scratch.allocator(), &builder);
+            var exec = content.Executor(TapeBuilder).init(scratch.allocator(), builder);
             defer exec.deinit();
             try exec.execute(stream_bytes);
         }
     }
 
-    if (page.ref.num != 0) {
-        try executePageAnnotations(doc, scratch, &builder, page.ref);
+    if (page.ref.num != 0 and res_table.pageHasTextAnnots(page.index.toInt())) {
+        try executePageAnnotations(doc, scratch, builder, page.ref);
     }
-
-    return builder.finish();
 }
 
 fn primaryContentStreamRef(contents_val: core.Value, fallback: core.ObjRef) core.ObjRef {
@@ -482,12 +481,25 @@ fn extractSinglePage(
     out_alloc: std.mem.Allocator,
     page: core.PageMeta,
 ) anyerror!PageResult {
-    const tape = try extractPageTapeForMeta(doc, res_table, scratch, page);
+    var resolver = try PageResolver.init(doc, res_table, scratch, page);
+    resolver.skip_vector_forms = true;
+    var builder = TapeBuilder.init(scratch.allocator(), &resolver, text.visiblePageBox(page));
+    try runPageIntoBuilder(doc, res_table, scratch, page, &builder);
+
+    // If a page has fewer than 50 non-whitespace glyphs and skipped vector-only Form XObjects,
+    // re-run with full vector/image collection so `PageTriage` stays 100% exact.
+    if (resolver.skipped_vector_forms and builder.non_ws_glyph_count < 50) {
+        scratch.reset();
+        resolver = try PageResolver.init(doc, res_table, scratch, page);
+        builder = TapeBuilder.init(scratch.allocator(), &resolver, text.visiblePageBox(page));
+        try runPageIntoBuilder(doc, res_table, scratch, page, &builder);
+    }
+
+    const tape = try builder.finish();
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(out_alloc);
-    try tape.emitTextBody(out_alloc, &out);
-    try out.append(out_alloc, 0x0C);
+    try tape.emitText(out_alloc, &out);
 
     const triage = tape.computeTriage();
     return .{
@@ -525,11 +537,18 @@ fn executePageAnnotations(
     var need_appearances = false;
 
     for (annots_arr) |annot_item| {
+        if (annot_item == .indirect and doc.isLinkAnnotWithoutAp(scratch, annot_item.indirect)) {
+            continue;
+        }
         const annot_val = doc.resolveIndirect(scratch, annot_item) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => continue,
         };
         const annot_dict = annot_val.asDict() orelse continue;
+
+        const ap_entry_opt = annot_dict.get(.AP);
+        const is_widget = annot_dict.getName(.Subtype) == .Widget;
+        if (ap_entry_opt == null and !is_widget) continue;
 
         // Skip Hidden (bit 2 = 0x02) and NoView (bit 6 = 0x20) annotations.
         if (annot_dict.get(.F)) |f_val| {
@@ -546,7 +565,7 @@ fn executePageAnnotations(
         const glyphs_before = builder.glyphs_extracted;
         var has_ap_stream = false;
 
-        if (annot_dict.get(.AP)) |ap_entry| ap_blk: {
+        if (ap_entry_opt) |ap_entry| ap_blk: {
             const ap_val = doc.resolveIndirect(scratch, ap_entry) catch |err| switch (err) {
                 error.OutOfMemory => return err,
                 else => break :ap_blk,

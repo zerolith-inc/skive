@@ -199,14 +199,15 @@ test "ObjStm parses header, resolves by index and fallback by obj_num, and uses 
     try std.testing.expectEqual(@as(usize, 1), loader.loads);
     try std.testing.expectEqual(@as(u64, 1), scratch.objstm_cache.hits);
 
-    // Load 4 more ObjStms (2, 3, 4, 5) to trigger 1 LRU eviction (ObjStm 1 evicted).
-    for (2..6) |n| {
+    // Load `num_slots` more ObjStms to trigger 1 LRU eviction (ObjStm 1 evicted).
+    const cap = types.ObjStmCache.num_slots;
+    for (2..cap + 2) |n| {
         _ = try getOrLoad(&scratch, ObjNum.fromInt(@intCast(n)), &loader, Loader.load);
     }
-    try std.testing.expectEqual(@as(usize, 5), loader.loads);
+    try std.testing.expectEqual(@as(usize, cap + 1), loader.loads);
     try std.testing.expectEqual(@as(u64, 1), scratch.objstm_cache.evictions);
 
     // Loading ObjStm 1 again is a miss and reloads it.
     _ = try getOrLoad(&scratch, ObjNum.fromInt(1), &loader, Loader.load);
-    try std.testing.expectEqual(@as(usize, 6), loader.loads);
+    try std.testing.expectEqual(@as(usize, cap + 2), loader.loads);
 }

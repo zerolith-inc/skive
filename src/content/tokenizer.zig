@@ -3,7 +3,49 @@ const core = @import("../core/core.zig");
 
 const isWhitespace = core.lexer.isWhitespace;
 const isDelimiter = core.lexer.isDelimiter;
-const hexVal = core.lexer.hexVal;
+
+const cls_ws: u8 = 1 << 0;
+const cls_delim: u8 = 1 << 1;
+const cls_regular: u8 = 1 << 2;
+const cls_num_start: u8 = 1 << 3;
+
+const char_class: [256]u8 = blk: {
+    var tbl = [_]u8{0} ** 256;
+    for (0..256) |i| {
+        const c: u8 = @intCast(i);
+        var flags: u8 = 0;
+        const ws = switch (c) {
+            0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20 => true,
+            else => false,
+        };
+        const delim = switch (c) {
+            '(', ')', '<', '>', '[', ']', '{', '}', '/', '%' => true,
+            else => false,
+        };
+        if (ws) flags |= cls_ws;
+        if (delim) flags |= cls_delim;
+        if (!ws and !delim) flags |= cls_regular;
+        if ((c >= '0' and c <= '9') or c == '-' or c == '+' or c == '.') flags |= cls_num_start;
+        tbl[i] = flags;
+    }
+    break :blk tbl;
+};
+
+const hex_nibble_tbl: [256]u8 = blk: {
+    var tbl = [_]u8{0xFF} ** 256;
+    for ('0'..'9' + 1) |c| tbl[c] = @intCast(c - '0');
+    for ('a'..'f' + 1) |c| tbl[c] = @intCast(c - 'a' + 10);
+    for ('A'..'F' + 1) |c| tbl[c] = @intCast(c - 'A' + 10);
+    break :blk tbl;
+};
+
+inline fn isWsFast(c: u8) bool {
+    return (char_class[c] & cls_ws) != 0;
+}
+
+inline fn isRegularFast(c: u8) bool {
+    return (char_class[c] & cls_regular) != 0;
+}
 
 /// Compact operand representation for PDF content stream execution.
 pub const Operand = union(enum) {
@@ -128,12 +170,12 @@ pub const Tokenizer = struct {
         };
     }
 
-    pub fn skipWhitespaceAndComments(self: *Tokenizer) void {
+    pub inline fn skipWhitespaceAndComments(self: *Tokenizer) void {
         const data = self.input;
         var p = self.pos;
         while (p < data.len) {
             const c = data[p];
-            if (isWhitespace(c)) {
+            if (isWsFast(c)) {
                 p += 1;
             } else if (c == '%') {
                 p += 1;
@@ -159,17 +201,32 @@ pub const Tokenizer = struct {
 
     fn nextDepth(self: *Tokenizer, depth: u16) std.mem.Allocator.Error!Token {
         self.skipWhitespaceAndComments();
-        if (self.pos >= self.input.len) return .eof;
+        const data = self.input;
+        if (self.pos >= data.len) return .eof;
 
-        const c = self.input[self.pos];
+        const c = data[self.pos];
         switch (c) {
+            '0'...'9', '-', '+', '.' => {
+                const start = self.pos;
+                var p = start + 1;
+                while (p < data.len and isRegularFast(data[p])) : (p += 1) {}
+                self.pos = p;
+                const word = data[start..p];
+                if (parseFastNumber(word)) |num_op| {
+                    return .{ .operand = num_op };
+                }
+                return .{ .operator = word };
+            },
             '(' => {
-                const raw = self.scanLiteralString();
-                const s = try self.unescapeLiteralIntoPool(raw);
+                const scanned = self.scanLiteralString();
+                if (!scanned.needs_unescape) {
+                    return .{ .operand = .{ .string = scanned.raw } };
+                }
+                const s = try self.unescapeLiteralIntoPool(scanned.raw);
                 return .{ .operand = .{ .string = s } };
             },
             '<' => {
-                if (self.pos + 1 < self.input.len and self.input[self.pos + 1] == '<') {
+                if (self.pos + 1 < data.len and data[self.pos + 1] == '<') {
                     self.pos += 2;
                     if (depth >= max_nest_depth) {
                         self.skipBalancedDict();
@@ -185,7 +242,7 @@ pub const Tokenizer = struct {
             '>' => {
                 // Stray `>` or `>>` in malformed content stream: skip tolerantly.
                 self.pos += 1;
-                if (self.pos < self.input.len and self.input[self.pos] == '>') self.pos += 1;
+                if (self.pos < data.len and data[self.pos] == '>') self.pos += 1;
                 return self.nextDepth(depth);
             },
             '[' => {
@@ -203,85 +260,100 @@ pub const Tokenizer = struct {
                 return self.nextDepth(depth);
             },
             '/' => {
-                const raw = self.scanName();
-                const name = try self.unescapeNameIntoPool(raw);
+                const scanned = self.scanName();
+                if (!scanned.has_hash) {
+                    return .{ .operand = .{ .name = scanned.raw } };
+                }
+                const name = try self.unescapeNameIntoPool(scanned.raw);
                 return .{ .operand = .{ .name = name } };
             },
-            '{', '}' => {
-                // Unexpected PostScript brace delimiter: skip tolerantly.
-                self.pos += 1;
-                return self.nextDepth(depth);
-            },
-            ')' => {
+            '{', '}', ')' => {
+                // Unexpected delimiter in malformed stream: skip tolerantly.
                 self.pos += 1;
                 return self.nextDepth(depth);
             },
             else => {
                 const start = self.pos;
-                self.pos += 1;
-                while (self.pos < self.input.len and !isWhitespace(self.input[self.pos]) and !isDelimiter(self.input[self.pos])) {
-                    self.pos += 1;
+                var p = start + 1;
+                while (p < data.len and isRegularFast(data[p])) : (p += 1) {}
+                self.pos = p;
+                const word = data[start..p];
+                if (word.len == 4) {
+                    if (c == 't' and std.mem.eql(u8, word, "true")) return .{ .operand = .{ .bool_val = true } };
+                    if (c == 'n' and std.mem.eql(u8, word, "null")) return .{ .operand = .null_val };
+                } else if (word.len == 5 and c == 'f') {
+                    if (std.mem.eql(u8, word, "false")) return .{ .operand = .{ .bool_val = false } };
                 }
-                const word = self.input[start..self.pos];
-                if (parseFastNumber(word)) |num_op| {
-                    return .{ .operand = num_op };
-                }
-                if (std.mem.eql(u8, word, "true")) return .{ .operand = .{ .bool_val = true } };
-                if (std.mem.eql(u8, word, "false")) return .{ .operand = .{ .bool_val = false } };
-                if (std.mem.eql(u8, word, "null")) return .{ .operand = .null_val };
                 return .{ .operator = word };
             },
         }
     }
 
-    fn scanLiteralString(self: *Tokenizer) []const u8 {
-        self.pos += 1; // skip '('
-        const start = self.pos;
+    const ScannedLiteral = struct {
+        raw: []const u8,
+        needs_unescape: bool,
+    };
+
+    fn scanLiteralString(self: *Tokenizer) ScannedLiteral {
+        const data = self.input;
+        var p = self.pos + 1; // skip '('
+        const start = p;
         var paren_depth: usize = 1;
-        while (self.pos < self.input.len) {
-            const ch = self.input[self.pos];
-            if (ch == '\\') {
-                self.pos += 1;
-                if (self.pos < self.input.len) self.pos += 1;
-            } else if (ch == '(') {
-                paren_depth += 1;
-                self.pos += 1;
-            } else if (ch == ')') {
+        var needs_unescape = false;
+        while (p < data.len) {
+            const ch = data[p];
+            if (ch == ')') {
                 paren_depth -= 1;
                 if (paren_depth == 0) {
-                    const end = self.pos;
-                    self.pos += 1;
-                    return self.input[start..end];
+                    self.pos = p + 1;
+                    return .{ .raw = data[start..p], .needs_unescape = needs_unescape };
                 }
-                self.pos += 1;
+                p += 1;
+            } else if (ch == '\\') {
+                needs_unescape = true;
+                p += 1;
+                if (p < data.len) p += 1;
+            } else if (ch == '(') {
+                paren_depth += 1;
+                p += 1;
             } else {
-                self.pos += 1;
+                if (ch == '\r') needs_unescape = true;
+                p += 1;
             }
         }
-        return self.input[start..self.pos];
+        self.pos = p;
+        return .{ .raw = data[start..p], .needs_unescape = needs_unescape };
     }
 
     fn scanHexString(self: *Tokenizer) []const u8 {
-        self.pos += 1; // skip '<'
-        const start = self.pos;
-        while (self.pos < self.input.len) {
-            if (self.input[self.pos] == '>') {
-                const end = self.pos;
-                self.pos += 1;
-                return self.input[start..end];
+        const data = self.input;
+        var p = self.pos + 1; // skip '<'
+        const start = p;
+        while (p < data.len) : (p += 1) {
+            if (data[p] == '>') {
+                self.pos = p + 1;
+                return data[start..p];
             }
-            self.pos += 1;
         }
-        return self.input[start..self.pos];
+        self.pos = p;
+        return data[start..p];
     }
 
-    fn scanName(self: *Tokenizer) []const u8 {
-        self.pos += 1; // skip '/'
-        const start = self.pos;
-        while (self.pos < self.input.len and !isWhitespace(self.input[self.pos]) and !isDelimiter(self.input[self.pos])) {
-            self.pos += 1;
+    const ScannedName = struct {
+        raw: []const u8,
+        has_hash: bool,
+    };
+
+    fn scanName(self: *Tokenizer) ScannedName {
+        const data = self.input;
+        var p = self.pos + 1; // skip '/'
+        const start = p;
+        var has_hash = false;
+        while (p < data.len and isRegularFast(data[p])) : (p += 1) {
+            if (data[p] == '#') has_hash = true;
         }
-        return self.input[start..self.pos];
+        self.pos = p;
+        return .{ .raw = data[start..p], .has_hash = has_hash };
     }
 
     fn unescapeLiteralIntoPool(self: *Tokenizer, raw: []const u8) std.mem.Allocator.Error![]const u8 {
@@ -360,36 +432,35 @@ pub const Tokenizer = struct {
     fn decodeHexIntoPool(self: *Tokenizer, raw: []const u8) std.mem.Allocator.Error![]const u8 {
         const base = self.pools.bytes.items.len;
         try self.pools.bytes.ensureUnusedCapacity(self.pools.allocator, (raw.len + 1) / 2);
-        var high: ?u8 = null;
+        var high: u8 = 0xFF;
         for (raw) |c| {
-            if (isWhitespace(c)) continue;
-            const nib = hexVal(c) orelse continue;
-            if (high) |h| {
-                self.pools.bytes.appendAssumeCapacity((h << 4) | nib);
-                high = null;
+            const nib = hex_nibble_tbl[c];
+            if (nib == 0xFF) continue;
+            if (high != 0xFF) {
+                self.pools.bytes.appendAssumeCapacity((high << 4) | nib);
+                high = 0xFF;
             } else {
                 high = nib;
             }
         }
-        if (high) |h| {
-            self.pools.bytes.appendAssumeCapacity(h << 4);
+        if (high != 0xFF) {
+            self.pools.bytes.appendAssumeCapacity(high << 4);
         }
         return self.pools.bytes.items[base..];
     }
 
     fn unescapeNameIntoPool(self: *Tokenizer, raw: []const u8) std.mem.Allocator.Error![]const u8 {
-        if (std.mem.indexOfScalar(u8, raw, '#') == null) return raw;
         const base = self.pools.bytes.items.len;
         try self.pools.bytes.ensureUnusedCapacity(self.pools.allocator, raw.len);
         var i: usize = 0;
         while (i < raw.len) {
             if (raw[i] == '#' and i + 2 < raw.len) {
-                if (hexVal(raw[i + 1])) |hi| {
-                    if (hexVal(raw[i + 2])) |lo| {
-                        self.pools.bytes.appendAssumeCapacity((hi << 4) | lo);
-                        i += 3;
-                        continue;
-                    }
+                const hi = hex_nibble_tbl[raw[i + 1]];
+                const lo = hex_nibble_tbl[raw[i + 2]];
+                if (hi != 0xFF and lo != 0xFF) {
+                    self.pools.bytes.appendAssumeCapacity((hi << 4) | lo);
+                    i += 3;
+                    continue;
                 }
             }
             self.pools.bytes.appendAssumeCapacity(raw[i]);
@@ -399,8 +470,11 @@ pub const Tokenizer = struct {
     }
 
     fn parseArray(self: *Tokenizer, depth: u16) std.mem.Allocator.Error![]const Operand {
+        var inline_buf: [64]Operand = undefined;
+        var inline_len: usize = 0;
+        var spilled = false;
         var temp: std.ArrayListUnmanaged(Operand) = .empty;
-        defer temp.deinit(self.pools.allocator);
+        defer if (spilled) temp.deinit(self.pools.allocator);
 
         while (true) {
             self.skipWhitespaceAndComments();
@@ -412,20 +486,38 @@ pub const Tokenizer = struct {
             const tok = try self.nextDepth(depth);
             switch (tok) {
                 .eof => break,
-                .operand => |op| try temp.append(self.pools.allocator, op),
+                .operand => |op| {
+                    if (!spilled) {
+                        if (inline_len < inline_buf.len) {
+                            inline_buf[inline_len] = op;
+                            inline_len += 1;
+                        } else {
+                            try temp.ensureTotalCapacity(self.pools.allocator, inline_buf.len * 2);
+                            temp.appendSliceAssumeCapacity(&inline_buf);
+                            temp.appendAssumeCapacity(op);
+                            spilled = true;
+                        }
+                    } else {
+                        try temp.append(self.pools.allocator, op);
+                    }
+                },
                 .operator => {},
             }
         }
 
-        if (temp.items.len == 0) return &.{};
+        const slice: []const Operand = if (spilled) temp.items else inline_buf[0..inline_len];
+        if (slice.len == 0) return &.{};
         const base = self.pools.operands.items.len;
-        try self.pools.operands.appendSlice(self.pools.allocator, temp.items);
+        try self.pools.operands.appendSlice(self.pools.allocator, slice);
         return self.pools.operands.items[base..];
     }
 
     fn parseInlineDict(self: *Tokenizer, depth: u16) std.mem.Allocator.Error![]const DictPair {
+        var inline_buf: [16]DictPair = undefined;
+        var inline_len: usize = 0;
+        var spilled = false;
         var temp: std.ArrayListUnmanaged(DictPair) = .empty;
-        defer temp.deinit(self.pools.allocator);
+        defer if (spilled) temp.deinit(self.pools.allocator);
 
         while (true) {
             self.skipWhitespaceAndComments();
@@ -449,14 +541,30 @@ pub const Tokenizer = struct {
             const val_tok = try self.nextDepth(depth);
             switch (val_tok) {
                 .eof => break,
-                .operand => |val_op| try temp.append(self.pools.allocator, .{ .key = key, .val = val_op }),
+                .operand => |val_op| {
+                    const pair = DictPair{ .key = key, .val = val_op };
+                    if (!spilled) {
+                        if (inline_len < inline_buf.len) {
+                            inline_buf[inline_len] = pair;
+                            inline_len += 1;
+                        } else {
+                            try temp.ensureTotalCapacity(self.pools.allocator, inline_buf.len * 2);
+                            temp.appendSliceAssumeCapacity(&inline_buf);
+                            temp.appendAssumeCapacity(pair);
+                            spilled = true;
+                        }
+                    } else {
+                        try temp.append(self.pools.allocator, pair);
+                    }
+                },
                 .operator => {},
             }
         }
 
-        if (temp.items.len == 0) return &.{};
+        const slice: []const DictPair = if (spilled) temp.items else inline_buf[0..inline_len];
+        if (slice.len == 0) return &.{};
         const base = self.pools.pairs.items.len;
-        try self.pools.pairs.appendSlice(self.pools.allocator, temp.items);
+        try self.pools.pairs.appendSlice(self.pools.allocator, slice);
         return self.pools.pairs.items[base..];
     }
 
@@ -567,18 +675,68 @@ fn looksLikePdfContentAfter(tail: []const u8) bool {
 }
 
 /// Fast inline integer & decimal parser avoiding `std.fmt.parseFloat` on common numbers.
-pub fn parseFastNumber(slice: []const u8) ?Operand {
+pub inline fn parseFastNumber(slice: []const u8) ?Operand {
     if (slice.len == 0) return null;
     var i: usize = 0;
     var negative = false;
-    if (slice[i] == '+') {
-        i += 1;
-    } else if (slice[i] == '-') {
+    const c0 = slice[0];
+    if (c0 == '-') {
         negative = true;
-        i += 1;
+        i = 1;
+    } else if (c0 == '+') {
+        i = 1;
     }
     if (i >= slice.len) return null;
 
+    // Fast path for common <= 16-byte numbers (cannot overflow u64 / 53-bit mantissa).
+    if (slice.len - i <= 15) {
+        var int_part: u64 = 0;
+        var has_digits = false;
+        while (i < slice.len) : (i += 1) {
+            const c = slice[i];
+            if (c >= '0' and c <= '9') {
+                has_digits = true;
+                int_part = int_part * 10 + (c - '0');
+            } else if (c == '.') {
+                i += 1;
+                var frac_part: u64 = 0;
+                var frac_digits: u8 = 0;
+                while (i < slice.len) : (i += 1) {
+                    const fc = slice[i];
+                    if (fc >= '0' and fc <= '9') {
+                        has_digits = true;
+                        frac_part = frac_part * 10 + (fc - '0');
+                        frac_digits += 1;
+                    } else {
+                        return null;
+                    }
+                }
+                if (!has_digits) return null;
+                const pow10 = comptime blk: {
+                    var tbl: [16]f64 = undefined;
+                    var p: f64 = 1.0;
+                    for (&tbl) |*slot| {
+                        slot.* = p;
+                        p *= 10.0;
+                    }
+                    break :blk tbl;
+                };
+                const val = @as(f64, @floatFromInt(int_part)) + @as(f64, @floatFromInt(frac_part)) / pow10[frac_digits];
+                return .{ .real = if (negative) -val else val };
+            } else {
+                return null;
+            }
+        }
+        if (!has_digits) return null;
+        const signed: i64 = @intCast(int_part);
+        return .{ .int = if (negative) -signed else signed };
+    }
+
+    return parseSlowNumber(slice, i, negative);
+}
+
+fn parseSlowNumber(slice: []const u8, start_i: usize, negative: bool) ?Operand {
+    var i = start_i;
     var has_digits = false;
     var has_dot = false;
     var int_part: u64 = 0;

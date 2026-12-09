@@ -33,6 +33,7 @@ const CachedForm = struct {
 };
 
 const CachedXObject = union(enum) {
+    none,
     image,
     form: CachedForm,
 };
@@ -64,6 +65,11 @@ pub const PageResolver = struct {
     form_cache_bytes: usize = 0,
     /// Indirect `ObjRef` of the most recently resolved Image XObject (for `PageTape.images`).
     last_image_ref: ?core.ObjRef = null,
+    /// When true (text-only `extractUtf8` path), skips decoding and executing Form XObjects whose
+    /// explicit `/Resources` dictionary contains no `/Font`, `/XObject`, or `/Properties` entries.
+    skip_vector_forms: bool = false,
+    /// Set to true if at least one vector-only Form XObject was skipped on this page.
+    skipped_vector_forms: bool = false,
 
     pub fn init(
         doc: *const core.Document,
@@ -186,6 +192,10 @@ pub const PageResolver = struct {
         if (obj_key != 0) {
             if (self.xobj_cache.get(obj_key)) |cached| {
                 return switch (cached) {
+                    .none => blk: {
+                        self.skipped_vector_forms = true;
+                        break :blk .none;
+                    },
                     .image => blk: {
                         self.last_image_ref = obj_ref;
                         break :blk .image;
@@ -216,6 +226,27 @@ pub const PageResolver = struct {
             return .image;
         }
         if (subtype != .Form) return .none;
+
+        var resolved_form_res: ?core.DictView = null;
+        if (st.dict.get(.Resources)) |fres_val| {
+            const fres_direct = self.doc.resolveIndirect(self.scratch, fres_val) catch .null_val;
+            if (fres_direct.asDict()) |fres_dict| {
+                resolved_form_res = fres_dict;
+                // In text-only extraction (`extractUtf8`), skip decoding and executing pure vector
+                // Form XObjects whose explicit `/Resources` has no `/Font`, `/XObject`, or `/Properties`.
+                if (self.skip_vector_forms and
+                    fres_dict.get(.Font) == null and
+                    fres_dict.get(.XObject) == null and
+                    fres_dict.get(.Properties) == null)
+                {
+                    self.skipped_vector_forms = true;
+                    if (obj_key != 0 and self.xobj_cache.count() < max_form_cache_entries) {
+                        self.xobj_cache.put(self.scratch.allocator(), obj_key, .none) catch {};
+                    }
+                    return .none;
+                }
+            }
+        }
 
         const form_bytes = self.doc.decodeStream(self.scratch, st) catch |err| switch (err) {
             error.OutOfMemory, error.StreamTooLarge => return err,
@@ -261,14 +292,11 @@ pub const PageResolver = struct {
         }
 
         var token: usize = 0;
-        if (st.dict.get(.Resources)) |fres_val| {
-            const fres_direct = self.doc.resolveIndirect(self.scratch, fres_val) catch .null_val;
-            if (fres_direct.asDict()) |fres_dict| {
-                const slice = try self.scratch.allocator().alloc(core.DictView, 1);
-                slice[0] = fres_dict;
-                try self.form_scopes.append(self.scratch.allocator(), .{ .dicts = slice });
-                token = self.form_scopes.items.len; // 1-based token (`0` = inherit parent scope)
-            }
+        if (resolved_form_res) |fres_dict| {
+            const slice = try self.scratch.allocator().alloc(core.DictView, 1);
+            slice[0] = fres_dict;
+            try self.form_scopes.append(self.scratch.allocator(), .{ .dicts = slice });
+            token = self.form_scopes.items.len; // 1-based token (`0` = inherit parent scope)
         }
 
         if (obj_key != 0 and

@@ -1,6 +1,6 @@
 # skive
 
-`skive` v0.1.0 is a pure Zig PDF engine under the MIT license. One codebase builds three outputs: a native CLI (`zig-out/bin/skive`), a static C-ABI library (`zig-out/lib/libskive.a` and `include/skive.h`), and a `wasm32-freestanding` module (`zig-out/bin/skive.wasm`, 245,122 bytes gzipped).
+`skive` v0.1.0 is a pure Zig PDF engine under the MIT license. One codebase builds three outputs: a native CLI (`zig-out/bin/skive`), a static C-ABI library (`zig-out/lib/libskive.a` and `include/skive.h`), and a `wasm32-freestanding` module (`zig-out/bin/skive.wasm`, 253,934 bytes gzipped).
 
 ## What v0.1 ships
 
@@ -55,7 +55,7 @@ int extract_example(const uint8_t *pdf_bytes, size_t pdf_len) {
 
 	uint8_t *out_ptr = NULL;
 	size_t out_len = 0;
-	int32_t rc = skive_extract_markdown_alloc(pdf_bytes, pdf_len, 4, &out_ptr, &out_len);
+	int32_t rc = skive_extract_markdown_alloc(pdf_bytes, pdf_len, 4, 0, &out_ptr, &out_len);
 	if (rc != SKIVE_OK) return rc;
 
 	fwrite(out_ptr, 1, out_len, stdout);
@@ -156,10 +156,10 @@ A `ReleaseSafe` `libskive.a` driver swept all 6,416 files in `bench/corpus/manif
 
 The verification script `bash scripts/verify-targets.sh` confirmed the following results in Node.js WebAssembly:
 
-- **Module size.** `zig-out/bin/skive.wasm` (`ReleaseSmall`) is 653,411 bytes raw and 245,122 bytes gzipped (239.4 KiB, under the 250 KiB target).
-- **Cross-target determinism.** UTF-8, Markdown, and JSON outputs match SHA-256 identically across CLI (`--threads 1` and `--threads 4`), C-ABI (`threads=1`, `threads=4`, and `skive_bench_vtable`), WASM in-memory, and WASM paged on `tracemonkey.pdf`, `us-007.pdf`, `MultiColumn.pdf`, and `vertical.pdf`. UTF-8 outputs also match identically on `source2e.pdf` and `soumu_r07_00zentai.pdf`.
-- **100 consecutive runs on `source2e.pdf`.** Across 100 in-memory `skive_extract_utf8` runs (1,617 pages, 6.6 MiB), `skive_wasm_peak_bytes` stayed at 19.97 MiB, `memory.buffer.byteLength` stayed flat at 36.00 MiB from run 1 through run 100, and `skive_wasm_current_bytes` returned 0 after every call (109.49 seconds total).
-- **100 consecutive runs on `soumu_r07_00zentai.pdf`.** Across 100 paged `skive_extract_paged_utf8` runs (256 pages, 39.2 MiB), `skive_wasm_peak_bytes` stayed at 22.03 MiB, `memory.buffer.byteLength` stayed flat at 40.56 MiB from run 1 through run 100, and `skive_wasm_current_bytes` returned 0 after every call (49.57 seconds total).
+- **Module size.** `zig-out/bin/skive.wasm` (`ReleaseSmall`) is 685,633 bytes raw and 253,934 bytes gzipped (248.0 KiB, under the 250 KiB target).
+- **Cross-target determinism.** UTF-8, Markdown, and JSON outputs match SHA-256 identically across CLI (`--threads 1` and `--threads 4`), C-ABI (`threads=1`, `threads=4`, and `skive_bench_vtable`), WASM in-memory, and WASM paged on `tracemonkey.pdf`, `pr6531_2.pdf`, `us-007.pdf`, `MultiColumn.pdf`, and `vertical.pdf`. UTF-8 and Markdown outputs also match identically on `source2e.pdf` and `soumu_r07_00zentai.pdf`.
+- **Repeated runs on `source2e.pdf` (1,617 pages, 6.6 MiB).** In-memory `skive_extract_utf8` stays at 19.42 MiB `skive_wasm_peak_bytes` and flat 32.75 MiB `memory.buffer.byteLength` (0 bytes live after every call). Streaming `skive_extract_markdown` stays at 19.04 MiB peak and 37.06 MiB linear memory.
+- **Repeated runs on `soumu_r07_00zentai.pdf` (256 pages, 39.2 MiB).** Paged `skive_extract_paged_utf8` stays at 22.28 MiB `skive_wasm_peak_bytes` and flat 40.81 MiB `memory.buffer.byteLength` (0 bytes live after every call). Paged `skive_extract_paged_markdown` stays at 24.05 MiB peak and 46.81 MiB linear memory.
 
 ## Reproduce benchmarks and target checks
 

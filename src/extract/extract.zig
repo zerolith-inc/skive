@@ -89,7 +89,10 @@ pub const OpenedDocument = struct {
         opts: ExtractOptions,
     ) anyerror!OpenedDocument {
         const sdec = try allocator.create(FilterStreamDecoder);
-        errdefer allocator.destroy(sdec);
+        errdefer {
+            sdec.deinit();
+            allocator.destroy(sdec);
+        }
         sdec.* = .{
             .max_stream_bytes = opts.max_stream_bytes,
             .max_doc_bytes = opts.max_doc_decompressed_bytes,
@@ -123,6 +126,7 @@ pub const OpenedDocument = struct {
     pub fn close(self: *OpenedDocument) void {
         self.doc.close();
         if (self.crypto_adapter) |p| self.allocator.destroy(p);
+        self.stream_decoder.deinit();
         self.allocator.destroy(self.stream_decoder);
     }
 };
@@ -484,6 +488,50 @@ pub fn extractMarkdown(
         .needs_ocr_pages = owned_ocr,
         .stats = stats,
     };
+}
+
+/// Streams page-by-page Markdown text only (freeing each page's `PageLayout` immediately)
+/// so low-memory callers such as WASM avoid retaining all pages' blocks/spans/tables at once.
+pub fn extractMarkdownText(
+    gpa: std.mem.Allocator,
+    source: core.ByteSource,
+    opts: ExtractOptions,
+) anyerror![]u8 {
+    var budget = core.BudgetAllocator.init(gpa, opts.mem_budget_bytes);
+    const work_alloc = budget.allocator();
+
+    var opened = try OpenedDocument.open(work_alloc, source, opts);
+    defer opened.close();
+
+    const page_count = opened.doc.pageCount();
+    if (page_count == 0) return &.{};
+
+    var res_table = try ResourceTable.buildForDocument(&opened.doc, work_alloc);
+    defer res_table.deinit();
+
+    var doc_md: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer doc_md.deinit(work_alloc);
+
+    var scratch = opened.doc.createScratch(work_alloc);
+    defer scratch.deinit();
+
+    for (opened.doc.pages) |page| {
+        scratch.reset();
+        var item = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page);
+        defer item.page_layout.deinit(work_alloc);
+        if (item.page_layout.markdown.len > 0) {
+            if (doc_md.items.len > 0) {
+                try doc_md.appendSlice(work_alloc, "\n\n");
+            }
+            try doc_md.appendSlice(work_alloc, item.page_layout.markdown);
+        }
+    }
+
+    if (doc_md.items.len == 0) {
+        doc_md.deinit(work_alloc);
+        return &.{};
+    }
+    return doc_md.toOwnedSlice(work_alloc);
 }
 
 const PageJsonFragment = struct {
@@ -1011,8 +1059,13 @@ fn executePageContents(
         },
         .array => |arr| {
             if (arr.len == 0) return;
-            var exec = content.Executor(TapeBuilder).init(scratch.allocator(), builder);
-            defer exec.deinit();
+            const arena = scratch.allocator();
+
+            // Concatenate `/Contents` array streams separated by `\n` (ISO 32000-1 §7.7.3.3)
+            // so operands/arrays/strings spanning stream boundaries tokenize continuously,
+            // while tracking per-stream byte boundaries for exact `GroundedSpan.source_stream`.
+            var combined: std.ArrayListUnmanaged(u8) = .empty;
+            var boundaries: std.ArrayListUnmanaged(content.StreamBoundary) = .empty;
 
             for (arr) |item| {
                 const elem = resolveWithFinalRef(doc, scratch, item, page_ref) catch |err| switch (err) {
@@ -1025,10 +1078,21 @@ fn executePageContents(
                     else => continue,
                 };
                 if (decoded.len == 0) continue;
-                builder.setSourceStream(elem.ref);
-                try exec.execute(decoded);
-                if (builder.resolver.oom) return error.OutOfMemory;
+                if (combined.items.len > 0) {
+                    try combined.append(arena, '\n');
+                }
+                try combined.appendSlice(arena, decoded);
+                try boundaries.append(arena, .{
+                    .end_offset = combined.items.len,
+                    .ref = elem.ref,
+                });
             }
+            if (combined.items.len == 0) return;
+
+            var exec = content.Executor(TapeBuilder).init(arena, builder);
+            defer exec.deinit();
+            try exec.executeWithBoundaries(combined.items, boundaries.items);
+            if (builder.resolver.oom) return error.OutOfMemory;
         },
         else => {},
     }
@@ -2301,4 +2365,32 @@ test "Audit #1: extractJson streams one page at a time with bounded peak memory 
 
     try std.testing.expectEqualStrings(j_all, j_stream);
     try std.testing.expect(stream_peak < md_peak);
+}
+
+test "Round 2 review: multi-stream /Contents preserves operands spanning stream boundaries" {
+    const gpa = std.testing.allocator;
+    const s1 = "BT /F1 12 Tf 72 700 Td [(4- ORDINARIA ->Junio, )";
+    const s2 = "(EXTRAORDINARIA->SEPTIEMBRE)] TJ ET";
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll("%PDF-1.7\n");
+    try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    try w.writeAll("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> >> endobj\n");
+    try w.writeAll("3 0 obj << /Type /Page /Parent 2 0 R /Contents [5 0 R 6 0 R] >> endobj\n");
+    try w.writeAll("4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
+    try w.print("5 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ s1.len, s1 });
+    try w.print("6 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ s2.len, s2 });
+    try w.writeAll("trailer << /Size 7 /Root 1 0 R >>\n%%EOF\n");
+
+    var res = try extractUtf8(gpa, core.ByteSource.fromMemory(aw.written()), .{ .threads = 1 });
+    defer res.deinit(gpa);
+    try std.testing.expect(std.mem.indexOf(u8, res.utf8, "ORDINARIA") != null);
+    try std.testing.expect(std.mem.indexOf(u8, res.utf8, "EXTRAORDINARIA->SEPTIEMBRE") != null);
+
+    const md_text = try extractMarkdownText(gpa, core.ByteSource.fromMemory(aw.written()), .{ .threads = 1 });
+    defer gpa.free(md_text);
+    var md_full = try extractMarkdown(gpa, core.ByteSource.fromMemory(aw.written()), .{ .threads = 1 });
+    defer md_full.deinit(gpa);
+    try std.testing.expectEqualStrings(md_full.markdown, md_text);
 }

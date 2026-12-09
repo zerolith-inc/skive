@@ -69,6 +69,15 @@ pub fn extractMarkdown(
     return extract.extractMarkdown(gpa, source, opts);
 }
 
+/// Page-by-page streaming Markdown text extraction for low-memory callers (WASM).
+pub fn extractMarkdownText(
+    gpa: std.mem.Allocator,
+    source: ByteSource,
+    opts: ExtractOptions,
+) anyerror![]u8 {
+    return extract.extractMarkdownText(gpa, source, opts);
+}
+
 /// Top-level deterministic Grounded JSON extraction (zero-dependency, fixed-point bboxes).
 pub fn extractJson(
     gpa: std.mem.Allocator,

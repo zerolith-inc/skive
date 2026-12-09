@@ -18,6 +18,18 @@ pub const FilterStreamDecoder = struct {
     max_stream_bytes: usize = 64 * 1024 * 1024,
     max_doc_bytes: usize = 512 * 1024 * 1024,
     decompressed_bytes: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+    /// Reusable 256 KiB Flate slab on single-threaded/WASM targets (allocated from
+    /// caller's `BudgetAllocator` so it stays budget-tracked with zero `PT_TLS`/`.bss` bloat).
+    slab: ?[]u8 = null,
+    slab_alloc: ?std.mem.Allocator = null,
+
+    pub fn deinit(self: *FilterStreamDecoder) void {
+        if (self.slab) |s| {
+            if (self.slab_alloc) |a| a.free(s);
+            self.slab = null;
+            self.slab_alloc = null;
+        }
+    }
 
     pub fn streamDecoder(self: *FilterStreamDecoder) core.StreamDecoder {
         return .{
@@ -88,16 +100,22 @@ pub const FilterStreamDecoder = struct {
             self.max_doc_bytes - already,
         );
 
-        const FlateSlab = if (builtin.single_threaded or builtin.target.cpu.arch == .wasm32) struct {
-            var buf: [filter.flate_fast.default_slab_len]u8 = undefined;
-        } else struct {
-            threadlocal var buf: [filter.flate_fast.default_slab_len]u8 = undefined;
-        };
-
-        const out = try filter.decodePipelineWithSlab(
+        const out = if (builtin.single_threaded or builtin.target.cpu.arch == .wasm32) blk: {
+            if (self.slab == null) {
+                self.slab = try allocator.alloc(u8, filter.flate_fast.default_slab_len);
+                self.slab_alloc = allocator;
+            }
+            break :blk try filter.decodePipelineWithSlab(
+                allocator,
+                allocator,
+                self.slab.?,
+                raw_bytes,
+                steps_buf[0..step_count],
+                .{ .max_output_bytes = remaining },
+            );
+        } else try filter.decodePipelineWithScratch(
             allocator,
             allocator,
-            &FlateSlab.buf,
             raw_bytes,
             steps_buf[0..step_count],
             .{ .max_output_bytes = remaining },

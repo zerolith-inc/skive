@@ -24,6 +24,13 @@ pub const packOp = tokenizer.packOp;
 pub const max_operand_stack: usize = 64;
 pub const max_xobject_depth: u8 = 16;
 
+/// Maps byte offset ranges inside a logically concatenated multi-stream `/Contents`
+/// buffer back to the originating PDF stream `ObjRef` (ISO 32000-1 §7.7.3.3).
+pub const StreamBoundary = struct {
+    end_offset: usize,
+    ref: core.ObjRef,
+};
+
 /// Emitted for every decoded glyph (or `/ActualText` replacement) during content execution.
 pub const GlyphEvent = struct {
     /// Decoded UTF-8 slice (valid for the duration of the callback).
@@ -164,12 +171,24 @@ pub fn Executor(comptime Sink: type) type {
         }
 
         pub fn execute(self: *Self, stream_bytes: []const u8) anyerror!void {
+            return self.executeWithBoundaries(stream_bytes, &.{});
+        }
+
+        pub fn executeWithBoundaries(
+            self: *Self,
+            stream_bytes: []const u8,
+            boundaries: []const StreamBoundary,
+        ) anyerror!void {
             var pools = ScratchPools.init(self.allocator);
             defer pools.deinit();
 
             var tok = Tokenizer.init(stream_bytes, &pools);
             var stack: [max_operand_stack]Operand = undefined;
             var sp: usize = 0;
+            var b_idx: usize = 0;
+            if (boundaries.len > 0 and @hasDecl(Sink, "setSourceStream")) {
+                self.sink.setSourceStream(boundaries[0].ref);
+            }
 
             while (true) {
                 const t = try tok.next();
@@ -186,6 +205,12 @@ pub fn Executor(comptime Sink: type) type {
                         }
                     },
                     .operator => |op_str| {
+                        if (boundaries.len > 0 and @hasDecl(Sink, "setSourceStream")) {
+                            while (b_idx + 1 < boundaries.len and tok.pos > boundaries[b_idx].end_offset) {
+                                b_idx += 1;
+                            }
+                            self.sink.setSourceStream(boundaries[b_idx].ref);
+                        }
                         const ops = stack[0..sp];
                         sp = 0;
                         try self.dispatchOp(op_str, ops, &tok);

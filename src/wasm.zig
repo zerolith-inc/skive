@@ -76,14 +76,14 @@ fn extractUtf8FromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_len: ?
 
 fn extractMarkdownFromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_len: ?*usize) i32 {
     const alloc = wasm_budget.allocator();
-    var res = skive.extractMarkdown(alloc, source, .{
+    var md = skive.extractMarkdownText(alloc, source, .{
         .threads = 1,
         .mem_budget_bytes = 0,
     }) catch |err| {
         return mapWasmError(err);
     };
-    defer res.deinit(alloc);
-    return transferToCaller(alloc, &res.markdown, out_ptr, out_len);
+    defer if (md.len > 0) alloc.free(md);
+    return transferToCaller(alloc, &md, out_ptr, out_len);
 }
 
 fn extractJsonFromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_len: ?*usize) i32 {

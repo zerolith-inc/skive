@@ -169,9 +169,9 @@ pub const CryptoAdapter = struct {
             }
         }
 
-        const v_i64 = resolveInt(doc, &scratch, enc_dict.get(.V)) orelse 0;
-        const r_i64 = resolveInt(doc, &scratch, enc_dict.get(.R)) orelse return error.InvalidPdf;
-        const p_i64 = resolveInt(doc, &scratch, enc_dict.get(.P)) orelse -4;
+        const v_i64 = (try resolveInt(doc, &scratch, enc_dict.get(.V))) orelse 0;
+        const r_i64 = (try resolveInt(doc, &scratch, enc_dict.get(.R))) orelse return error.InvalidPdf;
+        const p_i64 = (try resolveInt(doc, &scratch, enc_dict.get(.P))) orelse -4;
         if (v_i64 < 0 or r_i64 < 0) return error.UnsupportedEncryption;
 
         const v: u32 = std.math.cast(u32, v_i64) orelse return error.UnsupportedEncryption;
@@ -179,29 +179,29 @@ pub const CryptoAdapter = struct {
         const p: i32 = @truncate(p_i64);
 
         var key_len_bits: u32 = 0;
-        if (resolveInt(doc, &scratch, enc_dict.get(.Length))) |l_val| {
+        if (try resolveInt(doc, &scratch, enc_dict.get(.Length))) |l_val| {
             if (l_val > 0 and l_val <= 256) {
                 key_len_bits = @intCast(l_val);
             }
         }
 
         const encrypt_metadata: bool = if (enc_dict.get(.EncryptMetadata)) |em_val| blk: {
-            const d = doc.resolveIndirect(&scratch, em_val) catch break :blk true;
+            const d = try resolveOrNull(doc, &scratch, em_val);
             break :blk d.asBool() orelse true;
         } else true;
 
-        const o_bytes = resolveString(doc, &scratch, enc_dict.get(.O)) orelse "";
-        const u_bytes = resolveString(doc, &scratch, enc_dict.get(.U)) orelse "";
-        const oe_bytes = resolveString(doc, &scratch, enc_dict.get(.OE)) orelse "";
-        const ue_bytes = resolveString(doc, &scratch, enc_dict.get(.UE)) orelse "";
-        const perms_bytes = resolveString(doc, &scratch, enc_dict.get(.Perms)) orelse "";
+        const o_bytes = (try resolveString(doc, &scratch, enc_dict.get(.O))) orelse "";
+        const u_bytes = (try resolveString(doc, &scratch, enc_dict.get(.U))) orelse "";
+        const oe_bytes = (try resolveString(doc, &scratch, enc_dict.get(.OE))) orelse "";
+        const ue_bytes = (try resolveString(doc, &scratch, enc_dict.get(.UE))) orelse "";
+        const perms_bytes = (try resolveString(doc, &scratch, enc_dict.get(.Perms))) orelse "";
 
         var file_id: []const u8 = "";
         if (doc.trailer.get(.ID)) |id_entry| {
-            const id_val = doc.resolveIndirect(&scratch, id_entry) catch .null_val;
+            const id_val = try resolveOrNull(doc, &scratch, id_entry);
             if (id_val.asArray()) |arr| {
                 if (arr.len > 0) {
-                    if (resolveString(doc, &scratch, arr[0])) |first_id| {
+                    if (try resolveString(doc, &scratch, arr[0])) |first_id| {
                         file_id = first_id;
                     }
                 }
@@ -212,13 +212,13 @@ pub const CryptoAdapter = struct {
         var str_cfm: crypto.CipherMethod = .v2_rc4;
         if (v == 4 or v == 5) {
             const cf_dict: ?core.DictView = if (enc_dict.get(.CF)) |cf_v| blk: {
-                const resolved_cf: core.Value = doc.resolveIndirect(&scratch, cf_v) catch .null_val;
+                const resolved_cf: core.Value = try resolveOrNull(doc, &scratch, cf_v);
                 break :blk resolved_cf.asDict();
             } else null;
 
             const default_cfm: crypto.CipherMethod = if (v == 5) .aes_v3_256 else .none;
-            stm_cfm = resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StmF), default_cfm, &key_len_bits);
-            str_cfm = resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StrF), default_cfm, &key_len_bits);
+            stm_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StmF), default_cfm, &key_len_bits);
+            str_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StrF), default_cfm, &key_len_bits);
         }
 
         const params = crypto.EncryptParams{
@@ -333,18 +333,18 @@ fn resolveCryptFilterCfm(
     target_val: ?core.Value,
     default_cfm: crypto.CipherMethod,
     key_len_bits: *u32,
-) crypto.CipherMethod {
+) std.mem.Allocator.Error!crypto.CipherMethod {
     const tv = target_val orelse return default_cfm;
-    const direct = doc.resolveIndirect(scratch, tv) catch return default_cfm;
+    const direct = try resolveOrNull(doc, scratch, tv);
     const nid = direct.asName() orelse return default_cfm;
     if (nid == .Identity) return .none;
 
     const cf = cf_dict orelse return default_cfm;
     const entry_val = cf.get(nid) orelse return default_cfm;
-    const entry_dict = (doc.resolveIndirect(scratch, entry_val) catch return default_cfm).asDict() orelse return default_cfm;
+    const entry_dict = (try resolveOrNull(doc, scratch, entry_val)).asDict() orelse return default_cfm;
 
     if (key_len_bits.* == 0) {
-        if (resolveInt(doc, scratch, entry_dict.get(.Length))) |cf_len| {
+        if (try resolveInt(doc, scratch, entry_dict.get(.Length))) |cf_len| {
             if (cf_len > 0 and cf_len <= 32) {
                 key_len_bits.* = @intCast(cf_len * 8);
             } else if (cf_len >= 40 and cf_len <= 256) {
@@ -354,7 +354,7 @@ fn resolveCryptFilterCfm(
     }
 
     const cfm_val = entry_dict.get(.CFM) orelse return default_cfm;
-    const cfm_name_id = (doc.resolveIndirect(scratch, cfm_val) catch return default_cfm).asName() orelse return default_cfm;
+    const cfm_name_id = (try resolveOrNull(doc, scratch, cfm_val)).asName() orelse return default_cfm;
     const cfm_str = scratch.local_names.resolve(cfm_name_id) orelse return default_cfm;
     if (std.mem.eql(u8, cfm_str, "V2")) return .v2_rc4;
     if (std.mem.eql(u8, cfm_str, "AESV2")) return .aes_v2_128;
@@ -431,10 +431,10 @@ pub const ResourceTable = struct {
 
         // Also discover default form resources in `/Catalog -> /AcroForm -> /DR` once per document.
         if (doc.trailer.get(.Root)) |root_entry| {
-            const root_val = doc.resolveIndirect(&scratch, root_entry) catch .null_val;
+            const root_val = try resolveOrNull(doc, &scratch, root_entry);
             if (root_val.asDict()) |root_dict| {
                 if (root_dict.get(.AcroForm)) |af_entry| {
-                    const af_val = doc.resolveIndirect(&scratch, af_entry) catch .null_val;
+                    const af_val = try resolveOrNull(doc, &scratch, af_entry);
                     if (af_val.asDict()) |af_dict| {
                         if (af_dict.get(.DR)) |dr_entry| {
                             try discoverResources(doc, &scratch, gpa, dr_entry, 0, &seen_res, &seen_forms, &font_refs);
@@ -704,7 +704,7 @@ fn inspectAndDiscoverAnnotDict(
     const is_widget = annot_dict.getName(.Subtype) == .Widget;
     if (ap_entry_opt == null and !is_widget) return false;
 
-    const flags = resolveInt(doc, scratch, annot_dict.get(.F)) orelse 0;
+    const flags = (try resolveInt(doc, scratch, annot_dict.get(.F))) orelse 0;
     // Skip Hidden (bit 2 = 0x02) and NoView (bit 6 = 0x20) annotations.
     if ((flags & 0x22) != 0) return false;
 
@@ -725,7 +725,7 @@ fn inspectAndDiscoverAnnotDict(
         .stream => |s| s,
         .dict => |state_dict| blk: {
             const as_val = annot_dict.get(.AS) orelse return is_widget;
-            const as_direct = doc.resolveIndirect(scratch, as_val) catch return is_widget;
+            const as_direct = try resolveOrNull(doc, scratch, as_val);
             const as_nid = as_direct.asName() orelse return is_widget;
             const chosen = state_dict.get(as_nid) orelse return is_widget;
             target_entry = chosen;
@@ -758,12 +758,12 @@ pub fn decodeFontDict(
 ) anyerror!font.FontMetrics {
     var fm = font.FontMetrics{};
 
-    const subtype_str = resolveNameStr(doc, scratch, font_dict.get(.Subtype)) orelse "";
-    const base_font_str = resolveNameStr(doc, scratch, font_dict.get(.BaseFont)) orelse "";
+    const subtype_str = (try resolveNameStr(doc, scratch, font_dict.get(.Subtype))) orelse "";
+    const base_font_str = (try resolveNameStr(doc, scratch, font_dict.get(.BaseFont))) orelse "";
 
     // Parse `/ToUnicode` CMap stream if present (decoded to backing so raw stream never bloats arena).
     if (font_dict.get(.ToUnicode)) |tu_entry| {
-        const tu_val = doc.resolveIndirect(scratch, tu_entry) catch .null_val;
+        const tu_val = try resolveOrNull(doc, scratch, tu_entry);
         if (tu_val.asStream()) |st| {
             if (doc.decodeStreamToBacking(scratch, st)) |decoded| {
                 defer scratch.backing_allocator.free(decoded);
@@ -785,7 +785,7 @@ pub fn decodeFontDict(
 
         // Parse `/Encoding` (predefined CMap name or embedded CMap stream).
         if (font_dict.get(.Encoding)) |enc_entry| {
-            const enc_val = doc.resolveIndirect(scratch, enc_entry) catch .null_val;
+            const enc_val = try resolveOrNull(doc, scratch, enc_entry);
             switch (enc_val) {
                 .name => |nid| {
                     if (scratch.local_names.resolve(nid)) |ename| {
@@ -830,39 +830,39 @@ pub fn decodeFontDict(
 
         // Parse first descendant CIDFont in `/DescendantFonts`.
         if (font_dict.get(.DescendantFonts)) |df_entry| {
-            const df_val = doc.resolveIndirect(scratch, df_entry) catch .null_val;
+            const df_val = try resolveOrNull(doc, scratch, df_entry);
             if (df_val.asArray()) |arr| {
                 if (arr.len > 0) {
-                    const desc_val = doc.resolveIndirect(scratch, arr[0]) catch .null_val;
+                    const desc_val = try resolveOrNull(doc, scratch, arr[0]);
                     if (desc_val.asDict()) |desc_dict| {
                         if (desc_dict.get(.CIDSystemInfo)) |csi_entry| {
-                            const csi_val = doc.resolveIndirect(scratch, csi_entry) catch .null_val;
+                            const csi_val = try resolveOrNull(doc, scratch, csi_entry);
                             if (csi_val.asDict()) |csi_dict| {
-                                const reg = resolveString(doc, scratch, csi_dict.get(.Registry)) orelse "";
-                                const ord = resolveString(doc, scratch, csi_dict.get(.Ordering)) orelse "";
+                                const reg = (try resolveString(doc, scratch, csi_dict.get(.Registry))) orelse "";
+                                const ord = (try resolveString(doc, scratch, csi_dict.get(.Ordering))) orelse "";
                                 fm.cid_ros = font.cjk.RosKind.fromRegistryOrdering(reg, ord);
                             }
                         }
-                        if (resolveNumber(doc, scratch, desc_dict.get(.DW))) |dw| {
+                        if (try resolveNumber(doc, scratch, desc_dict.get(.DW))) |dw| {
                             fm.default_width = @floatCast(dw);
                         }
                         if (desc_dict.get(.DW2)) |dw2_entry| {
-                            const dw2_val = doc.resolveIndirect(scratch, dw2_entry) catch .null_val;
+                            const dw2_val = try resolveOrNull(doc, scratch, dw2_entry);
                             if (dw2_val.asArray()) |dw2_arr| {
                                 if (dw2_arr.len >= 2) {
-                                    if (resolveNumber(doc, scratch, dw2_arr[0])) |vy| fm.default_v_origin_y = @floatCast(vy);
-                                    if (resolveNumber(doc, scratch, dw2_arr[1])) |w1y| fm.default_v_advance = @floatCast(w1y);
+                                    if (try resolveNumber(doc, scratch, dw2_arr[0])) |vy| fm.default_v_origin_y = @floatCast(vy);
+                                    if (try resolveNumber(doc, scratch, dw2_arr[1])) |w1y| fm.default_v_advance = @floatCast(w1y);
                                 }
                             }
                         }
                         if (desc_dict.get(.W)) |w_entry| {
-                            const w_val = doc.resolveIndirect(scratch, w_entry) catch .null_val;
+                            const w_val = try resolveOrNull(doc, scratch, w_entry);
                             if (w_val.asArray()) |w_arr| {
                                 fm.cid_widths = try parseCidWidths(doc, scratch, out_alloc, w_arr);
                             }
                         }
                         if (desc_dict.get(.W2)) |w2_entry| {
-                            const w2_val = doc.resolveIndirect(scratch, w2_entry) catch .null_val;
+                            const w2_val = try resolveOrNull(doc, scratch, w2_entry);
                             if (w2_val.asArray()) |w2_arr| {
                                 fm.cid_v_metrics = try parseCidVerticalMetrics(doc, scratch, out_alloc, w2_arr);
                             }
@@ -878,7 +878,7 @@ pub fn decodeFontDict(
                             try loadEmbeddedTrueType(doc, scratch, out_alloc, desc_dict, &fm, need_tt_cmap, need_tt_widths);
                             if (fm.tt_gid_to_unicode != null or fm.tt_font != null) {
                                 if (desc_dict.get(.CIDToGIDMap)) |cgm_entry| {
-                                    const cgm_val = doc.resolveIndirect(scratch, cgm_entry) catch .null_val;
+                                    const cgm_val = try resolveOrNull(doc, scratch, cgm_entry);
                                     if (cgm_val.asStream()) |st| {
                                         if (doc.decodeStreamToBacking(scratch, st)) |raw_cgm| {
                                             defer scratch.backing_allocator.free(raw_cgm);
@@ -915,12 +915,12 @@ pub fn decodeFontDict(
 
     var is_symbolic = false;
     if (font_dict.get(.FontDescriptor)) |fd_entry| {
-        const fd_val = doc.resolveIndirect(scratch, fd_entry) catch .null_val;
+        const fd_val = try resolveOrNull(doc, scratch, fd_entry);
         if (fd_val.asDict()) |fd_dict| {
-            if (resolveNumber(doc, scratch, fd_dict.get(.MissingWidth))) |mw| {
+            if (try resolveNumber(doc, scratch, fd_dict.get(.MissingWidth))) |mw| {
                 if (mw > 0.0) fm.default_width = @floatCast(mw);
             }
-            if (resolveInt(doc, scratch, fd_dict.get(.Flags))) |flags| {
+            if (try resolveInt(doc, scratch, fd_dict.get(.Flags))) |flags| {
                 is_symbolic = (flags & 4) != 0;
             }
         }
@@ -928,7 +928,7 @@ pub fn decodeFontDict(
 
     // Parse `/Encoding` (name or dict with `/BaseEncoding` + `/Differences`).
     if (font_dict.get(.Encoding)) |enc_entry| {
-        const enc_val = doc.resolveIndirect(scratch, enc_entry) catch .null_val;
+        const enc_val = try resolveOrNull(doc, scratch, enc_entry);
         switch (enc_val) {
             .name => |nid| {
                 if (scratch.local_names.resolve(nid)) |ename| {
@@ -939,7 +939,7 @@ pub fn decodeFontDict(
             },
             .dict => |enc_dict| {
                 var enc_table: font.encoding.EncodingTable = blk: {
-                    if (resolveNameStr(doc, scratch, enc_dict.get(.BaseEncoding))) |bname| {
+                    if (try resolveNameStr(doc, scratch, enc_dict.get(.BaseEncoding))) |bname| {
                         if (font.encoding.BaseEncoding.fromPdfName(bname)) |b| {
                             break :blk font.encoding.EncodingTable.fromBase(b);
                         }
@@ -960,7 +960,7 @@ pub fn decodeFontDict(
                 };
 
                 if (enc_dict.get(.Differences)) |diff_entry| {
-                    const diff_val = doc.resolveIndirect(scratch, diff_entry) catch .null_val;
+                    const diff_val = try resolveOrNull(doc, scratch, diff_entry);
                     if (diff_val.asArray()) |diffs| {
                         var cur_code: usize = 0;
                         for (diffs) |item| {
@@ -1008,10 +1008,10 @@ pub fn decodeFontDict(
     var width_scale: f64 = 1.0;
     if (is_type3) {
         if (font_dict.get(.FontMatrix)) |fm_entry| {
-            const fm_val = doc.resolveIndirect(scratch, fm_entry) catch .null_val;
+            const fm_val = try resolveOrNull(doc, scratch, fm_entry);
             if (fm_val.asArray()) |marr| {
                 if (marr.len >= 1) {
-                    if (resolveNumber(doc, scratch, marr[0])) |m0| {
+                    if (try resolveNumber(doc, scratch, marr[0])) |m0| {
                         if (@abs(m0) > 1e-9) width_scale = @abs(m0) * 1000.0;
                     }
                 }
@@ -1019,16 +1019,16 @@ pub fn decodeFontDict(
         }
     }
 
-    const first_char: i64 = resolveInt(doc, scratch, font_dict.get(.FirstChar)) orelse 0;
+    const first_char: i64 = (try resolveInt(doc, scratch, font_dict.get(.FirstChar))) orelse 0;
     var has_explicit_widths = false;
     if (font_dict.get(.Widths)) |w_entry| {
-        const w_val = doc.resolveIndirect(scratch, w_entry) catch .null_val;
+        const w_val = try resolveOrNull(doc, scratch, w_entry);
         if (w_val.asArray()) |w_arr| {
             has_explicit_widths = w_arr.len > 0;
             for (w_arr, 0..) |item, i| {
                 const code_i = first_char + @as(i64, @intCast(i));
                 if (code_i < 0 or code_i > 255) continue;
-                if (resolveNumber(doc, scratch, item)) |w| {
+                if (try resolveNumber(doc, scratch, item)) |w| {
                     fm.setSimpleWidth(@intCast(code_i), @floatCast(w * width_scale));
                 }
             }
@@ -1065,7 +1065,7 @@ fn loadEmbeddedType1OrCffEncoding(
     tu_missing_or_empty: bool,
 ) anyerror!?font.encoding.EncodingTable {
     const fd_entry = font_dict.get(.FontDescriptor) orelse return null;
-    const fd_val = doc.resolveIndirect(scratch, fd_entry) catch return null;
+    const fd_val = try resolveOrNull(doc, scratch, fd_entry);
     const fd_dict = fd_val.asDict() orelse return null;
 
     var is_type1_stream = false;
@@ -1077,13 +1077,13 @@ fn loadEmbeddedType1OrCffEncoding(
     else
         return null;
 
-    const ff_val = doc.resolveIndirect(scratch, ff_entry) catch return null;
+    const ff_val = try resolveOrNull(doc, scratch, ff_entry);
     const st = ff_val.asStream() orelse return null;
 
     if (!tu_missing_or_empty) {
         if (!is_type1_stream or st.data_len >= max_partial_tu_type1_stream_bytes) return null;
     } else if (!is_type1_stream) {
-        if (resolveNameStr(doc, scratch, st.dict.get(.Subtype))) |sub| {
+        if (try resolveNameStr(doc, scratch, st.dict.get(.Subtype))) |sub| {
             if (std.mem.eql(u8, sub, "CIDFontType0C")) return null;
         }
     }
@@ -1107,11 +1107,11 @@ fn loadEmbeddedTrueType(
     keep_hmtx: bool,
 ) anyerror!void {
     const fd_entry = dict.get(.FontDescriptor) orelse return;
-    const fd_val = doc.resolveIndirect(scratch, fd_entry) catch return;
+    const fd_val = try resolveOrNull(doc, scratch, fd_entry);
     const fd_dict = fd_val.asDict() orelse return;
 
     const ff2_entry = fd_dict.get(.FontFile2) orelse return;
-    const ff2_val = doc.resolveIndirect(scratch, ff2_entry) catch return;
+    const ff2_val = try resolveOrNull(doc, scratch, ff2_entry);
     const st = ff2_val.asStream() orelse return;
 
     // Decode SFNT into backing allocator and free immediately so 14 MiB glyf binaries never bloat ResourceTable.arena.
@@ -1124,7 +1124,15 @@ fn loadEmbeddedTrueType(
 
     const tt = font.truetype.TrueTypeFont.parse(raw) catch return;
     if (build_rev_cmap) {
-        fm.tt_gid_to_unicode = try tt.buildGidToUnicode(out_alloc);
+        if (!fm.is_cid) {
+            if (try tt.buildSimpleEncodingTable(scratch.backing_allocator)) |enc_table| {
+                fm.encoding_table = enc_table;
+            } else {
+                fm.tt_gid_to_unicode = try tt.buildGidToUnicode(out_alloc);
+            }
+        } else {
+            fm.tt_gid_to_unicode = try tt.buildGidToUnicode(out_alloc);
+        }
     }
     if (keep_hmtx and tt.hmtx.len >= 4 and tt.number_of_h_metrics > 0) {
         const owned_hmtx = try out_alloc.dupe(u8, tt.hmtx);
@@ -1151,7 +1159,7 @@ fn parseCidWidths(
 
     var i: usize = 0;
     while (i + 1 < arr.len) {
-        const c_first_i = resolveInt(doc, scratch, arr[i]) orelse {
+        const c_first_i = (try resolveInt(doc, scratch, arr[i])) orelse {
             i += 1;
             continue;
         };
@@ -1160,12 +1168,12 @@ fn parseCidWidths(
             continue;
         }
         const c_first: u32 = @intCast(c_first_i);
-        const second = doc.resolveIndirect(scratch, arr[i + 1]) catch .null_val;
+        const second = try resolveOrNull(doc, scratch, arr[i + 1]);
         if (second.asArray()) |w_list| {
             // Format 1: `c [w1 w2 ... wn]`
             for (w_list, 0..) |w_item, offset| {
                 const cid = std.math.add(u32, c_first, @intCast(offset)) catch break;
-                const w = resolveNumber(doc, scratch, w_item) orelse continue;
+                const w = (try resolveNumber(doc, scratch, w_item)) orelse continue;
                 try ranges.append(scratch.backing_allocator, .{
                     .first_cid = cid,
                     .last_cid = cid,
@@ -1179,7 +1187,7 @@ fn parseCidWidths(
                 i += 1;
                 continue;
             };
-            const w = resolveNumber(doc, scratch, arr[i + 2]) orelse {
+            const w = (try resolveNumber(doc, scratch, arr[i + 2])) orelse {
                 i += 3;
                 continue;
             };
@@ -1210,7 +1218,7 @@ fn parseCidVerticalMetrics(
 
     var i: usize = 0;
     while (i + 1 < arr.len) {
-        const c_first_i = resolveInt(doc, scratch, arr[i]) orelse {
+        const c_first_i = (try resolveInt(doc, scratch, arr[i])) orelse {
             i += 1;
             continue;
         };
@@ -1219,7 +1227,7 @@ fn parseCidVerticalMetrics(
             continue;
         }
         const c_first: u32 = @intCast(c_first_i);
-        const second = doc.resolveIndirect(scratch, arr[i + 1]) catch .null_val;
+        const second = try resolveOrNull(doc, scratch, arr[i + 1]);
         if (second.asArray()) |v_list| {
             // Format 1: `c [w1y vx vy ...]`
             var k: usize = 0;
@@ -1229,9 +1237,9 @@ fn parseCidVerticalMetrics(
                 offset += 1;
             }) {
                 const cid = std.math.add(u32, c_first, offset) catch break;
-                const w1y = resolveNumber(doc, scratch, v_list[k]) orelse continue;
-                const vx = resolveNumber(doc, scratch, v_list[k + 1]) orelse continue;
-                const vy = resolveNumber(doc, scratch, v_list[k + 2]) orelse continue;
+                const w1y = (try resolveNumber(doc, scratch, v_list[k])) orelse continue;
+                const vx = (try resolveNumber(doc, scratch, v_list[k + 1])) orelse continue;
+                const vy = (try resolveNumber(doc, scratch, v_list[k + 2])) orelse continue;
                 try ranges.append(scratch.backing_allocator, .{
                     .first_cid = cid,
                     .last_cid = cid,
@@ -1247,15 +1255,15 @@ fn parseCidVerticalMetrics(
                 i += 1;
                 continue;
             };
-            const w1y = resolveNumber(doc, scratch, arr[i + 2]) orelse {
+            const w1y = (try resolveNumber(doc, scratch, arr[i + 2])) orelse {
                 i += 5;
                 continue;
             };
-            const vx = resolveNumber(doc, scratch, arr[i + 3]) orelse {
+            const vx = (try resolveNumber(doc, scratch, arr[i + 3])) orelse {
                 i += 5;
                 continue;
             };
-            const vy = resolveNumber(doc, scratch, arr[i + 4]) orelse {
+            const vy = (try resolveNumber(doc, scratch, arr[i + 4])) orelse {
                 i += 5;
                 continue;
             };
@@ -1281,28 +1289,268 @@ fn isUtf16PredefinedCMap(name: []const u8) bool {
     return std.mem.indexOf(u8, name, "UTF16") != null or std.mem.indexOf(u8, name, "UCS2") != null;
 }
 
-fn resolveInt(doc: *const core.Document, scratch: *core.PageScratch, maybe_val: ?core.Value) ?i64 {
+fn resolveOrNull(doc: *const core.Document, scratch: *core.PageScratch, val: core.Value) std.mem.Allocator.Error!core.Value {
+    return doc.resolveIndirect(scratch, val) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => .null_val,
+    };
+}
+
+fn resolveInt(doc: *const core.Document, scratch: *core.PageScratch, maybe_val: ?core.Value) std.mem.Allocator.Error!?i64 {
     const val = maybe_val orelse return null;
-    const direct = doc.resolveIndirect(scratch, val) catch return null;
+    const direct = try resolveOrNull(doc, scratch, val);
     return direct.asInt();
 }
 
-fn resolveNumber(doc: *const core.Document, scratch: *core.PageScratch, maybe_val: ?core.Value) ?f64 {
+fn resolveNumber(doc: *const core.Document, scratch: *core.PageScratch, maybe_val: ?core.Value) std.mem.Allocator.Error!?f64 {
     const val = maybe_val orelse return null;
-    const direct = doc.resolveIndirect(scratch, val) catch return null;
+    const direct = try resolveOrNull(doc, scratch, val);
     return direct.asNumber();
 }
 
-fn resolveString(doc: *const core.Document, scratch: *core.PageScratch, maybe_val: ?core.Value) ?[]const u8 {
+fn resolveString(doc: *const core.Document, scratch: *core.PageScratch, maybe_val: ?core.Value) std.mem.Allocator.Error!?[]const u8 {
     const val = maybe_val orelse return null;
-    const direct = doc.resolveIndirect(scratch, val) catch return null;
+    const direct = try resolveOrNull(doc, scratch, val);
     const s = direct.asString() orelse return null;
     return s.bytes;
 }
 
-fn resolveNameStr(doc: *const core.Document, scratch: *core.PageScratch, maybe_val: ?core.Value) ?[]const u8 {
+fn resolveNameStr(doc: *const core.Document, scratch: *core.PageScratch, maybe_val: ?core.Value) std.mem.Allocator.Error!?[]const u8 {
     const val = maybe_val orelse return null;
-    const direct = doc.resolveIndirect(scratch, val) catch return null;
+    const direct = try resolveOrNull(doc, scratch, val);
     const nid = direct.asName() orelse return null;
     return scratch.local_names.resolve(nid);
+}
+
+fn buildTestPdf(allocator: std.mem.Allocator, objects: []const []const u8) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, "%PDF-1.4\n");
+
+    const offsets = try allocator.alloc(usize, objects.len);
+    defer allocator.free(offsets);
+
+    for (objects, 0..) |body, idx| {
+        offsets[idx] = out.items.len;
+        var hdr: [32]u8 = undefined;
+        const h = try std.fmt.bufPrint(&hdr, "{d} 0 obj\n", .{idx + 1});
+        try out.appendSlice(allocator, h);
+        try out.appendSlice(allocator, body);
+        try out.appendSlice(allocator, "\nendobj\n");
+    }
+
+    const xref_off = out.items.len;
+    var xhdr: [64]u8 = undefined;
+    const xh = try std.fmt.bufPrint(&xhdr, "xref\n0 {d}\n0000000000 65535 f \n", .{objects.len + 1});
+    try out.appendSlice(allocator, xh);
+    for (offsets) |off| {
+        var line: [32]u8 = undefined;
+        const l = try std.fmt.bufPrint(&line, "{d:0>10} 00000 n \n", .{off});
+        try out.appendSlice(allocator, l);
+    }
+    var tr: [128]u8 = undefined;
+    const t = try std.fmt.bufPrint(
+        &tr,
+        "trailer\n<< /Size {d} /Root 1 0 R >>\nstartxref\n{d}\n%%EOF\n",
+        .{ objects.len + 1, xref_off },
+    );
+    try out.appendSlice(allocator, t);
+    return out.toOwnedSlice(allocator);
+}
+
+fn buildSymbolicMacFormat6TestSfnt(allocator: std.mem.Allocator) ![]u8 {
+    // Mirrors tracemonkey.pdf Calibri subsets (206/221/797 0 R):
+    // numGlyphs = 51, only cmap subtable is (platform=1 Mac, encoding=0 Roman, format=6)
+    // covering 0x21..0x4C where 0x21->GID 38, 0x22->GID 50, 0x23->GID 1, 0x4C->GID 2.
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    const w16 = struct {
+        fn put(list: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, v: u16) !void {
+            var b: [2]u8 = undefined;
+            std.mem.writeInt(u16, &b, v, .big);
+            try list.appendSlice(alloc, &b);
+        }
+    }.put;
+    const w32 = struct {
+        fn put(list: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, v: u32) !void {
+            var b: [4]u8 = undefined;
+            std.mem.writeInt(u32, &b, v, .big);
+            try list.appendSlice(alloc, &b);
+        }
+    }.put;
+
+    var head = [_]u8{0} ** 54;
+    std.mem.writeInt(u16, head[18..20], 2048, .big);
+    var maxp = [_]u8{0} ** 6;
+    std.mem.writeInt(u16, maxp[4..6], 51, .big);
+
+    const first_code: u16 = 0x21;
+    const entry_count: u16 = 44; // 0x21..0x4C inclusive
+    var cmap_buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer cmap_buf.deinit(allocator);
+    try w16(&cmap_buf, allocator, 0); // version
+    try w16(&cmap_buf, allocator, 1); // numTables
+    try w16(&cmap_buf, allocator, 1); // platformID = Mac
+    try w16(&cmap_buf, allocator, 0); // encodingID = Roman
+    try w32(&cmap_buf, allocator, 12); // offset
+    try w16(&cmap_buf, allocator, 6); // format 6
+    try w16(&cmap_buf, allocator, 10 + entry_count * 2); // length
+    try w16(&cmap_buf, allocator, 0); // language
+    try w16(&cmap_buf, allocator, first_code);
+    try w16(&cmap_buf, allocator, entry_count);
+    var i: u16 = 0;
+    while (i < entry_count) : (i += 1) {
+        const gid: u16 = switch (first_code + i) {
+            0x21 => 38,
+            0x22 => 50,
+            0x23 => 1,
+            0x2E => 33,
+            0x33 => 34,
+            0x36 => 35,
+            0x4C => 2,
+            else => @intCast(3 + (i % 40)),
+        };
+        try w16(&cmap_buf, allocator, gid);
+    }
+
+    const TableSpec = struct { tag: *const [4]u8, bytes: []const u8 };
+    const tables = [_]TableSpec{
+        .{ .tag = "cmap", .bytes = cmap_buf.items },
+        .{ .tag = "head", .bytes = &head },
+        .{ .tag = "maxp", .bytes = &maxp },
+    };
+
+    try w32(&out, allocator, 0x00010000);
+    try w16(&out, allocator, tables.len);
+    try w16(&out, allocator, 32);
+    try w16(&out, allocator, 1);
+    try w16(&out, allocator, 16);
+
+    var cur_off: u32 = 12 + tables.len * 16;
+    for (tables) |t| {
+        try out.appendSlice(allocator, t.tag);
+        try w32(&out, allocator, 0);
+        try w32(&out, allocator, cur_off);
+        try w32(&out, allocator, @intCast(t.bytes.len));
+        cur_off += @intCast((t.bytes.len + 3) & ~@as(usize, 3));
+    }
+    for (tables) |t| {
+        try out.appendSlice(allocator, t.bytes);
+        while (out.items.len % 4 != 0) try out.append(allocator, 0);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+test "decodeFontDict decodes symbolic TrueType with MacRoman format 6 cmap and empty ToUnicode" {
+    const gpa = std.testing.allocator;
+    const sfnt = try buildSymbolicMacFormat6TestSfnt(gpa);
+    defer gpa.free(sfnt);
+
+    var ff2_obj: std.ArrayListUnmanaged(u8) = .empty;
+    defer ff2_obj.deinit(gpa);
+    {
+        var hdr: [64]u8 = undefined;
+        const h = try std.fmt.bufPrint(&hdr, "<< /Length {d} >>\nstream\n", .{sfnt.len});
+        try ff2_obj.appendSlice(gpa, h);
+        try ff2_obj.appendSlice(gpa, sfnt);
+        try ff2_obj.appendSlice(gpa, "\nendstream");
+    }
+
+    const empty_tu_stream =
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n";
+    var tu_obj: std.ArrayListUnmanaged(u8) = .empty;
+    defer tu_obj.deinit(gpa);
+    {
+        var hdr: [64]u8 = undefined;
+        const h = try std.fmt.bufPrint(&hdr, "<< /Length {d} >>\nstream\n", .{empty_tu_stream.len});
+        try tu_obj.appendSlice(gpa, h);
+        try tu_obj.appendSlice(gpa, empty_tu_stream);
+        try tu_obj.appendSlice(gpa, "\nendstream");
+    }
+
+    const pdf_bytes = try buildTestPdf(gpa, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> >>",
+        "<< /Type /Font /Subtype /TrueType /BaseFont /BTMOLE+Calibri /FirstChar 33 /LastChar 76 /FontDescriptor 5 0 R /ToUnicode 6 0 R >>",
+        "<< /Type /FontDescriptor /FontName /BTMOLE+Calibri /Flags 4 /FontFile2 7 0 R >>",
+        tu_obj.items,
+        ff2_obj.items,
+    });
+    defer gpa.free(pdf_bytes);
+
+    var doc = try core.Document.open(gpa, core.ByteSource.fromMemory(pdf_bytes), .{});
+    defer doc.close();
+
+    var table = try ResourceTable.buildForDocument(&doc, gpa);
+    defer table.deinit();
+
+    const fm = table.getFont(.{ .num = 4, .gen = 0 }) orelse return error.TestUnexpectedResult;
+    var glyphs: std.ArrayListUnmanaged(font.DecodedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try fm.decodeString(&.{ 0x21, 0x22, 0x23, 0x4C }, gpa, &glyphs);
+    try std.testing.expectEqual(@as(usize, 4), glyphs.items.len);
+
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(gpa);
+    for (glyphs.items) |g| {
+        try std.testing.expect(!g.unmapped);
+        try out.appendSlice(gpa, g.utf8Slice());
+    }
+    try std.testing.expectEqualStrings("!\"#L", out.items);
+}
+
+test "decodeFontDict propagates error.OutOfMemory instead of silently dropping ToUnicode" {
+    const gpa = std.testing.allocator;
+    const tu_body =
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n1 beginbfchar\n<01> <65E5>\nendbfchar\n";
+    var tu_obj: std.ArrayListUnmanaged(u8) = .empty;
+    defer tu_obj.deinit(gpa);
+    {
+        var hdr: [64]u8 = undefined;
+        const h = try std.fmt.bufPrint(&hdr, "<< /Length {d} >>\nstream\n", .{tu_body.len});
+        try tu_obj.appendSlice(gpa, h);
+        try tu_obj.appendSlice(gpa, tu_body);
+        try tu_obj.appendSlice(gpa, "\nendstream");
+    }
+
+    const pdf_bytes = try buildTestPdf(gpa, &.{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /CustomFont /ToUnicode 5 0 R >>",
+        tu_obj.items,
+    });
+    defer gpa.free(pdf_bytes);
+
+    var doc = try core.Document.open(gpa, core.ByteSource.fromMemory(pdf_bytes), .{});
+    defer doc.close();
+
+    var ref_scratch = doc.createScratch(gpa);
+    defer ref_scratch.deinit();
+    const font_val = try doc.resolveObject(&ref_scratch, .{ .num = 4, .gen = 0 });
+    const font_dict = font_val.asDict() orelse return error.TestUnexpectedResult;
+
+    var fail_index: usize = 0;
+    while (fail_index < 64) : (fail_index += 1) {
+        var failing = std.testing.FailingAllocator.init(gpa, .{ .fail_index = fail_index });
+        const fa = failing.allocator();
+        var scratch = doc.createScratch(fa);
+        defer scratch.deinit();
+        var arena = std.heap.ArenaAllocator.init(fa);
+        defer arena.deinit();
+
+        const fm = decodeFontDict(&doc, &scratch, arena.allocator(), font_dict) catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        // If decodeFontDict succeeded without returning OOM, /ToUnicode MUST NOT have been silently dropped.
+        try std.testing.expect(fm.to_unicode != null);
+        var glyphs: std.ArrayListUnmanaged(font.DecodedGlyph) = .empty;
+        defer glyphs.deinit(gpa);
+        try fm.decodeString(&.{0x01}, gpa, &glyphs);
+        try std.testing.expectEqualStrings("日", glyphs.items[0].utf8Slice());
+        break;
+    }
 }

@@ -1,3 +1,7 @@
+// Adobe Glyph List (AGL / AGLFN) mappings.
+// Copyright 1997-2019 Adobe. All rights reserved.
+// Licensed under the Adobe 3-Clause BSD License; see THIRD_PARTY_NOTICES.
+
 const std = @import("std");
 
 /// Compact fixed-capacity UTF-8 Unicode mapping for a single PDF character code or glyph name.

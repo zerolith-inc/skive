@@ -1,4 +1,6 @@
 const std = @import("std");
+const builtin = @import("builtin");
+const agl = @import("agl.zig");
 const encoding = @import("encoding.zig");
 
 pub const TrueTypeError = error{
@@ -146,6 +148,133 @@ fn selectBestCmapSubtable(cmap_bytes: []const u8) ?SelectedCmap {
     return best;
 }
 
+fn findCmapSubtable(cmap_bytes: []const u8, want_platform: u16, want_encoding: u16) ?SelectedCmap {
+    if (cmap_bytes.len < 4) return null;
+    const num_tables = readU16Be(cmap_bytes, 2);
+    var best: ?SelectedCmap = null;
+    var best_score: u8 = 0;
+
+    var i: usize = 0;
+    while (i < num_tables) : (i += 1) {
+        const rec_off = 4 + i * 8;
+        if (rec_off + 8 > cmap_bytes.len) break;
+        const platform_id = readU16Be(cmap_bytes, rec_off);
+        const encoding_id = readU16Be(cmap_bytes, rec_off + 2);
+        if (platform_id != want_platform or encoding_id != want_encoding) continue;
+        const sub_off: usize = readU32Be(cmap_bytes, rec_off + 4);
+        if (sub_off + 2 > cmap_bytes.len) continue;
+        const format = readU16Be(cmap_bytes, sub_off);
+        const score: u8 = switch (format) {
+            4 => 30,
+            6 => 20,
+            0 => 10,
+            else => 0,
+        };
+        if (score > best_score) {
+            best_score = score;
+            best = .{
+                .format = format,
+                .subtable = cmap_bytes[sub_off..],
+                .is_symbol = (want_platform == 3 and want_encoding == 0),
+                .is_mac_roman = (want_platform == 1 and want_encoding == 0),
+            };
+        }
+    }
+    return best;
+}
+
+fn findBestUnicodeCmapSubtable(cmap_bytes: []const u8) ?SelectedCmap {
+    if (cmap_bytes.len < 4) return null;
+    const num_tables = readU16Be(cmap_bytes, 2);
+    var best: ?SelectedCmap = null;
+    var best_score: u8 = 0;
+
+    var i: usize = 0;
+    while (i < num_tables) : (i += 1) {
+        const rec_off = 4 + i * 8;
+        if (rec_off + 8 > cmap_bytes.len) break;
+        const platform_id = readU16Be(cmap_bytes, rec_off);
+        const encoding_id = readU16Be(cmap_bytes, rec_off + 2);
+        const sub_off: usize = readU32Be(cmap_bytes, rec_off + 4);
+        if (sub_off + 2 > cmap_bytes.len) continue;
+        const format = readU16Be(cmap_bytes, sub_off);
+
+        var score: u8 = 0;
+        if (format == 12) {
+            if ((platform_id == 3 and encoding_id == 10) or (platform_id == 0 and (encoding_id == 4 or encoding_id == 6))) {
+                score = 100;
+            } else if (platform_id == 0 or (platform_id == 3 and encoding_id == 1)) {
+                score = 70;
+            }
+        } else if (format == 4) {
+            if ((platform_id == 3 and encoding_id == 1) or (platform_id == 0 and encoding_id <= 3)) {
+                score = 80;
+            }
+        } else if (format == 6) {
+            if ((platform_id == 3 and encoding_id == 1) or (platform_id == 0 and encoding_id <= 4)) {
+                score = 60;
+            }
+        }
+
+        if (score > best_score) {
+            best_score = score;
+            best = .{
+                .format = format,
+                .subtable = cmap_bytes[sub_off..],
+                .is_symbol = false,
+                .is_mac_roman = false,
+            };
+        }
+    }
+    return best;
+}
+
+fn lookupRawCode(sel: SelectedCmap, code: u32) ?u16 {
+    return switch (sel.format) {
+        0 => blk: {
+            if (code >= 256 or sel.subtable.len < 262) break :blk null;
+            const gid = sel.subtable[6 + code];
+            break :blk if (gid == 0) null else gid;
+        },
+        4 => if (code <= 0xFFFF) lookupFormat4(sel.subtable, @intCast(code)) else null,
+        6 => blk: {
+            if (sel.subtable.len < 10) break :blk null;
+            const first_code: u32 = readU16Be(sel.subtable, 6);
+            const raw_count: usize = readU16Be(sel.subtable, 8);
+            const max_entries = (sel.subtable.len - 10) / 2;
+            const entry_count = @min(raw_count, max_entries);
+            if (code < first_code or code >= first_code + entry_count) break :blk null;
+            const gid = readU16Be(sel.subtable, 10 + @as(usize, @intCast(code - first_code)) * 2);
+            break :blk if (gid == 0) null else gid;
+        },
+        12 => if (code <= 0x10FFFF) lookupFormat12(sel.subtable, @intCast(code)) else null,
+        else => null,
+    };
+}
+
+fn lookupPostV2CustomName(post: []const u8, gid: u16) ?[]const u8 {
+    if (post.len < 34) return null;
+    if (readU32Be(post, 0) != 0x00020000) return null;
+    const num_glyphs: usize = readU16Be(post, 32);
+    if (gid >= num_glyphs) return null;
+    const idx_table_end = 34 + num_glyphs * 2;
+    if (idx_table_end > post.len) return null;
+    const name_idx = readU16Be(post, 34 + @as(usize, gid) * 2);
+    if (name_idx < 258) return null;
+
+    const target = name_idx - 258;
+    var pos = idx_table_end;
+    var cur: usize = 0;
+    while (pos < post.len) : (cur += 1) {
+        const slen = post[pos];
+        pos += 1;
+        if (pos + slen > post.len) return null;
+        if (cur == target) return post[pos .. pos + slen];
+        pos += slen;
+    }
+    return null;
+}
+
 pub const TrueTypeFont = struct {
     data: []const u8,
     units_per_em: u16,
@@ -244,6 +373,14 @@ pub const TrueTypeFont = struct {
     /// for embedded TrueType fonts lacking `/ToUnicode`.
     pub fn buildGidToUnicode(self: *const TrueTypeFont, allocator: std.mem.Allocator) std.mem.Allocator.Error!GidToUnicodeMap {
         const sel = selectBestCmapSubtable(self.cmap) orelse return .{};
+        return self.buildGidToUnicodeFromSubtable(sel, allocator);
+    }
+
+    fn buildGidToUnicodeFromSubtable(
+        self: *const TrueTypeFont,
+        sel: SelectedCmap,
+        allocator: std.mem.Allocator,
+    ) std.mem.Allocator.Error!GidToUnicodeMap {
         const use_dense = self.num_glyphs > 0 and self.num_glyphs <= 4096;
 
         if (use_dense) {
@@ -282,6 +419,71 @@ pub const TrueTypeFont = struct {
         }
         entries.items.len = write;
         return .{ .sparse = try entries.toOwnedSlice(allocator) };
+    }
+
+    /// Derive a 1-byte PDF character code -> Unicode `EncodingTable` for simple TrueType fonts
+    /// lacking `/Encoding` and `/ToUnicode` (ISO 32000-1 §9.6.6.4: `(3, 0)` symbol or `(1, 0)` MacRoman
+    /// maps 1-byte character codes to GIDs, then `(3, 1)`/`(0, *)` Unicode cmap, `post` v2.0 names,
+    /// or the subtable's native single-byte encoding maps to Unicode).
+    /// Returns `null` when neither a `(3, 0)` nor a `(1, 0)` subtable is present.
+    pub fn buildSimpleEncodingTable(
+        self: *const TrueTypeFont,
+        allocator: std.mem.Allocator,
+    ) std.mem.Allocator.Error!?encoding.EncodingTable {
+        const sym_sub = findCmapSubtable(self.cmap, 3, 0);
+        const mac_sub = findCmapSubtable(self.cmap, 1, 0);
+        if (sym_sub == null and mac_sub == null) return null;
+
+        var rev_uni: GidToUnicodeMap = if (findBestUnicodeCmapSubtable(self.cmap)) |uni_sub|
+            try self.buildGidToUnicodeFromSubtable(uni_sub, allocator)
+        else
+            .{};
+        defer rev_uni.deinit(allocator);
+
+        var table: encoding.EncodingTable = .{};
+        var mapped_count: usize = 0;
+
+        var code: u16 = 0;
+        while (code < 256) : (code += 1) {
+            const gid_opt: ?u16 = if (sym_sub) |sym|
+                lookupRawCode(sym, 0xF000 | @as(u32, code)) orelse
+                    lookupRawCode(sym, code) orelse
+                    lookupRawCode(sym, 0xF100 | @as(u32, code)) orelse
+                    lookupRawCode(sym, 0xF200 | @as(u32, code))
+            else
+                lookupRawCode(mac_sub.?, code);
+
+            const gid = gid_opt orelse continue;
+
+            var mapping: agl.UnicodeMapping = .{};
+            if (rev_uni.lookup(gid)) |cp| {
+                mapping = agl.UnicodeMapping.fromCodepoint(cp);
+            } else if (lookupPostV2CustomName(self.post, gid)) |gname| {
+                mapping = agl.lookupGlyphName(gname);
+            }
+
+            if (mapping.isEmpty()) {
+                const c8: u8 = @intCast(code);
+                const fallback_cp: u21 = if (sym_sub != null) blk: {
+                    const wa = encoding.baseCodepoint(.win_ansi, c8);
+                    break :blk if (wa != 0) wa else if (c8 >= 0x20) @as(u21, c8) else 0;
+                } else blk: {
+                    const mr = encoding.baseCodepoint(.mac_roman, c8);
+                    break :blk if (mr != 0) mr else if (c8 >= 0x20) @as(u21, c8) else 0;
+                };
+                if (fallback_cp != 0) {
+                    mapping = agl.UnicodeMapping.fromCodepoint(fallback_cp);
+                }
+            }
+
+            if (!mapping.isEmpty()) {
+                table.entries[code] = mapping;
+                mapped_count += 1;
+            }
+        }
+
+        if (mapped_count == 0) return null;
+        return table;
     }
 };
 
@@ -594,6 +796,7 @@ fn collectFormat0(
 /// Test helper: builds a minimal valid sfnt font with head, hhea, maxp, hmtx, and cmap Format 4.
 /// Maps 'A' (0x41) -> GID 1 (aw=600/1000), 'B' (0x42) -> GID 2 (aw=700/1000), U+3042 -> GID 3 (aw=1000/1000).
 pub fn buildSyntheticTestSfnt(allocator: std.mem.Allocator) ![]u8 {
+    if (!builtin.is_test) @compileError("buildSyntheticTestSfnt is test-only");
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(allocator);
 
@@ -852,4 +1055,47 @@ test "TrueTypeFont handles Format 6 MacRoman and Unicode subtables" {
     defer rev_uni.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(?u21, 0x03B1), rev_uni.lookup(4));
     try std.testing.expectEqual(@as(?u21, 0x03B2), rev_uni.lookup(5));
+}
+
+test "TrueTypeFont.buildSimpleEncodingTable maps (3,0) Symbol -> (3,1) Unicode and (1,0) MacRoman" {
+    // Subtable 0: (3, 0) Symbol Format 6: firstCode=0xF021, count=2 -> GID 5, 6
+    // Subtable 1: (3, 1) Unicode Format 6: firstCode=0x03B1 (α), count=2 -> GID 5, 6
+    var dual_cmap = [_]u8{0} ** (4 + 16 + 14 + 14);
+    std.mem.writeInt(u16, dual_cmap[2..4], 2, .big); // numTables
+    // Record 0: (3, 0) at offset 20
+    std.mem.writeInt(u16, dual_cmap[4..6], 3, .big);
+    std.mem.writeInt(u16, dual_cmap[6..8], 0, .big);
+    std.mem.writeInt(u32, dual_cmap[8..12], 20, .big);
+    // Record 1: (3, 1) at offset 34
+    std.mem.writeInt(u16, dual_cmap[12..14], 3, .big);
+    std.mem.writeInt(u16, dual_cmap[14..16], 1, .big);
+    std.mem.writeInt(u32, dual_cmap[16..20], 34, .big);
+    // Subtable 0 at 20: Format 6, 0xF021 -> 5, 0xF022 -> 6
+    std.mem.writeInt(u16, dual_cmap[20..22], 6, .big);
+    std.mem.writeInt(u16, dual_cmap[22..24], 14, .big);
+    std.mem.writeInt(u16, dual_cmap[26..28], 0xF021, .big);
+    std.mem.writeInt(u16, dual_cmap[28..30], 2, .big);
+    std.mem.writeInt(u16, dual_cmap[30..32], 5, .big);
+    std.mem.writeInt(u16, dual_cmap[32..34], 6, .big);
+    // Subtable 1 at 34: Format 6, 0x03B1 -> 5, 0x03B2 -> 6
+    std.mem.writeInt(u16, dual_cmap[34..36], 6, .big);
+    std.mem.writeInt(u16, dual_cmap[36..38], 14, .big);
+    std.mem.writeInt(u16, dual_cmap[40..42], 0x03B1, .big);
+    std.mem.writeInt(u16, dual_cmap[42..44], 2, .big);
+    std.mem.writeInt(u16, dual_cmap[44..46], 5, .big);
+    std.mem.writeInt(u16, dual_cmap[46..48], 6, .big);
+
+    const tt_dual = TrueTypeFont{
+        .data = &.{},
+        .units_per_em = 1000,
+        .num_glyphs = 10,
+        .number_of_h_metrics = 0,
+        .hmtx = &.{},
+        .cmap = &dual_cmap,
+        .post = &.{},
+    };
+    const enc_dual = (try tt_dual.buildSimpleEncodingTable(std.testing.allocator)).?;
+    try std.testing.expectEqualStrings("α", enc_dual.lookup(0x21).utf8Slice());
+    try std.testing.expectEqualStrings("β", enc_dual.lookup(0x22).utf8Slice());
+    try std.testing.expect(enc_dual.lookup(0x23).isEmpty());
 }

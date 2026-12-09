@@ -2,7 +2,72 @@ const std = @import("std");
 const Io = std.Io;
 const skive = @import("skive");
 
-pub fn main(init: std.process.Init) !void {
+const ParsedCli = union(enum) {
+    help,
+    version,
+    info: []const u8,
+    extract: struct { cmd: ExtractCmd, path: []const u8, threads: u32 },
+    usage_error: []const u8,
+};
+
+const ExtractCmd = enum { extract, markdown, json };
+
+fn parseArgs(args: []const []const u8) ParsedCli {
+    if (args.len < 2) return .{ .usage_error = "error: missing command or <pdf> path\n" };
+    const cmd = args[1];
+    if (std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) return .help;
+    if (std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-V")) return .version;
+
+    if (std.mem.eql(u8, cmd, "info")) {
+        if (args.len < 3) return .{ .usage_error = "error: missing <pdf> path\n" };
+        return .{ .info = args[2] };
+    }
+
+    const extract_cmd: ?ExtractCmd = if (std.mem.eql(u8, cmd, "extract"))
+        .extract
+    else if (std.mem.eql(u8, cmd, "markdown"))
+        .markdown
+    else if (std.mem.eql(u8, cmd, "json"))
+        .json
+    else
+        null;
+
+    if (extract_cmd) |ec| {
+        var threads: u32 = 1;
+        var path: ?[]const u8 = null;
+        var i: usize = 2;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--threads")) {
+                if (i + 1 >= args.len) {
+                    return .{ .usage_error = "error: --threads requires a positive integer\n" };
+                }
+                i += 1;
+                const parsed = std.fmt.parseInt(u32, args[i], 10) catch {
+                    return .{ .usage_error = "error: invalid --threads value\n" };
+                };
+                if (parsed == 0) {
+                    return .{ .usage_error = "error: --threads must be >= 1\n" };
+                }
+                threads = parsed;
+            } else if (std.mem.startsWith(u8, args[i], "-")) {
+                return .{ .usage_error = "error: unknown option\n" };
+            } else if (path == null) {
+                path = args[i];
+            } else {
+                return .{ .usage_error = "error: unexpected extra argument\n" };
+            }
+        }
+        const pdf_path = path orelse return .{ .usage_error = "error: missing <pdf> path\n" };
+        return .{ .extract = .{ .cmd = ec, .path = pdf_path, .threads = threads } };
+    }
+
+    if (std.mem.startsWith(u8, cmd, "-")) {
+        return .{ .usage_error = "error: unknown option\n" };
+    }
+    return .{ .info = cmd };
+}
+
+pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
@@ -11,55 +76,47 @@ pub fn main(init: std.process.Init) !void {
     var stdout_buf: [64 * 1024]u8 = undefined;
     var stdout_file: Io.File.Writer = .init(.stdout(), io, &stdout_buf);
     const stdout = &stdout_file.interface;
-    defer stdout.flush() catch {};
 
-    if (args.len < 2 or std.mem.eql(u8, args[1], "--help") or std.mem.eql(u8, args[1], "-h")) {
-        try printUsage(stdout);
-        return;
-    }
-    if (std.mem.eql(u8, args[1], "--version") or std.mem.eql(u8, args[1], "-V")) {
-        try stdout.print("skive 0.1.0\n", .{});
-        return;
-    }
+    var stderr_buf: [4096]u8 = undefined;
+    var stderr_file: Io.File.Writer = .init(.stderr(), io, &stderr_buf);
+    const stderr = &stderr_file.interface;
 
-    const cmd = args[1];
-    if (std.mem.eql(u8, cmd, "info")) {
-        if (args.len < 3) {
-            try stdout.print("error: missing <pdf> path\n", .{});
-            return;
-        }
-        try runInfo(gpa, io, stdout, args[2]);
-    } else if (std.mem.eql(u8, cmd, "extract") or std.mem.eql(u8, cmd, "markdown") or std.mem.eql(u8, cmd, "json")) {
-        var threads: u32 = 1;
-        var path: ?[]const u8 = null;
-        var i: usize = 2;
-        while (i < args.len) : (i += 1) {
-            if (std.mem.eql(u8, args[i], "--threads") and i + 1 < args.len) {
-                i += 1;
-                threads = try std.fmt.parseInt(u32, args[i], 10);
-            } else if (path == null) {
-                path = args[i];
+    switch (parseArgs(args)) {
+        .help => {
+            try printUsage(stdout);
+            try stdout.flush();
+            return 0;
+        },
+        .version => {
+            try stdout.print("skive 0.1.0\n", .{});
+            try stdout.flush();
+            return 0;
+        },
+        .usage_error => |msg| {
+            stderr.writeAll(msg) catch {};
+            printUsage(stderr) catch {};
+            stderr.flush() catch {};
+            return 2;
+        },
+        .info => |pdf_path| {
+            try runInfo(gpa, io, stdout, pdf_path);
+            try stdout.flush();
+            return 0;
+        },
+        .extract => |req| {
+            switch (req.cmd) {
+                .extract => try runExtract(gpa, io, stdout, req.path, req.threads),
+                .markdown => try runMarkdown(gpa, io, stdout, req.path, req.threads),
+                .json => try runJson(gpa, io, stdout, req.path, req.threads),
             }
-        }
-        const pdf_path = path orelse {
-            try stdout.print("error: missing <pdf> path\n", .{});
-            return;
-        };
-        if (std.mem.eql(u8, cmd, "extract")) {
-            try runExtract(gpa, io, stdout, pdf_path, threads);
-        } else if (std.mem.eql(u8, cmd, "markdown")) {
-            try runMarkdown(gpa, io, stdout, pdf_path, threads);
-        } else {
-            try runJson(gpa, io, stdout, pdf_path, threads);
-        }
-    } else {
-        // Backwards-compatible shorthand: `skive <pdf>` runs `info`.
-        try runInfo(gpa, io, stdout, cmd);
+            try stdout.flush();
+            return 0;
+        },
     }
 }
 
-fn printUsage(stdout: *Io.Writer) !void {
-    try stdout.print(
+fn printUsage(w: *Io.Writer) !void {
+    try w.print(
         \\skive 0.1.0 - pure Zig PDF engine
         \\
         \\Usage:
@@ -126,4 +183,28 @@ fn runJson(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const u8,
     defer gpa.free(json);
 
     try stdout.writeAll(json);
+}
+
+test "parseArgs reports usage errors for missing paths and invalid flags" {
+    const missing_json = [_][]const u8{ "skive", "json" };
+    try std.testing.expect(parseArgs(&missing_json) == .usage_error);
+
+    const missing_info = [_][]const u8{ "skive", "info" };
+    try std.testing.expect(parseArgs(&missing_info) == .usage_error);
+
+    const bad_threads = [_][]const u8{ "skive", "extract", "--threads", "0", "doc.pdf" };
+    try std.testing.expect(parseArgs(&bad_threads) == .usage_error);
+
+    const missing_threads_val = [_][]const u8{ "skive", "markdown", "--threads" };
+    try std.testing.expect(parseArgs(&missing_threads_val) == .usage_error);
+
+    const ok_json = [_][]const u8{ "skive", "json", "--threads", "4", "doc.pdf" };
+    switch (parseArgs(&ok_json)) {
+        .extract => |req| {
+            try std.testing.expectEqual(ExtractCmd.json, req.cmd);
+            try std.testing.expectEqual(@as(u32, 4), req.threads);
+            try std.testing.expectEqualStrings("doc.pdf", req.path);
+        },
+        else => return error.TestUnexpectedResult,
+    }
 }

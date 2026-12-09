@@ -64,24 +64,28 @@ int32_t skive_parse_header(const uint8_t *ptr, size_t len);
 
 /**
  * Extracts deterministic UTF-8 text (page-delimited by `\f`) into a newly allocated buffer.
+ * Pass `mem_budget_bytes == 0` for unlimited memory, or a byte ceiling to enforce `SKIVE_ERR_MEMORY_BUDGET_EXCEEDED`.
  * On `SKIVE_OK`, caller must release `*out_ptr` via `skive_free_buffer(*out_ptr, *out_len)`.
  */
 int32_t skive_extract_utf8_alloc(
     const uint8_t *pdf_ptr,
     size_t pdf_len,
     uint32_t threads,
+    size_t mem_budget_bytes,
     uint8_t **out_ptr,
     size_t *out_len
 );
 
 /**
  * Extracts deterministic GFM Markdown with reading-order and table recovery into a newly allocated buffer.
+ * Pass `mem_budget_bytes == 0` for unlimited memory, or a byte ceiling to enforce `SKIVE_ERR_MEMORY_BUDGET_EXCEEDED`.
  * On `SKIVE_OK`, caller must release `*out_ptr` via `skive_free_buffer(*out_ptr, *out_len)`.
  */
 int32_t skive_extract_markdown_alloc(
     const uint8_t *pdf_ptr,
     size_t pdf_len,
     uint32_t threads,
+    size_t mem_budget_bytes,
     uint8_t **out_ptr,
     size_t *out_len
 );
@@ -89,12 +93,14 @@ int32_t skive_extract_markdown_alloc(
 /**
  * Extracts deterministic Grounded JSON (`pages[]`, `triage`, `needs_ocr`, `markdown`, `blocks[]`,
  * `tables[]`, `spans[]`) into a newly allocated buffer.
+ * Pass `mem_budget_bytes == 0` for unlimited memory, or a byte ceiling to enforce `SKIVE_ERR_MEMORY_BUDGET_EXCEEDED`.
  * On `SKIVE_OK`, caller must release `*out_ptr` via `skive_free_buffer(*out_ptr, *out_len)`.
  */
 int32_t skive_extract_json_alloc(
     const uint8_t *pdf_ptr,
     size_t pdf_len,
     uint32_t threads,
+    size_t mem_budget_bytes,
     uint8_t **out_ptr,
     size_t *out_len
 );

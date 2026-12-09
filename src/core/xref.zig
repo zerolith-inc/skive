@@ -472,7 +472,14 @@ fn parseXRefSection(
                     entries,
                     opts.max_objects,
                 ) catch |err| {
-                    if (source == .paged and err == error.UnexpectedEof and window_size < 16 * 1024 * 1024 and abs_off + window_size < source.len()) {
+                    const retryable = switch (err) {
+                        error.UnexpectedEof,
+                        error.UnterminatedString,
+                        error.UnterminatedHexString,
+                        => true,
+                        else => false,
+                    };
+                    if (source == .paged and retryable and window_size < 16 * 1024 * 1024 and abs_off + view.bytes.len < source.len()) {
                         window_size *= 4;
                         continue;
                     }
@@ -656,6 +663,7 @@ fn parseAsciiXRefTable(
         .names = names,
         .base_offset = abs_off,
         .source = source,
+        .copy_strings = source == .paged,
     };
     const trailer_val = try parser_mod.parseValue(lex, &pctx);
     const trailer_dict = trailer_val.asDict() orelse return error.InvalidXRef;
@@ -752,6 +760,7 @@ fn parseXRefStreamObject(
         .names = names,
         .base_offset = abs_off,
         .source = source,
+        .copy_strings = source == .paged,
     };
     const obj = try parser_mod.parseIndirectObject(lex, &pctx);
     const st = obj.value.asStream() orelse return error.InvalidXRef;
@@ -1254,6 +1263,7 @@ fn scanBufferForObjects(
                     .names = names,
                     .base_offset = base_offset,
                     .source = source,
+                    .copy_strings = source == .paged,
                 };
                 if (parser_mod.parseValue(&tlex, &pctx)) |val| {
                     if (val.asDict()) |d| {
@@ -1289,6 +1299,7 @@ fn scanBufferForObjects(
                             .names = names,
                             .base_offset = base_offset,
                             .source = source,
+                            .copy_strings = source == .paged,
                         };
                         if (parser_mod.parseValue(&peek_lex, &pctx)) |val| {
                             if (val.asDict()) |d| {

@@ -20,6 +20,19 @@ pub fn visiblePageBox(page: core.PageMeta) content.Rect {
     return if (!inter.isEmpty()) inter else if (!crop.isEmpty()) crop else media;
 }
 
+/// Resolves an indirect PDF reference, converting malformed-PDF errors to `.null_val`
+/// while ALWAYS propagating `error.OutOfMemory` so memory budgets never fail silently.
+pub fn resolveIndirectNonFatal(
+    doc: *const core.Document,
+    scratch: *core.PageScratch,
+    val: core.Value,
+) std.mem.Allocator.Error!core.Value {
+    return doc.resolveIndirect(scratch, val) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => .null_val,
+    };
+}
+
 const ResourceScope = struct {
     /// Ordered leaf-to-root resource dictionaries for the current page or Form XObject.
     dicts: []const core.DictView = &.{},
@@ -70,6 +83,9 @@ pub const PageResolver = struct {
     skip_vector_forms: bool = false,
     /// Set to true if at least one vector-only Form XObject was skipped on this page.
     skipped_vector_forms: bool = false,
+    /// Latched to true when a non-error-returning `Executor` sink callback (`lookupFont` /
+    /// `lookupPropertyActualText`) hits `error.OutOfMemory`, then propagated immediately.
+    oom: bool = false,
 
     pub fn init(
         doc: *const core.Document,
@@ -87,13 +103,13 @@ pub const PageResolver = struct {
         var page_dicts: std.ArrayListUnmanaged(core.DictView) = .empty;
         if (page.resources_chain.len > 0) {
             for (page.resources_chain) |rv| {
-                const resolved = doc.resolveIndirect(scratch, rv) catch continue;
+                const resolved = try resolveIndirectNonFatal(doc, scratch, rv);
                 if (resolved.asDict()) |d| {
                     try page_dicts.append(scratch.allocator(), d);
                 }
             }
         } else if (page.resources) |rv| {
-            const resolved = doc.resolveIndirect(scratch, rv) catch .null_val;
+            const resolved = try resolveIndirectNonFatal(doc, scratch, rv);
             if (resolved.asDict()) |d| {
                 try page_dicts.append(scratch.allocator(), d);
             }
@@ -113,7 +129,7 @@ pub const PageResolver = struct {
     /// searching current scope first and falling back to parent scopes if absent.
     /// Indirect category dictionaries (e.g. `/Font 10 0 R`) are resolved BEFORE looking up `name`
     /// in `scratch.local_names` so dynamic names inside indirect dicts are interned first.
-    fn findResourceEntry(self: *PageResolver, category: core.NameId, name: []const u8) ?core.Value {
+    fn findResourceEntry(self: *PageResolver, category: core.NameId, name: []const u8) std.mem.Allocator.Error!?core.Value {
         var cached_nid: ?core.NameId = self.scratch.local_names.lookup(name);
         var s_idx: usize = self.scope_depth;
         while (s_idx > 0) {
@@ -125,9 +141,9 @@ pub const PageResolver = struct {
                     .indirect => |ref| blk: {
                         const key = ref.toKey();
                         if (self.resolved_cat_dicts.get(key)) |cached| break :blk cached;
-                        const cat_direct = self.doc.resolveIndirect(self.scratch, cat_val) catch continue;
+                        const cat_direct = try resolveIndirectNonFatal(self.doc, self.scratch, cat_val);
                         const d = cat_direct.asDict() orelse continue;
-                        self.resolved_cat_dicts.put(self.scratch.allocator(), key, d) catch {};
+                        try self.resolved_cat_dicts.put(self.scratch.allocator(), key, d);
                         break :blk d;
                     },
                     else => continue,
@@ -146,13 +162,20 @@ pub const PageResolver = struct {
     }
 
     pub fn lookupFont(self: *PageResolver, name: []const u8) ?*const font.FontMetrics {
-        const entry = self.findResourceEntry(.Font, name) orelse return null;
+        if (self.oom) return null;
+        const entry = (self.findResourceEntry(.Font, name) catch {
+            self.oom = true;
+            return null;
+        }) orelse return null;
         if (entry == .indirect) {
             if (self.res_table.getFont(entry.indirect)) |fm| {
                 return fm;
             }
             // Fallback: decode indirect font not discovered in Phase 1 (e.g. deeply nested or late resource).
-            const direct = self.doc.resolveIndirect(self.scratch, entry) catch return null;
+            const direct = resolveIndirectNonFatal(self.doc, self.scratch, entry) catch {
+                self.oom = true;
+                return null;
+            };
             const fdict = direct.asDict() orelse return null;
             return self.decodeInlineFont(name, fdict);
         }
@@ -165,27 +188,50 @@ pub const PageResolver = struct {
     fn decodeInlineFont(self: *PageResolver, name: []const u8, fdict: core.DictView) ?*const font.FontMetrics {
         if (self.inline_fonts.get(name)) |cached| return cached;
         const a = self.scratch.allocator();
-        const fm_val = resources.decodeFontDict(self.doc, self.scratch, a, fdict) catch return null;
-        const ptr = a.create(font.FontMetrics) catch return null;
+        const fm_val = resources.decodeFontDict(self.doc, self.scratch, a, fdict) catch |err| {
+            if (err == error.OutOfMemory) self.oom = true;
+            return null;
+        };
+        const ptr = a.create(font.FontMetrics) catch {
+            self.oom = true;
+            return null;
+        };
         ptr.* = fm_val;
-        const owned_name = a.dupe(u8, name) catch return ptr;
-        self.inline_fonts.put(a, owned_name, ptr) catch {};
+        const owned_name = a.dupe(u8, name) catch {
+            self.oom = true;
+            return null;
+        };
+        self.inline_fonts.put(a, owned_name, ptr) catch {
+            self.oom = true;
+            return null;
+        };
         return ptr;
     }
 
     pub fn lookupPropertyActualText(self: *PageResolver, prop_name: []const u8) ?[]const u8 {
-        const entry = self.findResourceEntry(.Properties, prop_name) orelse return null;
-        const direct = self.doc.resolveIndirect(self.scratch, entry) catch return null;
+        if (self.oom) return null;
+        const entry = (self.findResourceEntry(.Properties, prop_name) catch {
+            self.oom = true;
+            return null;
+        }) orelse return null;
+        const direct = resolveIndirectNonFatal(self.doc, self.scratch, entry) catch {
+            self.oom = true;
+            return null;
+        };
         const pdict = direct.asDict() orelse return null;
         const at_val = pdict.get(.ActualText) orelse return null;
-        const at_direct = self.doc.resolveIndirect(self.scratch, at_val) catch return null;
+        const at_direct = resolveIndirectNonFatal(self.doc, self.scratch, at_val) catch {
+            self.oom = true;
+            return null;
+        };
         const s = at_direct.asString() orelse return null;
         return s.bytes;
     }
 
     pub fn resolveXObject(self: *PageResolver, name: []const u8) anyerror!content.XObjectKind {
+        if (self.oom) return error.OutOfMemory;
         self.last_image_ref = null;
-        const entry = self.findResourceEntry(.XObject, name) orelse return .none;
+        const entry = (try self.findResourceEntry(.XObject, name)) orelse return .none;
         const obj_ref: ?core.ObjRef = if (entry == .indirect) entry.indirect else null;
         const obj_key: u64 = if (obj_ref) |r| r.toKey() else 0;
 
@@ -211,17 +257,14 @@ pub const PageResolver = struct {
             }
         }
 
-        const direct = self.doc.resolveIndirect(self.scratch, entry) catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            else => return .none,
-        };
+        const direct = try resolveIndirectNonFatal(self.doc, self.scratch, entry);
         const st = direct.asStream() orelse return .none;
         const subtype = st.dict.getName(.Subtype) orelse return .none;
 
         if (subtype == .Image) {
             self.last_image_ref = obj_ref;
             if (obj_key != 0 and self.xobj_cache.count() < max_form_cache_entries) {
-                self.xobj_cache.put(self.scratch.allocator(), obj_key, .image) catch {};
+                try self.xobj_cache.put(self.scratch.allocator(), obj_key, .image);
             }
             return .image;
         }
@@ -229,7 +272,7 @@ pub const PageResolver = struct {
 
         var resolved_form_res: ?core.DictView = null;
         if (st.dict.get(.Resources)) |fres_val| {
-            const fres_direct = self.doc.resolveIndirect(self.scratch, fres_val) catch .null_val;
+            const fres_direct = try resolveIndirectNonFatal(self.doc, self.scratch, fres_val);
             if (fres_direct.asDict()) |fres_dict| {
                 resolved_form_res = fres_dict;
                 // In text-only extraction (`extractUtf8`), skip decoding and executing pure vector
@@ -241,7 +284,7 @@ pub const PageResolver = struct {
                 {
                     self.skipped_vector_forms = true;
                     if (obj_key != 0 and self.xobj_cache.count() < max_form_cache_entries) {
-                        self.xobj_cache.put(self.scratch.allocator(), obj_key, .none) catch {};
+                        try self.xobj_cache.put(self.scratch.allocator(), obj_key, .none);
                     }
                     return .none;
                 }
@@ -255,13 +298,13 @@ pub const PageResolver = struct {
 
         var matrix = content.Matrix.identity;
         if (st.dict.get(.Matrix)) |m_val| {
-            const m_direct = self.doc.resolveIndirect(self.scratch, m_val) catch .null_val;
+            const m_direct = try resolveIndirectNonFatal(self.doc, self.scratch, m_val);
             if (m_direct.asArray()) |m_arr| {
                 if (m_arr.len >= 6) {
                     var vals: [6]f64 = undefined;
                     var ok = true;
                     for (0..6) |k| {
-                        const elem = self.doc.resolveIndirect(self.scratch, m_arr[k]) catch .null_val;
+                        const elem = try resolveIndirectNonFatal(self.doc, self.scratch, m_arr[k]);
                         vals[k] = elem.asNumber() orelse {
                             ok = false;
                             break;
@@ -274,13 +317,13 @@ pub const PageResolver = struct {
 
         var bbox: ?content.Rect = null;
         if (st.dict.get(.BBox)) |b_val| {
-            const b_direct = self.doc.resolveIndirect(self.scratch, b_val) catch .null_val;
+            const b_direct = try resolveIndirectNonFatal(self.doc, self.scratch, b_val);
             if (b_direct.asArray()) |b_arr| {
                 if (b_arr.len >= 4) {
                     var vals: [4]f64 = undefined;
                     var ok = true;
                     for (0..4) |k| {
-                        const elem = self.doc.resolveIndirect(self.scratch, b_arr[k]) catch .null_val;
+                        const elem = try resolveIndirectNonFatal(self.doc, self.scratch, b_arr[k]);
                         vals[k] = elem.asNumber() orelse {
                             ok = false;
                             break;
@@ -303,14 +346,13 @@ pub const PageResolver = struct {
             self.xobj_cache.count() < max_form_cache_entries and
             self.form_cache_bytes + form_bytes.len <= max_form_cache_bytes)
         {
-            if (self.xobj_cache.put(self.scratch.allocator(), obj_key, .{ .form = .{
+            try self.xobj_cache.put(self.scratch.allocator(), obj_key, .{ .form = .{
                 .stream_bytes = form_bytes,
                 .matrix = matrix,
                 .bbox = bbox,
                 .resource_token = token,
-            } })) |_| {
-                self.form_cache_bytes += form_bytes.len;
-            } else |_| {}
+            } });
+            self.form_cache_bytes += form_bytes.len;
         }
 
         return .{ .form = .{
@@ -347,9 +389,8 @@ pub const PageResolver = struct {
             self.annot_stream_cache.count() < max_form_cache_entries and
             self.form_cache_bytes + bytes.len <= max_form_cache_bytes)
         {
-            if (self.annot_stream_cache.put(self.scratch.allocator(), obj_key, bytes)) |_| {
-                self.form_cache_bytes += bytes.len;
-            } else |_| {}
+            try self.annot_stream_cache.put(self.scratch.allocator(), obj_key, bytes);
+            self.form_cache_bytes += bytes.len;
         }
         return bytes;
     }

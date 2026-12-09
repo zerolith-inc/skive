@@ -7,8 +7,8 @@
 Version 0.1.0 covers PDF container parsing, decryption, font decoding, and structured extraction across three targets:
 
 - **Container and decryption.** Parses PDF 1.0 through 2.0 with `header_offset` adjustment, ASCII XRef tables, XRef streams, hybrid `/XRefStm`, linear scan recovery, `/ObjStm` caching, and Standard Security Handler R2 through R6 empty-password decryption.
-- **Stream filters and fonts.** Decodes `FlateDecode` (11-bit bulk Inflate with tolerant footers), `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, `LZWDecode`, and SIMD PNG and TIFF predictors. Resolves text through `WinAnsi`, `MacRoman`, `Differences`, and AGL encodings, variable-length CMap and `ToUnicode` tables, static CJK CID tables (Adobe-Japan1, GB1, CNS1, and Korea1), and TrueType and CFF `cmap` and `hmtx` readers.
-- **Extraction and layout.** Runs lock-free multi-threaded UTF-8 extraction, XY-Cut++ reading order with ruled and borderless table recovery, GFM Markdown, `GroundedSpan` JSON with fixed-point bounding boxes, and five-class `PageTriage` (`born_digital`, `image_only_scan`, `vector_outlined_text`, `garbled_encoding`, and `hybrid_partial_scan`).
+- **Stream filters and fonts.** Decodes `FlateDecode` (11-bit bulk Inflate with tolerant footers), `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, `LZWDecode`, and SIMD PNG and TIFF predictors. Resolves text through `WinAnsi`, `MacRoman`, `Differences`, and Adobe Glyph List encodings, variable-length CMap and `/ToUnicode` tables (full Unicode coverage for all scripts when `/ToUnicode` is present), built-in CJK CID tables (`Adobe-Japan1` full, `Adobe-GB1` full, `Adobe-Korea1` Hangul and core, `Adobe-CNS1` core), and TrueType and CFF `cmap` and `hmtx` readers. See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for the Adobe 3-Clause BSD notices covering the CMap and Adobe Glyph List tables.
+- **Extraction and layout.** Runs lock-free multi-threaded UTF-8 extraction, XY-Cut++ reading order with ruled, horizontal-ruled, and borderless table recovery, GFM Markdown, `GroundedSpan` JSON with fixed-point bounding boxes (emitting both per-page `utf8_offset` and document-global `doc_utf8_offset`), and five-class `PageTriage` (`born_digital`, `image_only_scan`, `vector_outlined_text`, `garbled_encoding`, and `hybrid_partial_scan`).
 - **Targets.** Keeps core modules (`src/core` through `src/extract`) pure Zig with zero C dependencies. Ships a native multi-threaded CLI, a PIE static C-ABI library (`libskive.a`) with bundled `compiler_rt`, and a `wasm32-freestanding` module capped by a 64 MiB `BudgetAllocator` and a 2 MiB `BlockCache` for host-paged PDFs.
 
 Structural editing and content-stream redaction (Slice 3) and 256 px banded 2D page rendering (Slice 4) are planned for later releases.
@@ -179,10 +179,15 @@ Run the cross-target SHA-256 and 100-run WebAssembly verification suite:
 bash scripts/verify-targets.sh
 ```
 
-Run the in-process benchmark runner and `hyperfine` CLI comparisons inside `nix develop`:
+Generate the oracle baseline JSONL first, then run the in-process benchmark runner and `hyperfine` CLI comparisons inside `nix develop`:
 
 ```sh
 nix develop -c bash -c '
+	mkdir -p bench/results
+	./zig-out/bin/skive-bench oracle-baseline \
+		--manifest bench/corpus/manifest-fast.tsv \
+		--corpus-dir bench/corpus \
+		--out bench/results/oracle-fast.jsonl
 	./zig-out/bin/skive-bench run \
 		--manifest bench/corpus/manifest-fast.tsv \
 		--corpus-dir bench/corpus \
@@ -200,5 +205,11 @@ nix develop -c bash -c '
 		"pdftotext bench/corpus/sources/py-pdf-benchmarks/source2e.pdf -"
 '
 ```
+
+Note on `skive-bench` gates: `manifest-fast.tsv` includes intentionally malformed `killerpdf-fuzz` files (so malformed-file rejections count toward raw error totals), and `skive` deduplicates overlapping faux-bold glyphs while `mutool` and `pdftotext` emit double-drawn labels twice, which lowers raw character F1 on documents with faux-bold chart labels.
+
+## License
+
+`skive` is licensed under the MIT License ([LICENSE](LICENSE)). Derived Adobe CMap and Adobe Glyph List tables are covered by the Adobe 3-Clause BSD License in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 
 See [docs/architecture.md](docs/architecture.md) for the data model, memory budgets, parallel execution phases, deterministic oracle, and slice roadmap.

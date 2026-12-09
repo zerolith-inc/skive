@@ -95,7 +95,7 @@ pub fn parseZlibHeader(input: []const u8) ?usize {
     return header_len;
 }
 
-/// Pure-Zig 64-bit `libdeflate`-style tolerant FlateDecode matching `filter.FlateDecodeFn`.
+/// Pure-Zig 64-bit `libdeflate`-style tolerant FlateDecode.
 ///
 /// Strips valid zlib headers (including optional 4-byte FDICT), ignores missing/corrupt
 /// Adler-32 footers and trailing garbage, falls back to raw deflate, recovers cleanly
@@ -1287,14 +1287,6 @@ fn testCompress(
     try comp.finish();
     var list = aw.toArrayList();
     return list.toOwnedSlice(gpa);
-}
-
-test "flate_fast: signature matches filter.FlateDecodeFn" {
-    const f: filter.FlateDecodeFn = flateDecodeFast;
-    const gpa = std.testing.allocator;
-    const empty = try f(gpa, "", 1024);
-    defer gpa.free(empty);
-    try std.testing.expectEqual(@as(usize, 0), empty.len);
 }
 
 test "flate_fast: stored blocks (single, multi-block, empty stored block)" {

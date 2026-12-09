@@ -73,16 +73,21 @@ static int write_stdout_all(const uint8_t *ptr, size_t len) {
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <header|utf8|markdown|json|vtable> <pdf> [threads]\n", argv[0]);
+        fprintf(stderr, "usage: %s <header|utf8|markdown|json|vtable> <pdf> [threads] [mem_budget_bytes]\n", argv[0]);
         return 2;
     }
 
     const char *mode = argv[1];
     const char *path = argv[2];
     uint32_t threads = 1;
+    size_t mem_budget_bytes = 0;
     if (argc >= 4) {
         long parsed = strtol(argv[3], NULL, 10);
         if (parsed > 0) threads = (uint32_t)parsed;
+    }
+    if (argc >= 5) {
+        unsigned long long parsed_budget = strtoull(argv[4], NULL, 10);
+        mem_budget_bytes = (size_t)parsed_budget;
     }
 
     size_t pdf_len = 0;
@@ -104,11 +109,11 @@ int main(int argc, char **argv) {
         size_t out_len = 0;
         int32_t rc = SKIVE_ERR_INVALID_ARG;
         if (strcmp(mode, "utf8") == 0) {
-            rc = skive_extract_utf8_alloc(pdf, pdf_len, threads, &out_ptr, &out_len);
+            rc = skive_extract_utf8_alloc(pdf, pdf_len, threads, mem_budget_bytes, &out_ptr, &out_len);
         } else if (strcmp(mode, "markdown") == 0) {
-            rc = skive_extract_markdown_alloc(pdf, pdf_len, threads, &out_ptr, &out_len);
+            rc = skive_extract_markdown_alloc(pdf, pdf_len, threads, mem_budget_bytes, &out_ptr, &out_len);
         } else {
-            rc = skive_extract_json_alloc(pdf, pdf_len, threads, &out_ptr, &out_len);
+            rc = skive_extract_json_alloc(pdf, pdf_len, threads, mem_budget_bytes, &out_ptr, &out_len);
         }
         if (rc != SKIVE_OK) {
             fprintf(stderr, "verify-c-abi: mode=%s threads=%u failed rc=%d for '%s'\n", mode, threads, rc, path);

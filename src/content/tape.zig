@@ -30,15 +30,8 @@ pub const GlyphFlags = packed struct(u8) {
     }
 };
 
-/// Source content-stream byte locator for redaction (Slice 3) and evidence grounding (Slice 2).
-pub const SourceSpan = struct {
-    stream: core.ObjRef = core.ObjRef.init(0, 0),
-    byte_start: u32 = 0,
-    byte_len: u16 = 0,
-};
-
-/// Cache-line-sized (64-byte) arena-backed glyph record.
-/// Holds geometry, text-assembly advance metrics, UTF-8 pool slice locator, and source span.
+/// Compact (56-byte) arena-backed glyph record.
+/// Holds geometry, text-assembly advance metrics, UTF-8 pool slice locator, and source stream ref.
 pub const GlyphQuad = struct {
     /// Normalized page/device-space bounding box `[x0, y0, x1, y1]`.
     bbox: [4]f32,
@@ -62,10 +55,6 @@ pub const GlyphQuad = struct {
     flags: u8,
     /// Source content stream or Form XObject indirect reference.
     source_stream: core.ObjRef,
-    /// Byte start offset in the decoded source content stream.
-    source_byte_start: u32,
-    /// Byte length in the decoded source content stream.
-    source_byte_len: u16,
 
     pub inline fn utf8Slice(self: GlyphQuad, utf8_bytes: []const u8) []const u8 {
         const start: usize = self.utf8_offset;
@@ -80,18 +69,10 @@ pub const GlyphQuad = struct {
     pub inline fn writingMode(self: GlyphQuad) font.WritingMode {
         return if (self.writing_mode == 1) .vertical else .horizontal;
     }
-
-    pub inline fn sourceSpan(self: GlyphQuad) SourceSpan {
-        return .{
-            .stream = self.source_stream,
-            .byte_start = self.source_byte_start,
-            .byte_len = self.source_byte_len,
-        };
-    }
 };
 
 comptime {
-    std.debug.assert(@sizeOf(GlyphQuad) == 64);
+    std.debug.assert(@sizeOf(GlyphQuad) == 56);
     std.debug.assert(@sizeOf(GlyphFlags) == 1);
 }
 
@@ -262,18 +243,10 @@ pub const PageTape = struct {
     pub inline fn glyphCount(self: *const PageTape) u64 {
         return @intCast(self.glyphs.len);
     }
-
-    /// Total flat payload bytes occupied in the page arena by this `PageTape`.
-    pub fn payloadBytes(self: *const PageTape) usize {
-        return self.glyphs.len * @sizeOf(GlyphQuad) +
-            self.utf8_bytes.len +
-            self.rules.len * @sizeOf(RuleSeg) +
-            self.images.len * @sizeOf(ImageBox);
-    }
 };
 
 /// Arena-backed `content.Executor(Sink)` implementation that records clipped,
-/// pseudo-bold-deduplicated `GlyphQuad`s, `RuleSeg`s, `ImageBox`es, and `SourceSpan`s
+/// pseudo-bold-deduplicated `GlyphQuad`s, `RuleSeg`s, and `ImageBox`es
 /// into a flat `PageTape`.
 ///
 /// `Resolver` provides page/Form resource lookups (`lookupFont`, `lookupPropertyActualText`,
@@ -299,10 +272,8 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
         rules: ChunkedList(RuleSeg, 128) = .{},
         images: ChunkedList(ImageBox, 16) = .{},
 
-        // Source-stream / span tracking across page streams and nested Form XObjects.
+        // Source-stream tracking across page streams and nested Form XObjects.
         current_source_stream: core.ObjRef = core.ObjRef.init(0, 0),
-        current_source_byte_start: u32 = 0,
-        current_source_byte_len: u16 = 0,
         stream_stack: [max_stream_stack]core.ObjRef = undefined,
         stream_stack_depth: usize = 0,
         pending_form_ref: ?core.ObjRef = null,
@@ -337,10 +308,13 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
             self.pending_form_ref = null;
         }
 
-        /// Sets the active byte span inside the current source content stream.
-        pub fn setSourceSpan(self: *Self, byte_start: u32, byte_len: u16) void {
-            self.current_source_byte_start = byte_start;
-            self.current_source_byte_len = byte_len;
+        inline fn checkResolverOom(self: *const Self) std.mem.Allocator.Error!void {
+            if (has_resolver) {
+                const ResolverChild = comptime resolverTargetType(Resolver);
+                if (@hasField(ResolverChild, "oom") and self.resolver.oom) {
+                    return error.OutOfMemory;
+                }
+            }
         }
 
         // ---------------------------------------------------------------------
@@ -405,6 +379,7 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
         }
 
         pub fn onGlyph(self: *Self, ev: content.GlyphEvent) anyerror!void {
+            try self.checkResolverOom();
             // 1. Skip clipped, off-visible-box, empty, or NUL glyphs (matching ExtractSink).
             if (ev.clipped) return;
             if (!self.crop_box.isEmpty() and isGlyphOutsideVisibleBox(self.crop_box, ev.bbox)) return;
@@ -450,8 +425,6 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
                 .writing_mode = @intFromEnum(ev.writing_mode),
                 .flags = flags.toU8(),
                 .source_stream = self.current_source_stream,
-                .source_byte_start = self.current_source_byte_start,
-                .source_byte_len = self.current_source_byte_len,
             });
 
             if (!is_ws) {
@@ -504,6 +477,7 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
 
         /// Finalizes the recorded primitives into a flat, contiguous `PageTape` backed by `self.arena`.
         pub fn finish(self: *const Self) std.mem.Allocator.Error!PageTape {
+            try self.checkResolverOom();
             return .{
                 .glyphs = try self.glyphs.toFlatSlice(self.arena),
                 .utf8_bytes = self.utf8_bytes.items,
@@ -614,8 +588,8 @@ fn ChunkedList(comptime T: type, comptime chunk_len: usize) type {
     };
 }
 
-/// Standalone `PageTapeBuilder` requiring no external resource resolver.
-pub const StandaloneTapeBuilder = PageTapeBuilder(void);
+/// Standalone `PageTapeBuilder` requiring no external resource resolver (test-only).
+const StandaloneTapeBuilder = PageTapeBuilder(void);
 
 fn growList2x(
     comptime T: type,
@@ -748,7 +722,7 @@ const MockResolver = struct {
     }
 };
 
-test "PageTapeBuilder records GlyphQuads, RuleSegs, ImageBoxes, SourceSpans, and emits exact text" {
+test "PageTapeBuilder records GlyphQuads, RuleSegs, ImageBoxes, source_stream, and emits exact text" {
     var scratch = core.PageScratch.init(std.testing.allocator, null);
     defer scratch.deinit();
 
@@ -762,7 +736,6 @@ test "PageTapeBuilder records GlyphQuads, RuleSegs, ImageBoxes, SourceSpans, and
     var builder = PageTapeBuilder(*MockResolver).init(scratch.allocator(), &resolver, page_box);
     const page_stream_ref = core.ObjRef.init(7, 0);
     builder.setSourceStream(page_stream_ref);
-    builder.setSourceSpan(128, 24);
 
     var exec = content.Executor(PageTapeBuilder(*MockResolver)).init(scratch.allocator(), &builder);
     defer exec.deinit();
@@ -807,10 +780,8 @@ test "PageTapeBuilder records GlyphQuads, RuleSegs, ImageBoxes, SourceSpans, and
     try std.testing.expectEqual(core.ObjRef.init(99, 0), tape.images[0].xobj_ref.?);
     try std.testing.expectEqual(@as(?core.ObjRef, null), tape.images[1].xobj_ref);
 
-    // Verify SourceSpan & flags captured accurately on page glyphs and Form XObject glyphs.
+    // Verify source_stream & flags captured accurately on page glyphs and Form XObject glyphs.
     try std.testing.expectEqual(page_stream_ref, tape.glyphs[0].source_stream);
-    try std.testing.expectEqual(@as(u32, 128), tape.glyphs[0].source_byte_start);
-    try std.testing.expectEqual(@as(u16, 24), tape.glyphs[0].source_byte_len);
     try std.testing.expect(!tape.glyphs[0].parsedFlags().stroked);
     try std.testing.expect(tape.glyphs[1].parsedFlags().stroked);
     try std.testing.expectEqual(core.ObjRef.init(42, 0), tape.glyphs[2].source_stream);
@@ -821,7 +792,6 @@ test "PageTapeBuilder records GlyphQuads, RuleSegs, ImageBoxes, SourceSpans, and
     try tape.emitText(std.testing.allocator, &out);
     try std.testing.expectEqualStrings("A B\nForm\x0C", out.items);
     try std.testing.expectEqual(core.PageTriage.born_digital, tape.computeTriage());
-    try std.testing.expect(tape.payloadBytes() > 0);
 }
 
 test "PageTape computes five-class PageTriage accurately with zero leaks" {
@@ -989,11 +959,11 @@ test "PageTape edge cases: empty page, NUL stripping, off-CropBox culling, Unico
 
     const crop = state.Rect{ .x0 = 0, .y0 = 0, .x1 = 200, .y1 = 200 };
 
-    // 1. Empty page allocates zero payload bytes and emits only form-feed.
+    // 1. Empty page emits only form-feed and born_digital triage.
     {
         var b = StandaloneTapeBuilder.init(scratch.allocator(), {}, crop);
         const t = try b.finish();
-        try std.testing.expectEqual(@as(usize, 0), t.payloadBytes());
+        try std.testing.expectEqual(@as(usize, 0), t.glyphs.len);
         try std.testing.expectEqual(core.PageTriage.born_digital, t.computeTriage());
         var out: std.ArrayListUnmanaged(u8) = .empty;
         defer out.deinit(std.testing.allocator);

@@ -362,6 +362,17 @@ pub const GlyphIterator = struct {
         if (direct_unicode) |cp| {
             if (encodeGlyphCodepoint(&glyph, cp)) return glyph;
         }
+        // When a non-Identity predefined CMap maps a character code to CID 0 (.notdef),
+        // emit an empty glyph (advancing text position without fabricating U+FFFD).
+        if (m.is_cid) {
+            if (m.predefined_cmap) |pcmap| {
+                if (!pcmap.isIdentity() and cid == 0) {
+                    glyph.utf8_len = 0;
+                    glyph.unmapped = true;
+                    return glyph;
+                }
+            }
+        }
 
         // 4. Stage 3: Base / Embedded Type 1 / CFF Encoding + /Differences (AGL).
         if (!m.is_cid and step.code <= 0xFF) {
@@ -700,4 +711,45 @@ test "FontMetrics decodes CJK ROS (vertical.pdf Adobe-Japan1) and predefined GBK
         try text.appendSlice(std.testing.allocator, g.utf8Slice());
     }
     try std.testing.expectEqualStrings("喘挥中U", text.items);
+}
+
+test "FontMetrics omits undefined codepoints in predefined UniJIS-UCS2-H and GBK-EUC-H without U+FFFD" {
+    // 1. UniJIS-UCS2-H: に(306B) ば(3070) い(3044) 偞(505E, undef) 朊(670A, undef) 疘(7598, undef) ぞ(305E)
+    var jis_fm: FontMetrics = .{
+        .is_cid = true,
+        .predefined_cmap = cjk.PredefinedCMap.fromName("UniJIS-UCS2-H"),
+    };
+    defer jis_fm.deinit(std.testing.allocator);
+
+    const jis_bytes = [_]u8{
+        0x30, 0x6B, 0x30, 0x70, 0x30, 0x44,
+        0x50, 0x5E, 0x67, 0x0A, 0x75, 0x98,
+        0x30, 0x5E,
+    };
+    var glyphs: std.ArrayListUnmanaged(DecodedGlyph) = .empty;
+    defer glyphs.deinit(std.testing.allocator);
+    try jis_fm.decodeString(&jis_bytes, std.testing.allocator, &glyphs);
+    try std.testing.expectEqual(@as(usize, 7), glyphs.items.len);
+
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    for (glyphs.items) |g| {
+        try text.appendSlice(std.testing.allocator, g.utf8Slice());
+    }
+    try std.testing.expectEqualStrings("にばいぞ", text.items);
+
+    // 2. GBK-EUC-H: 狂(BFF1) + unassigned hole 0xD7FD + 柄(B1FA) -> "狂柄" (no U+FFFD)
+    var gbk_fm: FontMetrics = .{
+        .is_cid = true,
+        .predefined_cmap = cjk.PredefinedCMap.fromName("GBK-EUC-H"),
+    };
+    defer gbk_fm.deinit(std.testing.allocator);
+    glyphs.clearRetainingCapacity();
+    text.clearRetainingCapacity();
+    const gbk_bytes = [_]u8{ 0xBF, 0xF1, 0xD7, 0xFD, 0xB1, 0xFA };
+    try gbk_fm.decodeString(&gbk_bytes, std.testing.allocator, &glyphs);
+    for (glyphs.items) |g| {
+        try text.appendSlice(std.testing.allocator, g.utf8Slice());
+    }
+    try std.testing.expectEqualStrings("狂柄", text.items);
 }

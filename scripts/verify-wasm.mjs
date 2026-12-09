@@ -146,11 +146,84 @@ async function loadSkiveWasm(wasmPath = DEFAULT_WASM_PATH) {
     }
   }
 
+  function querySizeInMemory(mode, pdfBuf) {
+    const fnName =
+      mode === "utf8"
+        ? "skive_extract_utf8"
+        : mode === "markdown"
+          ? "skive_extract_markdown"
+          : mode === "json"
+            ? "skive_extract_json"
+            : null;
+    if (!fnName) throw new Error(`unknown in-memory mode: ${mode}`);
+
+    const pdfPtr = ex.skive_alloc(pdfBuf.length) >>> 0;
+    if (pdfPtr === 0) throw new Error(`skive_alloc(${pdfBuf.length}) failed`);
+    const lenPtr = ex.skive_alloc(4) >>> 0;
+    if (lenPtr === 0) {
+      ex.skive_free(pdfPtr, pdfBuf.length);
+      throw new Error("skive_alloc(4) failed");
+    }
+
+    try {
+      new Uint8Array(ex.memory.buffer, pdfPtr, pdfBuf.length).set(pdfBuf);
+      const rc = ex[fnName](pdfPtr, pdfBuf.length, 0, lenPtr);
+      const outLen = new DataView(ex.memory.buffer).getUint32(lenPtr, true);
+      if (rc !== 0) {
+        throw new Error(`${fnName} size-only failed with rc=${rc}`);
+      }
+      return outLen;
+    } finally {
+      ex.skive_free(lenPtr, 4);
+      ex.skive_free(pdfPtr, pdfBuf.length);
+      assertZeroLeaks(`${fnName} (out_ptr=0)`);
+    }
+  }
+
+  function querySizePaged(mode, filePath) {
+    const fnName =
+      mode === "utf8"
+        ? "skive_extract_paged_utf8"
+        : mode === "markdown"
+          ? "skive_extract_paged_markdown"
+          : mode === "json"
+            ? "skive_extract_paged_json"
+            : null;
+    if (!fnName) throw new Error(`unknown paged mode: ${mode}`);
+
+    const st = fs.statSync(filePath);
+    const fd = fs.openSync(filePath, "r");
+    const lenPtr = ex.skive_alloc(4) >>> 0;
+    if (lenPtr === 0) {
+      fs.closeSync(fd);
+      throw new Error("skive_alloc(4) failed");
+    }
+
+    activeFd = fd;
+    activeLen = st.size;
+    try {
+      const rc = ex[fnName](BigInt(st.size), 0, lenPtr);
+      const outLen = new DataView(ex.memory.buffer).getUint32(lenPtr, true);
+      if (rc !== 0) {
+        throw new Error(`${fnName} size-only failed with rc=${rc}`);
+      }
+      return outLen;
+    } finally {
+      activeFd = -1;
+      activeLen = 0;
+      fs.closeSync(fd);
+      ex.skive_free(lenPtr, 4);
+      assertZeroLeaks(`${fnName} (out_ptr=0)`);
+    }
+  }
+
   return {
     exports: ex,
     parseHeader,
     extractInMemory,
     extractPaged,
+    querySizeInMemory,
+    querySizePaged,
     currentBytes: () => ex.skive_wasm_current_bytes() >>> 0,
     peakBytes: () => ex.skive_wasm_peak_bytes() >>> 0,
     memoryBytes: () => ex.memory.buffer.byteLength,
@@ -224,16 +297,93 @@ async function runStressLoop({ label, wasmPath, filePath, paged, iterations }) {
   );
 }
 
+async function runRegressionChecks(wasmPath = DEFAULT_WASM_PATH) {
+  const pr6531 = path.join(REPO_ROOT, "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf");
+  const source2e = path.join(REPO_ROOT, "bench/corpus/sources/py-pdf-benchmarks/source2e.pdf");
+  const soumu = path.join(REPO_ROOT, "bench/corpus/sources/soumu-whitepaper/soumu_r07_00zentai.pdf");
+
+  // 1. Duplicate alias exports must be removed.
+  {
+    const rt = await loadSkiveWasm(wasmPath);
+    if ("skive_budget_current_bytes" in rt.exports || "skive_budget_peak_bytes" in rt.exports) {
+      throw new Error("duplicate skive_budget_{current,peak}_bytes exports still present");
+    }
+
+    // 2. pr6531_2.pdf memory == paged SHA-256 parity across utf8, markdown, json + out_ptr == 0 zero-leak.
+    const prBuf = fs.readFileSync(pr6531);
+    for (const mode of ["utf8", "markdown", "json"]) {
+      const memOut = rt.extractInMemory(mode, prBuf);
+      const pagedOut = rt.extractPaged(mode, pr6531);
+      if (memOut.length === 0) {
+        throw new Error(`pr6531_2.pdf ${mode}: expected non-empty output`);
+      }
+      const hMem = sha256(memOut);
+      const hPaged = sha256(pagedOut);
+      if (hMem !== hPaged) {
+        throw new Error(
+          `pr6531_2.pdf ${mode}: memory (${memOut.length}B, ${hMem}) != paged (${pagedOut.length}B, ${hPaged})`,
+        );
+      }
+      if (mode === "markdown" && !memOut.toString("utf8").includes("Bluebeam should be encrypting this.")) {
+        throw new Error(`pr6531_2.pdf markdown missing expected text: ${memOut.toString("utf8")}`);
+      }
+
+      const memQueryLen = rt.querySizeInMemory(mode, prBuf);
+      if (memQueryLen !== memOut.length) {
+        throw new Error(`pr6531_2.pdf ${mode} size-only mem: ${memQueryLen} !== ${memOut.length}`);
+      }
+      const pagedQueryLen = rt.querySizePaged(mode, pr6531);
+      if (pagedQueryLen !== pagedOut.length) {
+        throw new Error(`pr6531_2.pdf ${mode} size-only paged: ${pagedQueryLen} !== ${pagedOut.length}`);
+      }
+    }
+    console.log("PASS pr6531_2.pdf: memory == paged SHA-256 parity + out_ptr=0 zero-leak across utf8/markdown/json");
+  }
+
+  // 3. Large PDF markdown & paged-markdown checks (source2e.pdf + soumu_r07_00zentai.pdf).
+  {
+    const rt = await loadSkiveWasm(wasmPath);
+    const s2eBuf = fs.readFileSync(source2e);
+    const mdMem = rt.extractInMemory("markdown", s2eBuf);
+    const mdPaged = rt.extractPaged("markdown", source2e);
+    if (mdMem.length === 0 || sha256(mdMem) !== sha256(mdPaged)) {
+      throw new Error(`source2e.pdf markdown memory/paged mismatch (${mdMem.length} vs ${mdPaged.length})`);
+    }
+    const peakMiB = (rt.peakBytes() / (1024 * 1024)).toFixed(2);
+    const memMiB = (rt.memoryBytes() / (1024 * 1024)).toFixed(2);
+    console.log(
+      `PASS source2e.pdf markdown & paged-markdown: out_bytes=${mdMem.length} sha256=${sha256(mdMem).slice(0, 16)}.. peak_bytes=${peakMiB} MiB wasm_mem=${memMiB} MiB cur_bytes=${rt.currentBytes()}`,
+    );
+  }
+
+  {
+    const rt = await loadSkiveWasm(wasmPath);
+    const mdPaged = rt.extractPaged("markdown", soumu);
+    if (mdPaged.length === 0) {
+      throw new Error("soumu_r07_00zentai.pdf paged-markdown returned 0 bytes");
+    }
+    const peakMiB = (rt.peakBytes() / (1024 * 1024)).toFixed(2);
+    const memMiB = (rt.memoryBytes() / (1024 * 1024)).toFixed(2);
+    console.log(
+      `PASS soumu_r07_00zentai.pdf paged-markdown: out_bytes=${mdPaged.length} sha256=${sha256(mdPaged).slice(0, 16)}.. peak_bytes=${peakMiB} MiB wasm_mem=${memMiB} MiB cur_bytes=${rt.currentBytes()}`,
+    );
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.length === 0) {
     console.error(
-      "usage: verify-wasm.mjs <header|utf8|markdown|json|paged-utf8|paged-markdown|paged-json> <pdf> | stress [--runs N]",
+      "usage: verify-wasm.mjs <header|utf8|markdown|json|paged-utf8|paged-markdown|paged-json> <pdf> | checks | stress [--runs N]",
     );
     process.exit(2);
   }
 
   const mode = args[0];
+  if (mode === "checks") {
+    await runRegressionChecks(DEFAULT_WASM_PATH);
+    return;
+  }
   if (mode === "stress") {
     let iterations = 100;
     for (let i = 1; i < args.length; i++) {

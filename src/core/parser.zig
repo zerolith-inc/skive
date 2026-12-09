@@ -47,6 +47,9 @@ pub const ParseContext = struct {
     current_obj_ref: ?ObjRef = null,
     /// When true, copy unescaped literal strings into `allocator` instead of borrowing `lexer.input`.
     copy_strings: bool = false,
+    /// When true, `lexer.input` is a prefix window of a larger paged source; boundary truncation
+    /// signals `error.UnexpectedEof` so the caller can grow the window and retry.
+    truncated_window: bool = false,
 };
 
 pub const ParsedIndirectObject = struct {
@@ -284,9 +287,14 @@ pub fn parseIndirectObject(lexer: *Lexer, ctx: *ParseContext) ParseError!ParsedI
         const saved = lexer.pos;
         if (lexer.next()) |after_tok| {
             switch (after_tok) {
+                .eof => {
+                    if (ctx.truncated_window) return error.UnexpectedEof;
+                },
                 .keyword => |kw| {
                     if (std.mem.eql(u8, kw, "stream")) {
+                        if (ctx.truncated_window and lexer.pos >= lexer.input.len) return error.UnexpectedEof;
                         lexer.consumeStreamEol();
+                        if (ctx.truncated_window and lexer.pos >= lexer.input.len) return error.UnexpectedEof;
                         const stream_rel_start = lexer.pos;
                         const stream_abs_start = ctx.base_offset + stream_rel_start;
                         const stream_len = resolveStreamLength(lexer, ctx, val.dict, stream_rel_start, stream_abs_start);
@@ -305,11 +313,18 @@ pub fn parseIndirectObject(lexer: *Lexer, ctx: *ParseContext) ParseError!ParsedI
                     if (std.mem.eql(u8, kw, "endobj")) {
                         return .{ .ref = ref, .value = val };
                     }
+                    if (ctx.truncated_window and lexer.pos >= lexer.input.len) return error.UnexpectedEof;
                 },
-                else => {},
+                else => {
+                    if (ctx.truncated_window and lexer.pos >= lexer.input.len) return error.UnexpectedEof;
+                },
             }
-        } else |_| {}
+        } else |err| {
+            if (ctx.truncated_window) return err;
+        }
         lexer.pos = saved;
+    } else if (ctx.truncated_window and lexer.pos >= lexer.input.len) {
+        return error.UnexpectedEof;
     }
 
     return .{ .ref = ref, .value = val };

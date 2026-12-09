@@ -43,6 +43,7 @@ echo "PASS linked $C_BIN against libskive.a + include/skive.h"
 
 PDFS=(
     "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf"
+    "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf"
     "bench/corpus/sources/tabula-java/src/test/resources/technology/tabula/us-007.pdf"
     "bench/corpus/sources/tabula-java/src/test/resources/technology/tabula/MultiColumn.pdf"
     "bench/corpus/sources/pdfjs-test/test/pdfs/vertical.pdf"
@@ -135,7 +136,37 @@ assert_eq "soumu_r07_00zentai.pdf C-ABI 4t" "$h_soumu_cli1" "$h_soumu_c4"
 assert_eq "soumu_r07_00zentai.pdf WASM paged" "$h_soumu_cli1" "$h_soumu_wasm"
 echo "PASS soumu_r07_00zentai.pdf (256p, 39.2 MiB): utf8=${h_soumu_cli1:0:16}.. (CLI 1t/4t == C-ABI 4t == WASM paged)"
 
-echo "=== 5. WASM 100-run flat-memory stress proof (<= 48 MiB peak & linear memory) ==="
+echo "=== 5. CLI exit-code, stderr, and C-ABI budget checks ==="
+CLI_OUT="$(mktemp)"
+CLI_ERR="$(mktemp)"
+set +e
+"$SKIVE_BIN" json >"$CLI_OUT" 2>"$CLI_ERR"
+CLI_MISSING_RC=$?
+"$SKIVE_BIN" json "bench/corpus/sources/tabula-java/src/test/resources/technology/tabula/AnimalSounds.pdf" >/dev/full 2>/dev/null
+CLI_FULL_RC=$?
+"$C_BIN" utf8 "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" 1 64 >/dev/null 2>/dev/null
+C_BUDGET_RC=$?
+set -e
+if [[ "$CLI_MISSING_RC" -ne 2 || -s "$CLI_OUT" || ! -s "$CLI_ERR" ]]; then
+    echo "FAIL: expected skive json without path to exit 2 with stderr only (rc=$CLI_MISSING_RC)" >&2
+    rm -f "$CLI_OUT" "$CLI_ERR"
+    exit 1
+fi
+rm -f "$CLI_OUT" "$CLI_ERR"
+if [[ "$CLI_FULL_RC" -eq 0 ]]; then
+    echo "FAIL: expected skive json >/dev/full to exit non-zero" >&2
+    exit 1
+fi
+if [[ "$C_BUDGET_RC" -eq 0 ]]; then
+    echo "FAIL: expected C-ABI mem_budget_bytes=64 to reject extraction" >&2
+    exit 1
+fi
+echo "PASS CLI exit codes (missing_arg=$CLI_MISSING_RC, /dev/full=$CLI_FULL_RC) & C-ABI mem_budget_bytes"
+
+echo "=== 6. WASM regression checks (pr6531_2 parity, out_ptr=0 zero-leak, large markdown) ==="
+node scripts/verify-wasm.mjs checks
+
+echo "=== 7. WASM 100-run flat-memory stress proof (<= 48 MiB peak & linear memory) ==="
 node scripts/verify-wasm.mjs stress --runs "${WASM_STRESS_RUNS:-100}"
 
 echo "ALL TARGET VERIFICATIONS PASSED"

@@ -575,22 +575,23 @@ pub const ByteSource = union(enum) {
     }
 };
 
-/// Wraps any backing allocator with a hard byte ceiling (default 64 MiB for WASM).
-/// Tracks `current_bytes` and `peak_bytes` and cleanly returns `error.OutOfMemory` on overflow.
+/// Lock-free thread-safe allocator wrapper with a hard byte ceiling (`0` = unlimited,
+/// `default_wasm_limit` = 64 MiB for WASM). Tracks live and peak bytes via atomics
+/// and cleanly returns `error.OutOfMemory` on overflow.
 pub const BudgetAllocator = struct {
     pub const default_wasm_limit: usize = 64 * 1024 * 1024;
 
     backing: std.mem.Allocator,
     limit_bytes: usize,
-    current_bytes: usize = 0,
-    peak_bytes: usize = 0,
+    current_bytes: std.atomic.Value(usize),
+    peak_bytes: std.atomic.Value(usize),
 
     pub fn init(backing: std.mem.Allocator, limit_bytes: usize) BudgetAllocator {
         return .{
             .backing = backing,
             .limit_bytes = limit_bytes,
-            .current_bytes = 0,
-            .peak_bytes = 0,
+            .current_bytes = std.atomic.Value(usize).init(0),
+            .peak_bytes = std.atomic.Value(usize).init(0),
         };
     }
 
@@ -601,8 +602,49 @@ pub const BudgetAllocator = struct {
         };
     }
 
+    pub fn currentBytes(self: *const BudgetAllocator) usize {
+        return self.current_bytes.load(.monotonic);
+    }
+
+    pub fn peakBytes(self: *const BudgetAllocator) usize {
+        return self.peak_bytes.load(.monotonic);
+    }
+
     pub fn resetPeak(self: *BudgetAllocator) void {
-        self.peak_bytes = self.current_bytes;
+        self.peak_bytes.store(self.current_bytes.load(.monotonic), .monotonic);
+    }
+
+    fn tryReserve(self: *BudgetAllocator, delta: usize) bool {
+        var cur = self.current_bytes.load(.monotonic);
+        while (true) {
+            const next = std.math.add(usize, cur, delta) catch return false;
+            if (self.limit_bytes > 0 and next > self.limit_bytes) return false;
+            if (self.current_bytes.cmpxchgWeak(cur, next, .monotonic, .monotonic)) |actual| {
+                cur = actual;
+            } else {
+                var peak = self.peak_bytes.load(.monotonic);
+                while (next > peak) {
+                    if (self.peak_bytes.cmpxchgWeak(peak, next, .monotonic, .monotonic)) |actual_peak| {
+                        peak = actual_peak;
+                    } else {
+                        break;
+                    }
+                }
+                return true;
+            }
+        }
+    }
+
+    fn release(self: *BudgetAllocator, delta: usize) void {
+        var cur = self.current_bytes.load(.monotonic);
+        while (true) {
+            const next = cur -| delta;
+            if (self.current_bytes.cmpxchgWeak(cur, next, .monotonic, .monotonic)) |actual| {
+                cur = actual;
+            } else {
+                return;
+            }
+        }
     }
 
     const vtable = std.mem.Allocator.VTable{
@@ -614,12 +656,11 @@ pub const BudgetAllocator = struct {
 
     fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
         const self: *BudgetAllocator = @ptrCast(@alignCast(ctx));
-        const next = std.math.add(usize, self.current_bytes, len) catch return null;
-        if (next > self.limit_bytes) return null;
-
-        const ptr = self.backing.rawAlloc(len, alignment, ret_addr) orelse return null;
-        self.current_bytes = next;
-        if (next > self.peak_bytes) self.peak_bytes = next;
+        if (!self.tryReserve(len)) return null;
+        const ptr = self.backing.rawAlloc(len, alignment, ret_addr) orelse {
+            self.release(len);
+            return null;
+        };
         return ptr;
     }
 
@@ -633,15 +674,15 @@ pub const BudgetAllocator = struct {
         const self: *BudgetAllocator = @ptrCast(@alignCast(ctx));
         if (new_len > memory.len) {
             const delta = new_len - memory.len;
-            const next = std.math.add(usize, self.current_bytes, delta) catch return false;
-            if (next > self.limit_bytes) return false;
-            if (!self.backing.rawResize(memory, alignment, new_len, ret_addr)) return false;
-            self.current_bytes = next;
-            if (next > self.peak_bytes) self.peak_bytes = next;
+            if (!self.tryReserve(delta)) return false;
+            if (!self.backing.rawResize(memory, alignment, new_len, ret_addr)) {
+                self.release(delta);
+                return false;
+            }
             return true;
         } else {
             if (!self.backing.rawResize(memory, alignment, new_len, ret_addr)) return false;
-            self.current_bytes -|= (memory.len - new_len);
+            self.release(memory.len - new_len);
             return true;
         }
     }
@@ -656,15 +697,15 @@ pub const BudgetAllocator = struct {
         const self: *BudgetAllocator = @ptrCast(@alignCast(ctx));
         if (new_len > memory.len) {
             const delta = new_len - memory.len;
-            const next = std.math.add(usize, self.current_bytes, delta) catch return null;
-            if (next > self.limit_bytes) return null;
-            const ptr = self.backing.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
-            self.current_bytes = next;
-            if (next > self.peak_bytes) self.peak_bytes = next;
+            if (!self.tryReserve(delta)) return null;
+            const ptr = self.backing.rawRemap(memory, alignment, new_len, ret_addr) orelse {
+                self.release(delta);
+                return null;
+            };
             return ptr;
         } else {
             const ptr = self.backing.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
-            self.current_bytes -|= (memory.len - new_len);
+            self.release(memory.len - new_len);
             return ptr;
         }
     }
@@ -672,7 +713,7 @@ pub const BudgetAllocator = struct {
     fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
         const self: *BudgetAllocator = @ptrCast(@alignCast(ctx));
         self.backing.rawFree(memory, alignment, ret_addr);
-        self.current_bytes -|= memory.len;
+        self.release(memory.len);
     }
 };
 
@@ -1164,15 +1205,12 @@ pub const ObjStmCache = struct {
 /// Reset between pages with `retain_with_limit = 4 MiB` while keeping the 4-slot `/ObjStm` mini-LRU warm.
 pub const PageScratch = struct {
     pub const default_retain_limit: usize = 4 * 1024 * 1024;
-    pub const default_flate_slab_len: usize = 256 * 1024;
 
     backing_allocator: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
     retain_limit: usize = default_retain_limit,
     local_names: NameTable,
     objstm_cache: ObjStmCache = .{},
-    /// Reusable 256 KiB Flate decompression slab allocated lazily from `backing_allocator`.
-    flate_slab: ?[]u8 = null,
 
     pub fn init(backing: std.mem.Allocator, parent_names: ?*const NameTable) PageScratch {
         return .{
@@ -1184,26 +1222,13 @@ pub const PageScratch = struct {
             else
                 NameTable.init(backing),
             .objstm_cache = .{},
-            .flate_slab = null,
         };
     }
 
     pub fn deinit(self: *PageScratch) void {
-        if (self.flate_slab) |s| {
-            self.backing_allocator.free(s);
-            self.flate_slab = null;
-        }
         self.objstm_cache.deinit(self.backing_allocator);
         self.local_names.deinit();
         self.arena.deinit();
-    }
-
-    /// Returns a reusable 256 KiB Flate slab owned by `backing_allocator`, allocating it once on first use.
-    pub fn ensureFlateSlab(self: *PageScratch) std.mem.Allocator.Error![]u8 {
-        if (self.flate_slab) |s| return s;
-        const s = try self.backing_allocator.alloc(u8, default_flate_slab_len);
-        self.flate_slab = s;
-        return s;
     }
 
     pub fn allocator(self: *PageScratch) std.mem.Allocator {
@@ -1211,21 +1236,10 @@ pub const PageScratch = struct {
     }
 
     /// Resets per-page arena memory (retaining up to `retain_limit` = 4 MiB) and clears local names.
-    /// Keeps the 4-slot `/ObjStm` mini-LRU and reusable Flate slab warm across pages processed by the same worker.
+    /// Keeps the 4-slot `/ObjStm` mini-LRU warm across pages processed by the same worker.
     pub fn reset(self: *PageScratch) void {
         _ = self.arena.reset(.{ .retain_with_limit = self.retain_limit });
         self.local_names.clearRetainingCapacity();
-    }
-
-    /// Releases everything including the `/ObjStm` cache and Flate slab (for end-of-request cleanup in WASM).
-    pub fn resetAll(self: *PageScratch) void {
-        self.reset();
-        if (self.flate_slab) |s| {
-            self.backing_allocator.free(s);
-            self.flate_slab = null;
-        }
-        self.objstm_cache.deinit(self.backing_allocator);
-        self.objstm_cache = .{};
     }
 };
 
@@ -1357,27 +1371,61 @@ test "BudgetAllocator enforces hard ceiling and tracks current/peak bytes" {
     const alloc = budget.allocator();
 
     const a = try alloc.alloc(u8, 600);
-    try std.testing.expectEqual(@as(usize, 600), budget.current_bytes);
-    try std.testing.expectEqual(@as(usize, 600), budget.peak_bytes);
+    try std.testing.expectEqual(@as(usize, 600), budget.currentBytes());
+    try std.testing.expectEqual(@as(usize, 600), budget.peakBytes());
 
     // Exceeding 1024 must fail cleanly with error.OutOfMemory.
     try std.testing.expectError(error.OutOfMemory, alloc.alloc(u8, 500));
-    try std.testing.expectEqual(@as(usize, 600), budget.current_bytes);
+    try std.testing.expectEqual(@as(usize, 600), budget.currentBytes());
 
     // Allocation within remaining budget succeeds.
     const b = try alloc.alloc(u8, 424);
-    try std.testing.expectEqual(@as(usize, 1024), budget.current_bytes);
-    try std.testing.expectEqual(@as(usize, 1024), budget.peak_bytes);
+    try std.testing.expectEqual(@as(usize, 1024), budget.currentBytes());
+    try std.testing.expectEqual(@as(usize, 1024), budget.peakBytes());
 
     alloc.free(a);
-    try std.testing.expectEqual(@as(usize, 424), budget.current_bytes);
-    try std.testing.expectEqual(@as(usize, 1024), budget.peak_bytes);
+    try std.testing.expectEqual(@as(usize, 424), budget.currentBytes());
+    try std.testing.expectEqual(@as(usize, 1024), budget.peakBytes());
+
+    budget.resetPeak();
+    try std.testing.expectEqual(@as(usize, 424), budget.peakBytes());
 
     // After freeing `a`, 600 bytes fit again.
     const c = try alloc.alloc(u8, 600);
     alloc.free(c);
     alloc.free(b);
-    try std.testing.expectEqual(@as(usize, 0), budget.current_bytes);
+    try std.testing.expectEqual(@as(usize, 0), budget.currentBytes());
+}
+
+test "BudgetAllocator treats limit_bytes == 0 as unlimited and is thread-safe" {
+    // limit_bytes == 0 must allow allocations without failing OOM.
+    var unbounded = BudgetAllocator.init(std.testing.allocator, 0);
+    const ualloc = unbounded.allocator();
+    const u = try ualloc.alloc(u8, 128);
+    ualloc.free(u);
+
+    // Multi-threaded alloc/free stress test must never corrupt counters or exceed limit.
+    var shared = BudgetAllocator.init(std.testing.allocator, 64 * 1024);
+    const Worker = struct {
+        fn run(b: *BudgetAllocator) void {
+            const a = b.allocator();
+            for (0..256) |i| {
+                const sz = (i % 7 + 1) * 64;
+                if (a.alloc(u8, sz)) |buf| {
+                    buf[0] = @truncate(i);
+                    a.free(buf);
+                } else |_| {}
+            }
+        }
+    };
+    var threads: [4]std.Thread = undefined;
+    for (&threads) |*t| {
+        t.* = try std.Thread.spawn(.{}, Worker.run, .{&shared});
+    }
+    for (threads) |t| t.join();
+    try std.testing.expectEqual(@as(usize, 0), shared.currentBytes());
+    try std.testing.expect(shared.peakBytes() > 0);
+    try std.testing.expect(shared.peakBytes() <= 64 * 1024);
 }
 
 test "VisitedSet inline fast path and spill to hash map" {
@@ -1422,13 +1470,9 @@ test "PageScratch resets arena while retaining ObjStm mini-LRU" {
     try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(@intCast(count_plus_one))) != null);
     try std.testing.expectEqual(@as(u64, 1), scratch.objstm_cache.hits);
 
-    // Allocate in page arena, then reset; ObjStm cache and reusable Flate slab remain intact.
+    // Allocate in page arena, then reset; ObjStm cache remains intact.
     _ = try scratch.allocator().alloc(u8, 2048);
-    const s1 = try scratch.ensureFlateSlab();
-    try std.testing.expectEqual(@as(usize, PageScratch.default_flate_slab_len), s1.len);
     scratch.reset();
-    const s2 = try scratch.ensureFlateSlab();
-    try std.testing.expectEqual(s1.ptr, s2.ptr);
     try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(@intCast(count_plus_one))) != null);
     try std.testing.expectEqual(@as(u64, 2), scratch.objstm_cache.hits);
 

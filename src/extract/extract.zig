@@ -75,137 +75,6 @@ pub const MarkdownResult = struct {
     }
 };
 
-/// Lock-free thread-safe budget allocator for multi-threaded Phase 3 page workers.
-/// Tracks global `current_bytes` and `peak_bytes` using atomics with zero locks.
-const AtomicBudgetAllocator = struct {
-    backing: std.mem.Allocator,
-    limit_bytes: usize,
-    current_bytes: std.atomic.Value(usize),
-    peak_bytes: std.atomic.Value(usize),
-
-    fn init(backing: std.mem.Allocator, limit_bytes: usize) AtomicBudgetAllocator {
-        return .{
-            .backing = backing,
-            .limit_bytes = limit_bytes,
-            .current_bytes = std.atomic.Value(usize).init(0),
-            .peak_bytes = std.atomic.Value(usize).init(0),
-        };
-    }
-
-    fn allocator(self: *AtomicBudgetAllocator) std.mem.Allocator {
-        return .{
-            .ptr = self,
-            .vtable = &vtable,
-        };
-    }
-
-    fn peakBytes(self: *const AtomicBudgetAllocator) usize {
-        return self.peak_bytes.load(.monotonic);
-    }
-
-    fn tryReserve(self: *AtomicBudgetAllocator, delta: usize) bool {
-        var cur = self.current_bytes.load(.monotonic);
-        while (true) {
-            const next = std.math.add(usize, cur, delta) catch return false;
-            if (self.limit_bytes > 0 and next > self.limit_bytes) return false;
-            if (self.current_bytes.cmpxchgWeak(cur, next, .monotonic, .monotonic)) |actual| {
-                cur = actual;
-            } else {
-                var peak = self.peak_bytes.load(.monotonic);
-                while (next > peak) {
-                    if (self.peak_bytes.cmpxchgWeak(peak, next, .monotonic, .monotonic)) |actual_peak| {
-                        peak = actual_peak;
-                    } else {
-                        break;
-                    }
-                }
-                return true;
-            }
-        }
-    }
-
-    fn release(self: *AtomicBudgetAllocator, delta: usize) void {
-        var cur = self.current_bytes.load(.monotonic);
-        while (true) {
-            const next = cur -| delta;
-            if (self.current_bytes.cmpxchgWeak(cur, next, .monotonic, .monotonic)) |actual| {
-                cur = actual;
-            } else {
-                return;
-            }
-        }
-    }
-
-    const vtable = std.mem.Allocator.VTable{
-        .alloc = allocFn,
-        .resize = resizeFn,
-        .remap = remapFn,
-        .free = freeFn,
-    };
-
-    fn allocFn(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
-        const self: *AtomicBudgetAllocator = @ptrCast(@alignCast(ctx));
-        if (!self.tryReserve(len)) return null;
-        const ptr = self.backing.rawAlloc(len, alignment, ret_addr) orelse {
-            self.release(len);
-            return null;
-        };
-        return ptr;
-    }
-
-    fn resizeFn(
-        ctx: *anyopaque,
-        memory: []u8,
-        alignment: std.mem.Alignment,
-        new_len: usize,
-        ret_addr: usize,
-    ) bool {
-        const self: *AtomicBudgetAllocator = @ptrCast(@alignCast(ctx));
-        if (new_len > memory.len) {
-            const delta = new_len - memory.len;
-            if (!self.tryReserve(delta)) return false;
-            if (!self.backing.rawResize(memory, alignment, new_len, ret_addr)) {
-                self.release(delta);
-                return false;
-            }
-            return true;
-        } else {
-            if (!self.backing.rawResize(memory, alignment, new_len, ret_addr)) return false;
-            self.release(memory.len - new_len);
-            return true;
-        }
-    }
-
-    fn remapFn(
-        ctx: *anyopaque,
-        memory: []u8,
-        alignment: std.mem.Alignment,
-        new_len: usize,
-        ret_addr: usize,
-    ) ?[*]u8 {
-        const self: *AtomicBudgetAllocator = @ptrCast(@alignCast(ctx));
-        if (new_len > memory.len) {
-            const delta = new_len - memory.len;
-            if (!self.tryReserve(delta)) return null;
-            const ptr = self.backing.rawRemap(memory, alignment, new_len, ret_addr) orelse {
-                self.release(delta);
-                return null;
-            };
-            return ptr;
-        } else {
-            const ptr = self.backing.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
-            self.release(memory.len - new_len);
-            return ptr;
-        }
-    }
-
-    fn freeFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
-        const self: *AtomicBudgetAllocator = @ptrCast(@alignCast(ctx));
-        self.backing.rawFree(memory, alignment, ret_addr);
-        self.release(memory.len);
-    }
-};
-
 /// Opens a PDF document with `src/filter` stream decompression and `src/crypto`
 /// empty-password (R2-R6) decryption, then builds the flat page tree.
 pub const OpenedDocument = struct {
@@ -258,19 +127,129 @@ pub const OpenedDocument = struct {
     }
 };
 
+fn effectiveThreadCount(requested: u32, page_count: usize) usize {
+    if (builtin.target.cpu.arch == .wasm32) return 1;
+    return @min(@max(@as(usize, requested), 1), @max(page_count, 1));
+}
+
+/// Shared lock-free parallel page execution helper used by UTF-8, Markdown, and JSON paths.
+/// Splits `0..page_count` into contiguous worker chunks, runs worker 0 on the calling thread,
+/// joins all spawned workers cleanly even on error, and propagates the first error deterministically.
+fn runParallelPageWork(
+    comptime Item: type,
+    comptime workFn: fn (
+        *const core.Document,
+        *const ResourceTable,
+        *core.PageScratch,
+        std.mem.Allocator,
+        core.PageMeta,
+    ) anyerror!Item,
+    doc: *const core.Document,
+    res_table: *const ResourceTable,
+    work_alloc: std.mem.Allocator,
+    num_workers: usize,
+    out_items: []?Item,
+) anyerror!void {
+    const page_count = doc.pageCount();
+    const WorkerCtx = struct {
+        doc: *const core.Document,
+        res_table: *const ResourceTable,
+        work_alloc: std.mem.Allocator,
+        out_items: []?Item,
+        start_page: usize,
+        end_page: usize,
+        err: ?anyerror = null,
+
+        fn run(self: *@This()) void {
+            var scratch = self.doc.createScratch(self.work_alloc);
+            defer scratch.deinit();
+
+            var p = self.start_page;
+            while (p < self.end_page) : (p += 1) {
+                scratch.reset();
+                const item = workFn(
+                    self.doc,
+                    self.res_table,
+                    &scratch,
+                    self.work_alloc,
+                    self.doc.pages[p],
+                ) catch |e| {
+                    self.err = e;
+                    return;
+                };
+                self.out_items[p] = item;
+            }
+        }
+    };
+
+    const workers = try work_alloc.alloc(WorkerCtx, num_workers);
+    defer work_alloc.free(workers);
+
+    const threads_buf = try work_alloc.alloc(?std.Thread, num_workers - 1);
+    defer work_alloc.free(threads_buf);
+    @memset(threads_buf, null);
+
+    const chunk = (page_count + num_workers - 1) / num_workers;
+    for (0..num_workers) |w| {
+        const start = @min(w * chunk, page_count);
+        const end = @min(start + chunk, page_count);
+        workers[w] = .{
+            .doc = doc,
+            .res_table = res_table,
+            .work_alloc = work_alloc,
+            .out_items = out_items,
+            .start_page = start,
+            .end_page = end,
+        };
+    }
+
+    var spawned: usize = 0;
+    errdefer {
+        for (threads_buf[0..spawned]) |*maybe_t| {
+            if (maybe_t.*) |t| {
+                t.join();
+                maybe_t.* = null;
+            }
+        }
+    }
+
+    for (1..num_workers) |w| {
+        if (workers[w].start_page >= workers[w].end_page) continue;
+        threads_buf[w - 1] = try std.Thread.spawn(.{}, WorkerCtx.run, .{&workers[w]});
+        spawned = w;
+    }
+
+    // Run worker 0 on the calling thread.
+    workers[0].run();
+
+    for (threads_buf) |*maybe_t| {
+        if (maybe_t.*) |t| {
+            t.join();
+            maybe_t.* = null;
+        }
+    }
+    spawned = 0;
+
+    // Propagate first worker error deterministically.
+    for (workers) |w| {
+        if (w.err) |e| return e;
+    }
+}
+
 /// Extracts deterministic UTF-8 text from `source` via the 3-phase lock-free pipeline:
 ///   1. Phase 1: Scan pages' `/Resources` chains & Form XObjects for unique font `ObjRef`s.
 ///   2. Phase 2: Build immutable `ResourceTable`.
 ///   3. Phase 3: Execute pages lock-free with worker-owned `PageScratch` reset between pages,
 ///      concatenating results strictly in `0..page_count` order.
 ///
-/// The returned `ExtractResult.utf8` is allocated from `gpa`; internal work honors `opts.mem_budget_bytes`.
+/// All internal and output allocations honor `opts.mem_budget_bytes`; the returned
+/// `ExtractResult.utf8` is backed by `gpa` and must be freed via `ExtractResult.deinit(gpa)`.
 pub fn extractUtf8(
     gpa: std.mem.Allocator,
     source: core.ByteSource,
     opts: ExtractOptions,
 ) anyerror!ExtractResult {
-    var budget = AtomicBudgetAllocator.init(gpa, opts.mem_budget_bytes);
+    var budget = core.BudgetAllocator.init(gpa, opts.mem_budget_bytes);
     const work_alloc = budget.allocator();
 
     var opened = try OpenedDocument.open(work_alloc, source, opts);
@@ -280,13 +259,10 @@ pub fn extractUtf8(
     defer res_table.deinit();
 
     const page_count = opened.doc.pageCount();
-    const effective_threads: usize = if (builtin.target.cpu.arch == .wasm32)
-        1
-    else
-        @min(@max(@as(usize, opts.threads), 1), @max(page_count, 1));
+    const effective_threads = effectiveThreadCount(opts.threads, page_count);
 
     var final_buf: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer final_buf.deinit(gpa);
+    errdefer final_buf.deinit(work_alloc);
 
     var stats = ExtractStats{
         .pages_processed = page_count,
@@ -296,7 +272,7 @@ pub fn extractUtf8(
         stats.streams_decompressed_bytes = opened.stream_decoder.totalDecompressedBytes();
         stats.peak_arena_bytes = budget.peakBytes();
         return .{
-            .utf8 = try final_buf.toOwnedSlice(gpa),
+            .utf8 = try final_buf.toOwnedSlice(work_alloc),
             .stats = stats,
         };
     }
@@ -309,27 +285,52 @@ pub fn extractUtf8(
             scratch.reset();
             const pr = try extractSinglePage(&opened.doc, &res_table, &scratch, work_alloc, page);
             defer work_alloc.free(pr.text);
-            try final_buf.appendSlice(gpa, pr.text);
+            try final_buf.appendSlice(work_alloc, pr.text);
             stats.glyphs_extracted += pr.glyphs_extracted;
             if (pr.needs_ocr) stats.needs_ocr_pages += 1;
         }
     } else {
-        try runParallelPages(
+        const results = try work_alloc.alloc(?PageResult, page_count);
+        defer {
+            for (results) |maybe_pr| {
+                if (maybe_pr) |pr| work_alloc.free(pr.text);
+            }
+            work_alloc.free(results);
+        }
+        @memset(results, null);
+
+        try runParallelPageWork(
+            PageResult,
+            extractSinglePage,
             &opened.doc,
             &res_table,
             work_alloc,
-            gpa,
             effective_threads,
-            &final_buf,
-            &stats,
+            results,
         );
+
+        // Concatenate strictly in 0..page_count order for bit-exact determinism.
+        var total_len: usize = 0;
+        for (results) |maybe_pr| {
+            if (maybe_pr) |pr| total_len += pr.text.len;
+        }
+        try final_buf.ensureUnusedCapacity(work_alloc, total_len);
+
+        for (results) |maybe_pr| {
+            if (maybe_pr) |pr| {
+                final_buf.appendSliceAssumeCapacity(pr.text);
+                stats.glyphs_extracted += pr.glyphs_extracted;
+                if (pr.needs_ocr) stats.needs_ocr_pages += 1;
+            }
+        }
     }
 
+    const owned_utf8 = try final_buf.toOwnedSlice(work_alloc);
     stats.streams_decompressed_bytes = opened.stream_decoder.totalDecompressedBytes();
     stats.peak_arena_bytes = budget.peakBytes();
 
     return .{
-        .utf8 = try final_buf.toOwnedSlice(gpa),
+        .utf8 = owned_utf8,
         .stats = stats,
     };
 }
@@ -341,7 +342,7 @@ pub fn extractMarkdown(
     source: core.ByteSource,
     opts: ExtractOptions,
 ) anyerror!MarkdownResult {
-    var budget = AtomicBudgetAllocator.init(gpa, opts.mem_budget_bytes);
+    var budget = core.BudgetAllocator.init(gpa, opts.mem_budget_bytes);
     const work_alloc = budget.allocator();
 
     var opened = try OpenedDocument.open(work_alloc, source, opts);
@@ -351,10 +352,7 @@ pub fn extractMarkdown(
     defer res_table.deinit();
 
     const page_count = opened.doc.pageCount();
-    const effective_threads: usize = if (builtin.target.cpu.arch == .wasm32)
-        1
-    else
-        @min(@max(@as(usize, opts.threads), 1), @max(page_count, 1));
+    const effective_threads = effectiveThreadCount(opts.threads, page_count);
 
     var stats = ExtractStats{
         .pages_processed = page_count,
@@ -374,20 +372,15 @@ pub fn extractMarkdown(
         };
     }
 
-    const PageLayoutItem = struct {
-        page_layout: layout.PageLayout,
-        glyphs_extracted: u64,
-    };
-
-    const page_items = try gpa.alloc(?PageLayoutItem, page_count);
+    const page_items = try work_alloc.alloc(?SinglePageLayoutResult, page_count);
     defer {
         for (page_items) |*maybe_item| {
             if (maybe_item.*) |*item| {
-                item.page_layout.deinit(gpa);
+                item.page_layout.deinit(work_alloc);
                 maybe_item.* = null;
             }
         }
-        gpa.free(page_items);
+        work_alloc.free(page_items);
     }
     @memset(page_items, null);
 
@@ -397,115 +390,36 @@ pub fn extractMarkdown(
 
         for (opened.doc.pages, 0..) |page, p| {
             scratch.reset();
-            const res_item = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page);
-            page_items[p] = .{
-                .page_layout = res_item.page_layout,
-                .glyphs_extracted = res_item.glyphs_extracted,
-            };
+            page_items[p] = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page);
         }
     } else {
-        const WorkerCtx = struct {
-            doc: *const core.Document,
-            res_table: *const ResourceTable,
-            work_alloc: std.mem.Allocator,
-            page_items: []?PageLayoutItem,
-            start_page: usize,
-            end_page: usize,
-            err: ?anyerror = null,
-
-            fn run(self: *@This()) void {
-                var scratch = self.doc.createScratch(self.work_alloc);
-                defer scratch.deinit();
-
-                var p = self.start_page;
-                while (p < self.end_page) : (p += 1) {
-                    scratch.reset();
-                    const res_item = extractSinglePageLayout(
-                        self.doc,
-                        self.res_table,
-                        &scratch,
-                        self.work_alloc,
-                        self.doc.pages[p],
-                    ) catch |e| {
-                        self.err = e;
-                        return;
-                    };
-                    self.page_items[p] = .{
-                        .page_layout = res_item.page_layout,
-                        .glyphs_extracted = res_item.glyphs_extracted,
-                    };
-                }
-            }
-        };
-
-        const workers = try work_alloc.alloc(WorkerCtx, effective_threads);
-        defer work_alloc.free(workers);
-
-        const threads_buf = try work_alloc.alloc(?std.Thread, effective_threads - 1);
-        defer work_alloc.free(threads_buf);
-        @memset(threads_buf, null);
-
-        const chunk = (page_count + effective_threads - 1) / effective_threads;
-        for (0..effective_threads) |w| {
-            const start = @min(w * chunk, page_count);
-            const end = @min(start + chunk, page_count);
-            workers[w] = .{
-                .doc = &opened.doc,
-                .res_table = &res_table,
-                .work_alloc = work_alloc,
-                .page_items = page_items,
-                .start_page = start,
-                .end_page = end,
-            };
-        }
-
-        var spawned: usize = 0;
-        errdefer {
-            for (threads_buf[0..spawned]) |*maybe_t| {
-                if (maybe_t.*) |t| {
-                    t.join();
-                    maybe_t.* = null;
-                }
-            }
-        }
-
-        for (1..effective_threads) |w| {
-            if (workers[w].start_page >= workers[w].end_page) continue;
-            threads_buf[w - 1] = try std.Thread.spawn(.{}, WorkerCtx.run, .{&workers[w]});
-            spawned = w;
-        }
-
-        workers[0].run();
-
-        for (threads_buf) |*maybe_t| {
-            if (maybe_t.*) |t| {
-                t.join();
-                maybe_t.* = null;
-            }
-        }
-        spawned = 0;
-
-        for (workers) |w| {
-            if (w.err) |e| return e;
-        }
+        try runParallelPageWork(
+            SinglePageLayoutResult,
+            extractSinglePageLayout,
+            &opened.doc,
+            &res_table,
+            work_alloc,
+            effective_threads,
+            page_items,
+        );
     }
 
     // Assemble document-global Markdown, adjusted GroundedSpans, triage summary, and pages array.
     var doc_md: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer doc_md.deinit(gpa);
+    errdefer doc_md.deinit(work_alloc);
     var doc_spans: std.ArrayListUnmanaged(core.GroundedSpan) = .empty;
-    errdefer doc_spans.deinit(gpa);
+    errdefer doc_spans.deinit(work_alloc);
     var needs_ocr_list: std.ArrayListUnmanaged(core.PageIndex) = .empty;
-    errdefer needs_ocr_list.deinit(gpa);
+    errdefer needs_ocr_list.deinit(work_alloc);
 
-    const triages = try gpa.alloc(core.PageTriage, page_count);
-    errdefer gpa.free(triages);
+    const triages = try work_alloc.alloc(core.PageTriage, page_count);
+    errdefer work_alloc.free(triages);
 
-    const out_pages = try gpa.alloc(layout.PageLayout, page_count);
+    const out_pages = try work_alloc.alloc(layout.PageLayout, page_count);
     var moved_pages: usize = 0;
     errdefer {
-        for (out_pages[0..moved_pages]) |*p| p.deinit(gpa);
-        gpa.free(out_pages);
+        for (out_pages[0..moved_pages]) |*p| p.deinit(work_alloc);
+        work_alloc.free(out_pages);
     }
 
     for (page_items, 0..) |*maybe_item, p| {
@@ -515,17 +429,17 @@ pub fn extractMarkdown(
         triages[p] = pl.triage;
         if (pl.triage != .born_digital) {
             stats.needs_ocr_pages += 1;
-            try needs_ocr_list.append(gpa, pl.page);
+            try needs_ocr_list.append(work_alloc, pl.page);
         }
 
         if (pl.markdown.len > 0) {
             if (doc_md.items.len > 0) {
-                try doc_md.appendSlice(gpa, "\n\n");
+                try doc_md.appendSlice(work_alloc, "\n\n");
             }
             const base_off: u32 = @intCast(doc_md.items.len);
-            try doc_md.appendSlice(gpa, pl.markdown);
+            try doc_md.appendSlice(work_alloc, pl.markdown);
             for (pl.spans) |sp| {
-                try doc_spans.append(gpa, .{
+                try doc_spans.append(work_alloc, .{
                     .page = sp.page,
                     .bbox_pt = sp.bbox_pt,
                     .utf8_offset = base_off + sp.utf8_offset,
@@ -541,25 +455,25 @@ pub fn extractMarkdown(
         moved_pages += 1;
     }
 
+    const owned_md: []u8 = if (doc_md.items.len > 0) try doc_md.toOwnedSlice(work_alloc) else blk: {
+        doc_md.deinit(work_alloc);
+        break :blk &.{};
+    };
+    errdefer if (owned_md.len > 0) work_alloc.free(owned_md);
+
+    const owned_spans: []core.GroundedSpan = if (doc_spans.items.len > 0) try doc_spans.toOwnedSlice(work_alloc) else blk: {
+        doc_spans.deinit(work_alloc);
+        break :blk &.{};
+    };
+    errdefer if (owned_spans.len > 0) work_alloc.free(owned_spans);
+
+    const owned_ocr: []core.PageIndex = if (needs_ocr_list.items.len > 0) try needs_ocr_list.toOwnedSlice(work_alloc) else blk: {
+        needs_ocr_list.deinit(work_alloc);
+        break :blk &.{};
+    };
+
     stats.streams_decompressed_bytes = opened.stream_decoder.totalDecompressedBytes();
     stats.peak_arena_bytes = budget.peakBytes();
-
-    const owned_md: []u8 = if (doc_md.items.len > 0) try doc_md.toOwnedSlice(gpa) else blk: {
-        doc_md.deinit(gpa);
-        break :blk &.{};
-    };
-    errdefer if (owned_md.len > 0) gpa.free(owned_md);
-
-    const owned_spans: []core.GroundedSpan = if (doc_spans.items.len > 0) try doc_spans.toOwnedSlice(gpa) else blk: {
-        doc_spans.deinit(gpa);
-        break :blk &.{};
-    };
-    errdefer if (owned_spans.len > 0) gpa.free(owned_spans);
-
-    const owned_ocr: []core.PageIndex = if (needs_ocr_list.items.len > 0) try needs_ocr_list.toOwnedSlice(gpa) else blk: {
-        needs_ocr_list.deinit(gpa);
-        break :blk &.{};
-    };
 
     return .{
         .pdf_version = opened.doc.version,
@@ -572,17 +486,179 @@ pub fn extractMarkdown(
     };
 }
 
+const PageJsonFragment = struct {
+    prefix_json: []u8,
+    spans: []const core.GroundedSpan,
+    md_len: usize,
+    page_num: u32,
+    needs_ocr: bool,
+
+    fn deinit(self: *PageJsonFragment, alloc: std.mem.Allocator) void {
+        if (self.prefix_json.len > 0) alloc.free(self.prefix_json);
+        if (self.spans.len > 0) alloc.free(self.spans);
+        self.prefix_json = &.{};
+        self.spans = &.{};
+    }
+};
+
+fn extractSinglePageJsonFragment(
+    doc: *const core.Document,
+    res_table: *const ResourceTable,
+    scratch: *core.PageScratch,
+    out_alloc: std.mem.Allocator,
+    page: core.PageMeta,
+) anyerror!PageJsonFragment {
+    var res_item = try extractSinglePageLayout(doc, res_table, scratch, out_alloc, page);
+    defer res_item.page_layout.deinit(out_alloc);
+
+    var prefix: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer prefix.deinit(out_alloc);
+    try appendPagePrefixJson(out_alloc, &prefix, &res_item.page_layout);
+
+    const owned_prefix = try prefix.toOwnedSlice(out_alloc);
+    errdefer out_alloc.free(owned_prefix);
+
+    // Transfer ownership of `spans` out of `PageLayout` so blocks/tables/markdown are freed immediately.
+    const owned_spans = res_item.page_layout.spans;
+    res_item.page_layout.spans = &.{};
+
+    return .{
+        .prefix_json = owned_prefix,
+        .spans = owned_spans,
+        .md_len = res_item.page_layout.markdown.len,
+        .page_num = res_item.page_layout.page.toInt(),
+        .needs_ocr = res_item.page_layout.triage != .born_digital,
+    };
+}
+
 /// Extracts deterministic, hand-escaped, zero-dependency Grounded JSON containing
 /// document metadata, per-page `PageTriage` / `needs_ocr`, Markdown, structured blocks,
-/// tables, and `GroundedSpan`s with 2-decimal fixed-point bounding boxes.
+/// tables, and `GroundedSpan`s (with both per-page `utf8_offset` and document-global
+/// `doc_utf8_offset` matching `extractMarkdown`).
+///
+/// Single-thread and WASM stream strictly one page at a time, immediately freeing each
+/// `PageLayout` and resetting `PageScratch` before moving to the next page. Multi-threaded
+/// execution serializes each page inside its worker and frees `PageLayout` before joining,
+/// producing 100% SHA-256 bit-identical output across `threads=1`, `threads=N`, and `wasm32`.
 pub fn extractJson(
     gpa: std.mem.Allocator,
     source: core.ByteSource,
     opts: ExtractOptions,
 ) anyerror![]u8 {
-    var md_res = try extractMarkdown(gpa, source, opts);
-    defer md_res.deinit(gpa);
-    return try serializeMarkdownResultJson(gpa, &md_res);
+    var budget = core.BudgetAllocator.init(gpa, opts.mem_budget_bytes);
+    const work_alloc = budget.allocator();
+
+    var opened = try OpenedDocument.open(work_alloc, source, opts);
+    defer opened.close();
+
+    var res_table = try ResourceTable.buildForDocument(&opened.doc, work_alloc);
+    defer res_table.deinit();
+
+    const page_count = opened.doc.pageCount();
+    const effective_threads = effectiveThreadCount(opts.threads, page_count);
+
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(work_alloc);
+
+    try appendJsonHeader(work_alloc, &out, opened.doc.version, page_count);
+
+    var needs_ocr_pages: std.ArrayListUnmanaged(u32) = .empty;
+    defer needs_ocr_pages.deinit(work_alloc);
+
+    var doc_md_len: u64 = 0;
+
+    if (effective_threads <= 1 or builtin.target.cpu.arch == .wasm32) {
+        var scratch = opened.doc.createScratch(work_alloc);
+        defer scratch.deinit();
+
+        for (opened.doc.pages, 0..) |page, p| {
+            scratch.reset();
+            var res_item = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page);
+            defer res_item.page_layout.deinit(work_alloc);
+
+            const pl = &res_item.page_layout;
+            if (pl.triage != .born_digital) {
+                try needs_ocr_pages.append(work_alloc, pl.page.toInt());
+            }
+
+            const page_doc_base = advanceDocMdOffset(&doc_md_len, pl.markdown.len);
+            if (p > 0) try out.append(work_alloc, ',');
+            try appendPageJson(work_alloc, &out, pl, page_doc_base);
+
+            // On wasm32 (`BrkAllocator` power-of-2 bigpage slabs), after 32 pages jump directly
+            // to the matching slab ceiling so ArrayList 1.5x growth never spills into the next
+            // power-of-2 slab (e.g. 6.6 MiB -> 9 MiB -> 16 MiB slab, or 25 MiB -> 37 MiB -> 64 MiB).
+            if (builtin.target.cpu.arch == .wasm32 and p == 31 and page_count >= 128 and out.items.len > 0) {
+                const est_total = std.math.mul(usize, (out.items.len + 31) / 32, page_count) catch 0;
+                const slab_cap: usize = if (est_total > 12 * 1024 * 1024)
+                    31 * 1024 * 1024
+                else if (est_total > 3 * 1024 * 1024 and est_total <= 7 * 1024 * 1024)
+                    7 * 1024 * 1024 + 512 * 1024
+                else
+                    0;
+                if (slab_cap > out.capacity) {
+                    out.ensureTotalCapacityPrecise(work_alloc, slab_cap) catch {};
+                }
+            }
+        }
+    } else if (page_count > 0) {
+        const frags = try work_alloc.alloc(?PageJsonFragment, page_count);
+        defer {
+            for (frags) |*maybe_f| {
+                if (maybe_f.*) |*f| {
+                    f.deinit(work_alloc);
+                    maybe_f.* = null;
+                }
+            }
+            work_alloc.free(frags);
+        }
+        @memset(frags, null);
+
+        try runParallelPageWork(
+            PageJsonFragment,
+            extractSinglePageJsonFragment,
+            &opened.doc,
+            &res_table,
+            work_alloc,
+            effective_threads,
+            frags,
+        );
+
+        var est_len: usize = out.items.len + 64;
+        for (frags) |maybe_f| {
+            if (maybe_f) |f| {
+                est_len += f.prefix_json.len + f.spans.len * 140 + 4;
+            }
+        }
+        out.ensureTotalCapacityPrecise(work_alloc, est_len) catch {};
+
+        for (frags, 0..) |*maybe_f, p| {
+            var frag = maybe_f.*.?;
+            defer {
+                frag.deinit(work_alloc);
+                maybe_f.* = null;
+            }
+            if (frag.needs_ocr) {
+                try needs_ocr_pages.append(work_alloc, frag.page_num);
+            }
+            const page_doc_base = advanceDocMdOffset(&doc_md_len, frag.md_len);
+            if (p > 0) try out.append(work_alloc, ',');
+            try out.appendSlice(work_alloc, frag.prefix_json);
+            try appendPageSpansJson(work_alloc, &out, frag.spans, page_doc_base);
+            try out.appendSlice(work_alloc, "]}");
+        }
+    }
+
+    try appendJsonFooter(work_alloc, &out, needs_ocr_pages.items);
+    return try out.toOwnedSlice(work_alloc);
+}
+
+inline fn advanceDocMdOffset(doc_md_len: *u64, page_md_len: usize) u64 {
+    if (page_md_len == 0) return doc_md_len.*;
+    if (doc_md_len.* > 0) doc_md_len.* += 2; // "\n\n" between non-empty pages in `extractMarkdown`
+    const base = doc_md_len.*;
+    doc_md_len.* += page_md_len;
+    return base;
 }
 
 const SinglePageLayoutResult = struct {
@@ -615,6 +691,135 @@ fn extractSinglePageLayout(
     };
 }
 
+fn appendJsonHeader(
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u8),
+    pdf_version: core.Version,
+    page_count: usize,
+) std.mem.Allocator.Error!void {
+    try out.appendSlice(gpa, "{\"version\":\"0.1.0\",\"pdf_version\":\"");
+    try appendU64(gpa, out, pdf_version.major);
+    try out.append(gpa, '.');
+    try appendU64(gpa, out, pdf_version.minor);
+    try out.appendSlice(gpa, "\",\"page_count\":");
+    try appendU64(gpa, out, page_count);
+    try out.appendSlice(gpa, ",\"pages\":[");
+}
+
+fn appendJsonFooter(
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u8),
+    needs_ocr_pages: []const u32,
+) std.mem.Allocator.Error!void {
+    try out.appendSlice(gpa, "],\"needs_ocr_pages\":[");
+    for (needs_ocr_pages, 0..) |pnum, i| {
+        if (i > 0) try out.append(gpa, ',');
+        try appendU64(gpa, out, pnum);
+    }
+    try out.appendSlice(gpa, "]}\n");
+}
+
+fn appendPagePrefixJson(
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u8),
+    pg: *const layout.PageLayout,
+) std.mem.Allocator.Error!void {
+    try out.appendSlice(gpa, "{\"index\":");
+    try appendU64(gpa, out, pg.page.toInt());
+    try out.appendSlice(gpa, ",\"triage\":\"");
+    try out.appendSlice(gpa, @tagName(pg.triage));
+    try out.appendSlice(gpa, "\",\"needs_ocr\":");
+    try out.appendSlice(gpa, if (pg.triage != .born_digital) "true" else "false");
+    try out.appendSlice(gpa, ",\"markdown\":");
+    try appendJsonString(gpa, out, pg.markdown);
+
+    // Structured blocks array.
+    try out.appendSlice(gpa, ",\"blocks\":[");
+    for (pg.blocks, 0..) |blk, bi| {
+        if (bi > 0) try out.append(gpa, ',');
+        try out.appendSlice(gpa, "{\"kind\":\"");
+        try out.appendSlice(gpa, @tagName(blk.kind));
+        try out.appendSlice(gpa, "\",\"heading_level\":");
+        try appendU64(gpa, out, blk.heading_level);
+        try out.appendSlice(gpa, ",\"bbox_pt\":");
+        try appendJsonBbox(gpa, out, blk.bbox);
+        try out.appendSlice(gpa, ",\"text\":");
+        try appendJsonString(gpa, out, blk.text);
+        try out.appendSlice(gpa, ",\"source_stream\":");
+        try appendJsonObjRef(gpa, out, blk.source_stream);
+        try out.append(gpa, '}');
+    }
+    try out.appendSlice(gpa, "],\"tables\":[");
+
+    // Structured tables array (extracted from table blocks).
+    var tbl_count: usize = 0;
+    for (pg.blocks) |blk| {
+        const tbl = blk.table orelse continue;
+        if (tbl_count > 0) try out.append(gpa, ',');
+        tbl_count += 1;
+        try out.appendSlice(gpa, "{\"bbox_pt\":");
+        try appendJsonBbox(gpa, out, tbl.bbox);
+        try out.appendSlice(gpa, ",\"rows\":");
+        try appendU64(gpa, out, tbl.rows);
+        try out.appendSlice(gpa, ",\"cols\":");
+        try appendU64(gpa, out, tbl.cols);
+        try out.appendSlice(gpa, ",\"cells\":[");
+        for (tbl.cells, 0..) |cell, ci| {
+            if (ci > 0) try out.append(gpa, ',');
+            try out.appendSlice(gpa, "{\"row\":");
+            try appendU64(gpa, out, cell.row);
+            try out.appendSlice(gpa, ",\"col\":");
+            try appendU64(gpa, out, cell.col);
+            try out.appendSlice(gpa, ",\"row_span\":");
+            try appendU64(gpa, out, cell.row_span);
+            try out.appendSlice(gpa, ",\"col_span\":");
+            try appendU64(gpa, out, cell.col_span);
+            try out.appendSlice(gpa, ",\"bbox_pt\":");
+            try appendJsonBbox(gpa, out, cell.bbox);
+            try out.appendSlice(gpa, ",\"text\":");
+            try appendJsonString(gpa, out, cell.text);
+            try out.append(gpa, '}');
+        }
+        try out.appendSlice(gpa, "]}");
+    }
+    try out.appendSlice(gpa, "],\"spans\":[");
+}
+
+fn appendPageSpansJson(
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u8),
+    spans: []const core.GroundedSpan,
+    page_doc_base: u64,
+) std.mem.Allocator.Error!void {
+    for (spans, 0..) |sp, si| {
+        if (si > 0) try out.append(gpa, ',');
+        try out.appendSlice(gpa, "{\"page\":");
+        try appendU64(gpa, out, sp.page.toInt());
+        try out.appendSlice(gpa, ",\"bbox_pt\":");
+        try appendJsonBbox(gpa, out, sp.bbox_pt);
+        try out.appendSlice(gpa, ",\"utf8_offset\":");
+        try appendU64(gpa, out, sp.utf8_offset);
+        try out.appendSlice(gpa, ",\"doc_utf8_offset\":");
+        try appendU64(gpa, out, page_doc_base + sp.utf8_offset);
+        try out.appendSlice(gpa, ",\"utf8_len\":");
+        try appendU64(gpa, out, sp.utf8_len);
+        try out.appendSlice(gpa, ",\"source_stream\":");
+        try appendJsonObjRef(gpa, out, sp.source_stream);
+        try out.append(gpa, '}');
+    }
+}
+
+fn appendPageJson(
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u8),
+    pg: *const layout.PageLayout,
+    page_doc_base: u64,
+) std.mem.Allocator.Error!void {
+    try appendPagePrefixJson(gpa, out, pg);
+    try appendPageSpansJson(gpa, out, pg.spans, page_doc_base);
+    try out.appendSlice(gpa, "]}");
+}
+
 /// Zero-dependency, `std.fmt`-free deterministic JSON serializer (keeps wasm32 small).
 pub fn serializeMarkdownResultJson(
     gpa: std.mem.Allocator,
@@ -623,99 +828,20 @@ pub fn serializeMarkdownResultJson(
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(gpa);
 
-    try out.appendSlice(gpa, "{\"version\":\"0.1.0\",\"pdf_version\":\"");
-    try appendU64(gpa, &out, res.pdf_version.major);
-    try out.append(gpa, '.');
-    try appendU64(gpa, &out, res.pdf_version.minor);
-    try out.appendSlice(gpa, "\",\"page_count\":");
-    try appendU64(gpa, &out, res.pages.len);
-    try out.appendSlice(gpa, ",\"needs_ocr_pages\":[");
+    try appendJsonHeader(gpa, &out, res.pdf_version, res.pages.len);
+
+    var doc_md_len: u64 = 0;
+    for (res.pages, 0..) |*pg, pi| {
+        if (pi > 0) try out.append(gpa, ',');
+        const page_doc_base = advanceDocMdOffset(&doc_md_len, pg.markdown.len);
+        try appendPageJson(gpa, &out, pg, page_doc_base);
+    }
+
+    try out.appendSlice(gpa, "],\"needs_ocr_pages\":[");
     for (res.needs_ocr_pages, 0..) |pidx, i| {
         if (i > 0) try out.append(gpa, ',');
         try appendU64(gpa, &out, pidx.toInt());
     }
-    try out.appendSlice(gpa, "],\"pages\":[");
-
-    for (res.pages, 0..) |pg, pi| {
-        if (pi > 0) try out.append(gpa, ',');
-        try out.appendSlice(gpa, "{\"index\":");
-        try appendU64(gpa, &out, pg.page.toInt());
-        try out.appendSlice(gpa, ",\"triage\":\"");
-        try out.appendSlice(gpa, @tagName(pg.triage));
-        try out.appendSlice(gpa, "\",\"needs_ocr\":");
-        try out.appendSlice(gpa, if (pg.triage != .born_digital) "true" else "false");
-        try out.appendSlice(gpa, ",\"markdown\":");
-        try appendJsonString(gpa, &out, pg.markdown);
-
-        // Structured blocks array.
-        try out.appendSlice(gpa, ",\"blocks\":[");
-        for (pg.blocks, 0..) |blk, bi| {
-            if (bi > 0) try out.append(gpa, ',');
-            try out.appendSlice(gpa, "{\"kind\":\"");
-            try out.appendSlice(gpa, @tagName(blk.kind));
-            try out.appendSlice(gpa, "\",\"heading_level\":");
-            try appendU64(gpa, &out, blk.heading_level);
-            try out.appendSlice(gpa, ",\"bbox_pt\":");
-            try appendJsonBbox(gpa, &out, blk.bbox);
-            try out.appendSlice(gpa, ",\"text\":");
-            try appendJsonString(gpa, &out, blk.text);
-            try out.appendSlice(gpa, ",\"source_stream\":");
-            try appendJsonObjRef(gpa, &out, blk.source_stream);
-            try out.append(gpa, '}');
-        }
-        try out.appendSlice(gpa, "],\"tables\":[");
-
-        // Structured tables array (extracted from table blocks).
-        var tbl_count: usize = 0;
-        for (pg.blocks) |blk| {
-            const tbl = blk.table orelse continue;
-            if (tbl_count > 0) try out.append(gpa, ',');
-            tbl_count += 1;
-            try out.appendSlice(gpa, "{\"bbox_pt\":");
-            try appendJsonBbox(gpa, &out, tbl.bbox);
-            try out.appendSlice(gpa, ",\"rows\":");
-            try appendU64(gpa, &out, tbl.rows);
-            try out.appendSlice(gpa, ",\"cols\":");
-            try appendU64(gpa, &out, tbl.cols);
-            try out.appendSlice(gpa, ",\"cells\":[");
-            for (tbl.cells, 0..) |cell, ci| {
-                if (ci > 0) try out.append(gpa, ',');
-                try out.appendSlice(gpa, "{\"row\":");
-                try appendU64(gpa, &out, cell.row);
-                try out.appendSlice(gpa, ",\"col\":");
-                try appendU64(gpa, &out, cell.col);
-                try out.appendSlice(gpa, ",\"row_span\":");
-                try appendU64(gpa, &out, cell.row_span);
-                try out.appendSlice(gpa, ",\"col_span\":");
-                try appendU64(gpa, &out, cell.col_span);
-                try out.appendSlice(gpa, ",\"bbox_pt\":");
-                try appendJsonBbox(gpa, &out, cell.bbox);
-                try out.appendSlice(gpa, ",\"text\":");
-                try appendJsonString(gpa, &out, cell.text);
-                try out.append(gpa, '}');
-            }
-            try out.appendSlice(gpa, "]}");
-        }
-        try out.appendSlice(gpa, "],\"spans\":[");
-
-        // Per-page GroundedSpans (offsets relative to `pages[i].markdown`).
-        for (pg.spans, 0..) |sp, si| {
-            if (si > 0) try out.append(gpa, ',');
-            try out.appendSlice(gpa, "{\"page\":");
-            try appendU64(gpa, &out, sp.page.toInt());
-            try out.appendSlice(gpa, ",\"bbox_pt\":");
-            try appendJsonBbox(gpa, &out, sp.bbox_pt);
-            try out.appendSlice(gpa, ",\"utf8_offset\":");
-            try appendU64(gpa, &out, sp.utf8_offset);
-            try out.appendSlice(gpa, ",\"utf8_len\":");
-            try appendU64(gpa, &out, sp.utf8_len);
-            try out.appendSlice(gpa, ",\"source_stream\":");
-            try appendJsonObjRef(gpa, &out, sp.source_stream);
-            try out.append(gpa, '}');
-        }
-        try out.appendSlice(gpa, "]}");
-    }
-
     try out.appendSlice(gpa, "]}\n");
     return try out.toOwnedSlice(gpa);
 }
@@ -800,128 +926,9 @@ fn appendJsonString(gpa: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), s:
     try out.append(gpa, '"');
 }
 
-fn runParallelPages(
-    doc: *const core.Document,
-    res_table: *const ResourceTable,
-    work_alloc: std.mem.Allocator,
-    out_gpa: std.mem.Allocator,
-    num_workers: usize,
-    final_buf: *std.ArrayListUnmanaged(u8),
-    stats: *ExtractStats,
-) anyerror!void {
-    const page_count = doc.pageCount();
-    const results = try work_alloc.alloc(?PageResult, page_count);
-    defer {
-        for (results) |maybe_pr| {
-            if (maybe_pr) |pr| work_alloc.free(pr.text);
-        }
-        work_alloc.free(results);
-    }
-    @memset(results, null);
-
-    const WorkerCtx = struct {
-        doc: *const core.Document,
-        res_table: *const ResourceTable,
-        work_alloc: std.mem.Allocator,
-        results: []?PageResult,
-        start_page: usize,
-        end_page: usize,
-        err: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            var scratch = self.doc.createScratch(self.work_alloc);
-            defer scratch.deinit();
-
-            var p = self.start_page;
-            while (p < self.end_page) : (p += 1) {
-                scratch.reset();
-                const pr = extractSinglePage(
-                    self.doc,
-                    self.res_table,
-                    &scratch,
-                    self.work_alloc,
-                    self.doc.pages[p],
-                ) catch |e| {
-                    self.err = e;
-                    return;
-                };
-                self.results[p] = pr;
-            }
-        }
-    };
-
-    const workers = try work_alloc.alloc(WorkerCtx, num_workers);
-    defer work_alloc.free(workers);
-
-    const threads_buf = try work_alloc.alloc(?std.Thread, num_workers - 1);
-    defer work_alloc.free(threads_buf);
-    @memset(threads_buf, null);
-
-    const chunk = (page_count + num_workers - 1) / num_workers;
-    for (0..num_workers) |w| {
-        const start = @min(w * chunk, page_count);
-        const end = @min(start + chunk, page_count);
-        workers[w] = .{
-            .doc = doc,
-            .res_table = res_table,
-            .work_alloc = work_alloc,
-            .results = results,
-            .start_page = start,
-            .end_page = end,
-        };
-    }
-
-    var spawned: usize = 0;
-    errdefer {
-        for (threads_buf[0..spawned]) |*maybe_t| {
-            if (maybe_t.*) |t| {
-                t.join();
-                maybe_t.* = null;
-            }
-        }
-    }
-
-    for (1..num_workers) |w| {
-        if (workers[w].start_page >= workers[w].end_page) continue;
-        threads_buf[w - 1] = try std.Thread.spawn(.{}, WorkerCtx.run, .{&workers[w]});
-        spawned = w;
-    }
-
-    // Run worker 0 on the calling thread.
-    workers[0].run();
-
-    for (threads_buf) |*maybe_t| {
-        if (maybe_t.*) |t| {
-            t.join();
-            maybe_t.* = null;
-        }
-    }
-    spawned = 0;
-
-    // Propagate first worker error deterministically.
-    for (workers) |w| {
-        if (w.err) |e| return e;
-    }
-
-    // Concatenate strictly in 0..page_count order for bit-exact determinism.
-    var total_len: usize = 0;
-    for (results) |maybe_pr| {
-        if (maybe_pr) |pr| total_len += pr.text.len;
-    }
-    try final_buf.ensureUnusedCapacity(out_gpa, total_len);
-
-    for (results) |maybe_pr| {
-        if (maybe_pr) |pr| {
-            final_buf.appendSliceAssumeCapacity(pr.text);
-            stats.glyphs_extracted += pr.glyphs_extracted;
-            if (pr.needs_ocr) stats.needs_ocr_pages += 1;
-        }
-    }
-}
-
 /// Executes page `page_idx` into a flat arena-backed `PageTape` allocated from `scratch.allocator()`.
 /// Returned slices live in `scratch.allocator()` and remain valid until the caller resets `scratch`.
-pub fn extractPageTape(
+fn extractPageTape(
     doc: *const core.Document,
     res_table: *const ResourceTable,
     scratch: *core.PageScratch,
@@ -943,26 +950,88 @@ fn runPageIntoBuilder(
     builder: *TapeBuilder,
 ) anyerror!void {
     if (page.contents) |contents_val| {
-        builder.setSourceStream(primaryContentStreamRef(contents_val, page.ref));
-        const stream_bytes = try collectPageContentBytes(doc, scratch, contents_val);
-        if (stream_bytes.len > 0) {
-            var exec = content.Executor(TapeBuilder).init(scratch.allocator(), builder);
-            defer exec.deinit();
-            try exec.execute(stream_bytes);
-        }
+        try executePageContents(doc, scratch, contents_val, page.ref, builder);
     }
 
     if (page.ref.num != 0 and res_table.pageHasTextAnnots(page.index.toInt())) {
         try executePageAnnotations(doc, scratch, builder, page.ref);
     }
+    if (builder.resolver.oom) return error.OutOfMemory;
 }
 
-fn primaryContentStreamRef(contents_val: core.Value, fallback: core.ObjRef) core.ObjRef {
-    return switch (contents_val) {
-        .indirect => |ref| ref,
-        .array => |arr| if (arr.len > 0 and arr[0] == .indirect) arr[0].indirect else fallback,
-        else => fallback,
+const ResolvedWithRef = struct {
+    value: core.Value,
+    ref: core.ObjRef,
+};
+
+fn resolveWithFinalRef(
+    doc: *const core.Document,
+    scratch: *core.PageScratch,
+    val: core.Value,
+    fallback: core.ObjRef,
+) anyerror!ResolvedWithRef {
+    var cur = val;
+    var last_ref = fallback;
+    var depth: usize = 0;
+    while (cur == .indirect and depth < 16) : (depth += 1) {
+        last_ref = cur.indirect;
+        cur = try doc.resolveObject(scratch, cur.indirect);
+    }
+    return .{ .value = cur, .ref = last_ref };
+}
+
+/// Resolves a page's `/Contents` (single stream, direct array, or indirect array of streams)
+/// and executes each stream sequentially through a single continuous `content.Executor`,
+/// updating `builder.setSourceStream(stream_ref)` before every stream so `GroundedSpan`
+/// records the exact originating content stream `ObjRef`.
+fn executePageContents(
+    doc: *const core.Document,
+    scratch: *core.PageScratch,
+    contents_val: core.Value,
+    page_ref: core.ObjRef,
+    builder: *TapeBuilder,
+) anyerror!void {
+    const resolved = resolveWithFinalRef(doc, scratch, contents_val, page_ref) catch |err| switch (err) {
+        error.OutOfMemory, error.StreamTooLarge => return err,
+        else => return,
     };
+
+    switch (resolved.value) {
+        .stream => |st| {
+            const decoded = doc.decodeStream(scratch, st) catch |err| switch (err) {
+                error.OutOfMemory, error.StreamTooLarge => return err,
+                else => return,
+            };
+            if (decoded.len == 0) return;
+            builder.setSourceStream(resolved.ref);
+            var exec = content.Executor(TapeBuilder).init(scratch.allocator(), builder);
+            defer exec.deinit();
+            try exec.execute(decoded);
+            if (builder.resolver.oom) return error.OutOfMemory;
+        },
+        .array => |arr| {
+            if (arr.len == 0) return;
+            var exec = content.Executor(TapeBuilder).init(scratch.allocator(), builder);
+            defer exec.deinit();
+
+            for (arr) |item| {
+                const elem = resolveWithFinalRef(doc, scratch, item, page_ref) catch |err| switch (err) {
+                    error.OutOfMemory, error.StreamTooLarge => return err,
+                    else => continue,
+                };
+                const st = elem.value.asStream() orelse continue;
+                const decoded = doc.decodeStream(scratch, st) catch |err| switch (err) {
+                    error.OutOfMemory, error.StreamTooLarge => return err,
+                    else => continue,
+                };
+                if (decoded.len == 0) continue;
+                builder.setSourceStream(elem.ref);
+                try exec.execute(decoded);
+                if (builder.resolver.oom) return error.OutOfMemory;
+            }
+        },
+        else => {},
+    }
 }
 
 fn extractSinglePage(
@@ -1015,10 +1084,7 @@ fn executePageAnnotations(
     };
     const page_dict = page_val.asDict() orelse return;
     const annots_entry = page_dict.get(.Annots) orelse return;
-    const annots_val = doc.resolveIndirect(scratch, annots_entry) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => return,
-    };
+    const annots_val = try text.resolveIndirectNonFatal(doc, scratch, annots_entry);
     const annots_arr = annots_val.asArray() orelse return;
     if (annots_arr.len == 0) return;
 
@@ -1031,10 +1097,7 @@ fn executePageAnnotations(
         if (annot_item == .indirect and doc.isLinkAnnotWithoutAp(scratch, annot_item.indirect)) {
             continue;
         }
-        const annot_val = doc.resolveIndirect(scratch, annot_item) catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            else => continue,
-        };
+        const annot_val = try text.resolveIndirectNonFatal(doc, scratch, annot_item);
         const annot_dict = annot_val.asDict() orelse continue;
 
         const ap_entry_opt = annot_dict.get(.AP);
@@ -1043,44 +1106,35 @@ fn executePageAnnotations(
 
         // Skip Hidden (bit 2 = 0x02) and NoView (bit 6 = 0x20) annotations.
         if (annot_dict.get(.F)) |f_val| {
-            const f_direct = doc.resolveIndirect(scratch, f_val) catch .null_val;
+            const f_direct = try text.resolveIndirectNonFatal(doc, scratch, f_val);
             if (f_direct.asInt()) |flags| {
                 if ((flags & 0x22) != 0) continue;
             }
         }
 
         const rect_entry = annot_dict.get(.Rect) orelse continue;
-        const rect = parseRectValue(doc, scratch, rect_entry) orelse continue;
+        const rect = (try parseRectValue(doc, scratch, rect_entry)) orelse continue;
         if (rect.isEmpty()) continue;
 
         const glyphs_before = builder.glyphs_extracted;
         var has_ap_stream = false;
 
         if (ap_entry_opt) |ap_entry| ap_blk: {
-            const ap_val = doc.resolveIndirect(scratch, ap_entry) catch |err| switch (err) {
-                error.OutOfMemory => return err,
-                else => break :ap_blk,
-            };
+            const ap_val = try text.resolveIndirectNonFatal(doc, scratch, ap_entry);
             const ap_dict = ap_val.asDict() orelse break :ap_blk;
             const n_entry = ap_dict.get(.N) orelse break :ap_blk;
 
             var target_entry: core.Value = n_entry;
-            const n_val = doc.resolveIndirect(scratch, n_entry) catch |err| switch (err) {
-                error.OutOfMemory => return err,
-                else => break :ap_blk,
-            };
+            const n_val = try text.resolveIndirectNonFatal(doc, scratch, n_entry);
             const ap_stream: core.StreamRef = switch (n_val) {
                 .stream => |s| s,
                 .dict => |state_dict| blk: {
                     const as_val = annot_dict.get(.AS) orelse break :ap_blk;
-                    const as_direct = doc.resolveIndirect(scratch, as_val) catch break :ap_blk;
+                    const as_direct = try text.resolveIndirectNonFatal(doc, scratch, as_val);
                     const as_nid = as_direct.asName() orelse break :ap_blk;
                     const chosen = state_dict.get(as_nid) orelse break :ap_blk;
                     target_entry = chosen;
-                    const chosen_val = doc.resolveIndirect(scratch, chosen) catch |err| switch (err) {
-                        error.OutOfMemory => return err,
-                        else => break :ap_blk,
-                    };
+                    const chosen_val = try text.resolveIndirectNonFatal(doc, scratch, chosen);
                     break :blk chosen_val.asStream() orelse break :ap_blk;
                 },
                 else => break :ap_blk,
@@ -1095,11 +1149,11 @@ fn executePageAnnotations(
             if (stream_bytes.len == 0) break :ap_blk;
 
             const form_matrix = if (ap_stream.dict.get(.Matrix)) |m_val|
-                parseMatrixValue(doc, scratch, m_val) orelse content.Matrix.identity
+                (try parseMatrixValue(doc, scratch, m_val)) orelse content.Matrix.identity
             else
                 content.Matrix.identity;
             const form_bbox = if (ap_stream.dict.get(.BBox)) |b_val|
-                parseRectValue(doc, scratch, b_val)
+                try parseRectValue(doc, scratch, b_val)
             else
                 null;
 
@@ -1124,7 +1178,7 @@ fn executePageAnnotations(
             var scope_dicts_buf: [2]core.DictView = undefined;
             var scope_dicts_len: usize = 0;
             if (ap_stream.dict.get(.Resources)) |fres_val| {
-                const fres_direct = doc.resolveIndirect(scratch, fres_val) catch .null_val;
+                const fres_direct = try text.resolveIndirectNonFatal(doc, scratch, fres_val);
                 if (fres_direct.asDict()) |d| {
                     scope_dicts_buf[scope_dicts_len] = d;
                     scope_dicts_len += 1;
@@ -1132,7 +1186,7 @@ fn executePageAnnotations(
             }
             if (!acro_checked) {
                 acro_checked = true;
-                const info = resolveAcroFormInfo(doc, scratch);
+                const info = try resolveAcroFormInfo(doc, scratch);
                 acro_dr_dict = info.dr;
                 need_appearances = info.need_appearances;
             }
@@ -1157,6 +1211,7 @@ fn executePageAnnotations(
             exec.states.current.ctm = placement_matrix;
             exec.states.current.clip.intersectRect(rect);
             try exec.execute(stream_bytes);
+            if (builder.resolver.oom) return error.OutOfMemory;
         }
 
         // ISO 32000-1 §12.7.2: For visible /Widget annotations with no /AP (or empty /AP when
@@ -1164,7 +1219,7 @@ fn executePageAnnotations(
         if (annot_dict.getName(.Subtype) == .Widget) {
             if (!acro_checked) {
                 acro_checked = true;
-                const info = resolveAcroFormInfo(doc, scratch);
+                const info = try resolveAcroFormInfo(doc, scratch);
                 acro_dr_dict = info.dr;
                 need_appearances = info.need_appearances;
             }
@@ -1180,21 +1235,21 @@ const AcroFormInfo = struct {
     need_appearances: bool = false,
 };
 
-fn resolveAcroFormInfo(doc: *const core.Document, scratch: *core.PageScratch) AcroFormInfo {
+fn resolveAcroFormInfo(doc: *const core.Document, scratch: *core.PageScratch) std.mem.Allocator.Error!AcroFormInfo {
     const root_entry = doc.trailer.get(.Root) orelse return .{};
-    const root_val = doc.resolveIndirect(scratch, root_entry) catch return .{};
+    const root_val = try text.resolveIndirectNonFatal(doc, scratch, root_entry);
     const root_dict = root_val.asDict() orelse return .{};
     const af_entry = root_dict.get(.AcroForm) orelse return .{};
-    const af_val = doc.resolveIndirect(scratch, af_entry) catch return .{};
+    const af_val = try text.resolveIndirectNonFatal(doc, scratch, af_entry);
     const af_dict = af_val.asDict() orelse return .{};
 
     var info = AcroFormInfo{};
     if (af_dict.get(.DR)) |dr_entry| {
-        const dr_val = doc.resolveIndirect(scratch, dr_entry) catch .null_val;
+        const dr_val = try text.resolveIndirectNonFatal(doc, scratch, dr_entry);
         info.dr = dr_val.asDict();
     }
     if (af_dict.get(.NeedAppearances)) |na_entry| {
-        const na_val = doc.resolveIndirect(scratch, na_entry) catch .null_val;
+        const na_val = try text.resolveIndirectNonFatal(doc, scratch, na_entry);
         info.need_appearances = na_val.asBool() orelse false;
     }
     return info;
@@ -1205,7 +1260,7 @@ fn lookupInheritedFieldEntry(
     scratch: *core.PageScratch,
     annot_dict: core.DictView,
     key_name: []const u8,
-) ?core.Value {
+) std.mem.Allocator.Error!?core.Value {
     var cur = annot_dict;
     var depth: usize = 0;
     while (depth < 8) : (depth += 1) {
@@ -1213,7 +1268,7 @@ fn lookupInheritedFieldEntry(
             if (cur.get(nid)) |v| return v;
         }
         const p_entry = cur.get(.Parent) orelse return null;
-        const p_val = doc.resolveIndirect(scratch, p_entry) catch return null;
+        const p_val = try text.resolveIndirectNonFatal(doc, scratch, p_entry);
         cur = p_val.asDict() orelse return null;
     }
     return null;
@@ -1226,27 +1281,27 @@ fn emitWidgetFallbackText(
     annot_dict: core.DictView,
     rect: content.Rect,
 ) anyerror!void {
-    const ft_val = lookupInheritedFieldEntry(doc, scratch, annot_dict, "FT") orelse return;
-    const ft_direct = doc.resolveIndirect(scratch, ft_val) catch return;
+    const ft_val = (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "FT")) orelse return;
+    const ft_direct = try text.resolveIndirectNonFatal(doc, scratch, ft_val);
     const ft_nid = ft_direct.asName() orelse return;
     const ft_str = scratch.local_names.resolve(ft_nid) orelse return;
 
     var raw_bytes: ?[]const u8 = null;
     if (std.mem.eql(u8, ft_str, "Btn")) {
         const ff_i64: i64 = blk: {
-            const ff_v = lookupInheritedFieldEntry(doc, scratch, annot_dict, "Ff") orelse break :blk 0;
-            const ff_d = doc.resolveIndirect(scratch, ff_v) catch break :blk 0;
+            const ff_v = (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "Ff")) orelse break :blk 0;
+            const ff_d = try text.resolveIndirectNonFatal(doc, scratch, ff_v);
             break :blk ff_d.asInt() orelse 0;
         };
         // Bit 17 (0x10000) = Pushbutton; caption lives in /MK -> /CA.
         if ((ff_i64 & 0x10000) != 0) {
             if (scratch.local_names.lookup("MK")) |mk_nid| {
                 if (annot_dict.get(mk_nid)) |mk_entry| {
-                    const mk_val = doc.resolveIndirect(scratch, mk_entry) catch .null_val;
+                    const mk_val = try text.resolveIndirectNonFatal(doc, scratch, mk_entry);
                     if (mk_val.asDict()) |mk_dict| {
                         if (scratch.local_names.lookup("CA")) |ca_nid| {
                             if (mk_dict.get(ca_nid)) |ca_entry| {
-                                const ca_val = doc.resolveIndirect(scratch, ca_entry) catch .null_val;
+                                const ca_val = try text.resolveIndirectNonFatal(doc, scratch, ca_entry);
                                 if (ca_val.asString()) |s| raw_bytes = s.bytes;
                             }
                         }
@@ -1255,8 +1310,8 @@ fn emitWidgetFallbackText(
             }
         }
     } else if (std.mem.eql(u8, ft_str, "Tx")) {
-        if (lookupInheritedFieldEntry(doc, scratch, annot_dict, "V")) |v_entry| {
-            const v_val = doc.resolveIndirect(scratch, v_entry) catch .null_val;
+        if (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "V")) |v_entry| {
+            const v_val = try text.resolveIndirectNonFatal(doc, scratch, v_entry);
             if (v_val.asString()) |s| raw_bytes = s.bytes;
         }
     }
@@ -1286,86 +1341,36 @@ fn emitWidgetFallbackText(
     });
 }
 
-fn parseRectValue(doc: *const core.Document, scratch: *core.PageScratch, val: core.Value) ?content.Rect {
-    const direct = doc.resolveIndirect(scratch, val) catch return null;
+fn parseRectValue(
+    doc: *const core.Document,
+    scratch: *core.PageScratch,
+    val: core.Value,
+) std.mem.Allocator.Error!?content.Rect {
+    const direct = try text.resolveIndirectNonFatal(doc, scratch, val);
     const arr = direct.asArray() orelse return null;
     if (arr.len < 4) return null;
     var vals: [4]f64 = undefined;
     for (0..4) |k| {
-        const elem = doc.resolveIndirect(scratch, arr[k]) catch return null;
+        const elem = try text.resolveIndirectNonFatal(doc, scratch, arr[k]);
         vals[k] = elem.asNumber() orelse return null;
     }
     return content.Rect.fromArray(vals);
 }
 
-fn parseMatrixValue(doc: *const core.Document, scratch: *core.PageScratch, val: core.Value) ?content.Matrix {
-    const direct = doc.resolveIndirect(scratch, val) catch return null;
+fn parseMatrixValue(
+    doc: *const core.Document,
+    scratch: *core.PageScratch,
+    val: core.Value,
+) std.mem.Allocator.Error!?content.Matrix {
+    const direct = try text.resolveIndirectNonFatal(doc, scratch, val);
     const arr = direct.asArray() orelse return null;
     if (arr.len < 6) return null;
     var vals: [6]f64 = undefined;
     for (0..6) |k| {
-        const elem = doc.resolveIndirect(scratch, arr[k]) catch return null;
+        const elem = try text.resolveIndirectNonFatal(doc, scratch, arr[k]);
         vals[k] = elem.asNumber() orelse return null;
     }
     return .{ .m = vals };
-}
-
-/// Resolves a page's `/Contents` (single stream or array of streams) into a contiguous
-/// slice in `scratch.allocator()`, inserting `\n` between concatenated array streams.
-fn collectPageContentBytes(
-    doc: *const core.Document,
-    scratch: *core.PageScratch,
-    contents_val: core.Value,
-) anyerror![]const u8 {
-    const resolved = doc.resolveIndirect(scratch, contents_val) catch |err| switch (err) {
-        error.OutOfMemory, error.StreamTooLarge => return err,
-        else => return &.{},
-    };
-
-    switch (resolved) {
-        .stream => |st| {
-            return doc.decodeStream(scratch, st) catch |err| switch (err) {
-                error.OutOfMemory, error.StreamTooLarge => return err,
-                else => return &.{},
-            };
-        },
-        .array => |arr| {
-            if (arr.len == 0) return &.{};
-            if (arr.len == 1) {
-                const elem = doc.resolveIndirect(scratch, arr[0]) catch |err| switch (err) {
-                    error.OutOfMemory, error.StreamTooLarge => return err,
-                    else => return &.{},
-                };
-                if (elem.asStream()) |st| {
-                    return doc.decodeStream(scratch, st) catch |err| switch (err) {
-                        error.OutOfMemory, error.StreamTooLarge => return err,
-                        else => return &.{},
-                    };
-                }
-                return &.{};
-            }
-
-            var combined: std.ArrayListUnmanaged(u8) = .empty;
-            const a = scratch.allocator();
-            for (arr) |item| {
-                const elem = doc.resolveIndirect(scratch, item) catch |err| switch (err) {
-                    error.OutOfMemory, error.StreamTooLarge => return err,
-                    else => continue,
-                };
-                const st = elem.asStream() orelse continue;
-                const decoded = doc.decodeStream(scratch, st) catch |err| switch (err) {
-                    error.OutOfMemory, error.StreamTooLarge => return err,
-                    else => continue,
-                };
-                if (combined.items.len > 0) {
-                    try combined.append(a, '\n');
-                }
-                try combined.appendSlice(a, decoded);
-            }
-            return combined.items;
-        },
-        else => return &.{},
-    }
 }
 
 comptime {
@@ -2071,4 +2076,229 @@ test "extractMarkdown and extractJson are byte-deterministic across threads=1 an
     const root_obj = parsed.value.object;
     try std.testing.expectEqual(@as(i64, 4), root_obj.get("page_count").?.integer);
     try std.testing.expectEqual(@as(usize, 4), root_obj.get("pages").?.array.items.len);
+}
+
+test "Audit #5: multi-stream and indirect-array /Contents record exact per-stream source_stream and doc_utf8_offset" {
+    const gpa = std.testing.allocator;
+    const s5 = "BT /F1 12 Tf 72 700 Td (Hello) Tj ET";
+    const s6 = "BT /F1 12 Tf 72 680 Td (World) Tj ET";
+    const s7 = "BT /F1 12 Tf 72 700 Td (Alpha) Tj ET";
+    const s8 = "BT /F1 12 Tf 72 680 Td (Beta) Tj ET";
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll("%PDF-1.7\n");
+    try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    try w.writeAll("2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] /Resources << /Font << /F1 10 0 R >> >> >> endobj\n");
+    // Page 0: direct array /Contents [5 0 R 6 0 R]
+    try w.writeAll("3 0 obj << /Type /Page /Parent 2 0 R /Contents [5 0 R 6 0 R] >> endobj\n");
+    // Page 1: indirect array /Contents 9 0 R -> [7 0 R 8 0 R]
+    try w.writeAll("4 0 obj << /Type /Page /Parent 2 0 R /Contents 9 0 R >> endobj\n");
+    try w.print("5 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ s5.len, s5 });
+    try w.print("6 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ s6.len, s6 });
+    try w.print("7 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ s7.len, s7 });
+    try w.print("8 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ s8.len, s8 });
+    try w.writeAll("9 0 obj [7 0 R 8 0 R] endobj\n");
+    try w.writeAll("10 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
+    try w.writeAll("trailer << /Size 11 /Root 1 0 R >>\n%%EOF\n");
+
+    const pdf = aw.written();
+
+    var md_res = try extractMarkdown(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1 });
+    defer md_res.deinit(gpa);
+
+    const j1 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1 });
+    defer gpa.free(j1);
+    const j4 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4 });
+    defer gpa.free(j4);
+    try std.testing.expectEqualStrings(j1, j4);
+
+    // Check PageTape glyphs directly have distinct source_stream refs (5 vs 6 on p0, 7 vs 8 on p1).
+    var opened = try OpenedDocument.open(gpa, core.ByteSource.fromMemory(pdf), .{});
+    defer opened.close();
+    var res_table = try ResourceTable.buildForDocument(&opened.doc, gpa);
+    defer res_table.deinit();
+    var scratch = opened.doc.createScratch(gpa);
+    defer scratch.deinit();
+
+    const tape0 = try extractPageTape(&opened.doc, &res_table, &scratch, 0);
+    try std.testing.expectEqual(core.ObjRef.init(5, 0), tape0.glyphs[0].source_stream);
+    try std.testing.expectEqual(core.ObjRef.init(6, 0), tape0.glyphs[tape0.glyphs.len - 1].source_stream);
+
+    scratch.reset();
+    const tape1 = try extractPageTape(&opened.doc, &res_table, &scratch, 1);
+    try std.testing.expectEqual(core.ObjRef.init(7, 0), tape1.glyphs[0].source_stream);
+    try std.testing.expectEqual(core.ObjRef.init(8, 0), tape1.glyphs[tape1.glyphs.len - 1].source_stream);
+
+    // Check JSON spans carry exact per-stream source_stream and cumulative doc_utf8_offset.
+    var parsed = try std.json.parseFromSlice(std.json.Value, gpa, j1, .{});
+    defer parsed.deinit();
+    const pages = parsed.value.object.get("pages").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), pages.len);
+
+    // Every span in JSON must include `doc_utf8_offset` slicing exact matching text in `md_res.markdown`.
+    var found_world_stream6 = false;
+    var found_alpha_stream7 = false;
+    var found_beta_stream8 = false;
+    for (pages) |pg| {
+        const pg_md = pg.object.get("markdown").?.string;
+        for (pg.object.get("spans").?.array.items) |sp_val| {
+            const sp = sp_val.object;
+            const off: usize = @intCast(sp.get("utf8_offset").?.integer);
+            const len: usize = @intCast(sp.get("utf8_len").?.integer);
+            const doc_off: usize = @intCast(sp.get("doc_utf8_offset").?.integer);
+            const snum = sp.get("source_stream").?.object.get("num").?.integer;
+            const page_slice = pg_md[off .. off + len];
+            const doc_slice = md_res.markdown[doc_off .. doc_off + len];
+            try std.testing.expectEqualStrings(page_slice, doc_slice);
+            if (std.mem.eql(u8, page_slice, "World") and snum == 6) found_world_stream6 = true;
+            if (std.mem.eql(u8, page_slice, "Alpha") and snum == 7) found_alpha_stream7 = true;
+            if (std.mem.eql(u8, page_slice, "Beta") and snum == 8) found_beta_stream8 = true;
+        }
+    }
+    try std.testing.expect(found_world_stream6);
+    try std.testing.expect(found_alpha_stream7);
+    try std.testing.expect(found_beta_stream8);
+}
+
+test "Audit #3 & #4: tight mem_budget_bytes never swallows OOM or returns silently corrupted text" {
+    const gpa = std.testing.allocator;
+    const tounicode_plain =
+        "/CIDInit /ProcSet findresource begin\n" ++
+        "12 dict begin begincmap\n" ++
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n" ++
+        "1 beginbfchar\n<0001> <65E5>\nendbfchar\n" ++
+        "endcmap end end\n";
+    const tu_flate = try testCompressZlib(gpa, tounicode_plain);
+    defer gpa.free(tu_flate);
+
+    const cs = "BT /FInline 12 Tf 72 720 Td <0001> Tj ET";
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll("%PDF-1.7\n");
+    try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    try w.writeAll("2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 /MediaBox [0 0 612 792] >> endobj\n");
+    for (0..4) |p| {
+        // Inline (direct) font dictionary so Phase 3 decodes it lazily via PageResolver.decodeInlineFont.
+        try w.print(
+            "{d} 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /FInline << /Type /Font /Subtype /Type0 /BaseFont /InlineCJK /Encoding /Identity-H /ToUnicode 8 0 R /DescendantFonts [9 0 R] >> >> >> /Contents 7 0 R >> endobj\n",
+            .{3 + p},
+        );
+    }
+    try w.print("7 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ cs.len, cs });
+    try w.print("8 0 obj << /Filter /FlateDecode /Length {d} >>\nstream\n", .{tu_flate.len});
+    try w.writeAll(tu_flate);
+    try w.writeAll("\nendstream\nendobj\n");
+    try w.writeAll("9 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /InlineCJK /DW 1000 >> endobj\n");
+    try w.writeAll("trailer << /Size 10 /Root 1 0 R >>\n%%EOF\n");
+
+    const pdf = aw.written();
+    const expected_utf8 = "日\x0C日\x0C日\x0C日\x0C";
+    const ref_json = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1 });
+    defer gpa.free(ref_json);
+
+    // Sweep budgets across the OOM boundary: every call must either fail with OutOfMemory
+    // or succeed with the EXACT reference output (zero silent corruption!).
+    var oom_seen_utf8 = false;
+    var ok_seen_utf8 = false;
+    var limit: usize = 8 * 1024;
+    while (limit <= 192 * 1024) : (limit += 2048) {
+        if (extractUtf8(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .mem_budget_bytes = limit })) |*r1| {
+            var owned = r1.*;
+            defer owned.deinit(gpa);
+            try std.testing.expectEqualStrings(expected_utf8, owned.utf8);
+            ok_seen_utf8 = true;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            oom_seen_utf8 = true;
+        }
+
+        if (extractUtf8(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4, .mem_budget_bytes = limit })) |*r4| {
+            var owned = r4.*;
+            defer owned.deinit(gpa);
+            try std.testing.expectEqualStrings(expected_utf8, owned.utf8);
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+        }
+    }
+    try std.testing.expect(oom_seen_utf8 and ok_seen_utf8);
+
+    // `extractJson` must also strictly enforce `mem_budget_bytes` (no bypass on JSON output buffer).
+    var json_oom = false;
+    if (extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .mem_budget_bytes = ref_json.len })) |j| {
+        gpa.free(j);
+    } else |err| {
+        try std.testing.expectEqual(error.OutOfMemory, err);
+        json_oom = true;
+    }
+    try std.testing.expect(json_oom);
+}
+
+test "Audit #1: extractJson streams one page at a time with bounded peak memory and matches serializeMarkdownResultJson" {
+    const gpa = std.testing.allocator;
+    const pdf = try buildMultiPageSyntheticPdf(gpa);
+    defer gpa.free(pdf);
+
+    var md_res = try extractMarkdown(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1 });
+    defer md_res.deinit(gpa);
+    const j_from_md = try serializeMarkdownResultJson(gpa, &md_res);
+    defer gpa.free(j_from_md);
+
+    const j1 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1 });
+    defer gpa.free(j1);
+    const j4 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4 });
+    defer gpa.free(j4);
+
+    try std.testing.expectEqualStrings(j_from_md, j1);
+    try std.testing.expectEqualStrings(j1, j4);
+
+    // Build a 120-page synthetic PDF with multi-line paragraphs and verify streaming
+    // `extractJson(threads=1)` has strictly lower peak live allocation than holding all
+    // PageLayouts + doc_md + doc_spans via `extractMarkdown` + `serializeMarkdownResultJson`.
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    const w = &aw.writer;
+    const page_count: usize = 120;
+    const stream_body =
+        "BT /F1 10 Tf " ++
+        "72 740 Td (Quarterly Financial Summary Paragraph One With Multiple Words) Tj " ++
+        "0 -24 Td (Operating Margin Analysis Paragraph Two With Steady Growth) Tj " ++
+        "0 -24 Td (Cash Flow Statement Summary Paragraph Three With Details) Tj " ++
+        "0 -24 Td (Balance Sheet Highlights Paragraph Four Across Regions) Tj " ++
+        "0 -24 Td (Capital Allocation Policy Paragraph Five For Long Term Value) Tj " ++
+        "0 -24 Td (Segment Revenue Breakdown Paragraph Six Across Geographies) Tj " ++
+        "0 -24 Td (Research And Development Paragraph Seven Investment Roadmap) Tj " ++
+        "0 -24 Td (Risk Factors Disclosure Paragraph Eight Regulatory Overview) Tj ET";
+    try w.writeAll("%PDF-1.7\n");
+    try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    try w.writeAll("2 0 obj << /Type /Pages /Kids [");
+    for (0..page_count) |p| {
+        if (p > 0) try w.writeByte(' ');
+        try w.print("{d} 0 R", .{5 + p});
+    }
+    try w.print("] /Count {d} /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> >> endobj\n", .{page_count});
+    try w.writeAll("3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
+    try w.print("4 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ stream_body.len, stream_body });
+    for (0..page_count) |p| {
+        try w.print("{d} 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n", .{5 + p});
+    }
+    try w.print("trailer << /Size {d} /Root 1 0 R >>\n%%EOF\n", .{5 + page_count});
+
+    var b_stream = core.BudgetAllocator.init(gpa, 0);
+    const j_stream = try extractJson(b_stream.allocator(), core.ByteSource.fromMemory(aw.written()), .{ .threads = 1 });
+    defer b_stream.allocator().free(j_stream);
+    const stream_peak = b_stream.peakBytes();
+
+    var b_md = core.BudgetAllocator.init(gpa, 0);
+    var m_all = try extractMarkdown(b_md.allocator(), core.ByteSource.fromMemory(aw.written()), .{ .threads = 1 });
+    defer m_all.deinit(b_md.allocator());
+    const j_all = try serializeMarkdownResultJson(b_md.allocator(), &m_all);
+    defer b_md.allocator().free(j_all);
+    const md_peak = b_md.peakBytes();
+
+    try std.testing.expectEqualStrings(j_all, j_stream);
+    try std.testing.expect(stream_peak < md_peak);
 }

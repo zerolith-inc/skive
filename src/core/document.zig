@@ -438,6 +438,7 @@ pub const Document = struct {
                 },
             };
 
+            const is_truncated = (self.source == .paged) and (abs_off + slice.len < self.source.len());
             var lex = Lexer.init(slice);
             var pctx = parser_mod.ParseContext{
                 .allocator = scratch.allocator(),
@@ -448,10 +449,21 @@ pub const Document = struct {
                 .length_resolver = .{ .ctx = &len_ctx, .resolve = LengthCtx.resolve },
                 .decryptor = self.decryptor,
                 .copy_strings = self.source == .paged,
+                .truncated_window = is_truncated,
             };
 
             const parsed = parser_mod.parseIndirectObject(&lex, &pctx) catch |err| {
-                if (self.source == .paged and err == error.UnexpectedEof and window_size < 8 * 1024 * 1024 and abs_off + window_size < self.source.len()) {
+                const retryable_truncation = switch (err) {
+                    error.UnexpectedEof,
+                    error.UnterminatedString,
+                    error.UnterminatedHexString,
+                    error.UnexpectedToken,
+                    error.InvalidIndirectObject,
+                    error.InvalidDictKey,
+                    => true,
+                    else => false,
+                };
+                if (is_truncated and retryable_truncation and window_size < 8 * 1024 * 1024) {
                     window_size *= 4;
                     continue;
                 }
@@ -1370,11 +1382,11 @@ test "Document works end-to-end over paged ByteSource inside BudgetAllocator wit
         const st = cval.asStream().?;
         const bytes = try doc.decodeStream(&scratch, st);
         try std.testing.expectEqualStrings("BT (Paged) Tj ET", bytes);
-        if (iter == 2) peak_after_warmup = budget.peak_bytes;
+        if (iter == 2) peak_after_warmup = budget.peakBytes();
     }
 
     // Flat high-water mark after warmup!
-    try std.testing.expectEqual(peak_after_warmup, budget.peak_bytes);
+    try std.testing.expectEqual(peak_after_warmup, budget.peakBytes());
 }
 
 test "Document skips cyclic /Pages cleanly, emits duplicate leaf /Page, handles depth 120, and recovers via XRef /Page fallback" {
@@ -1711,4 +1723,111 @@ test "sliceIsLinkAnnotWithoutAp accurately classifies Link, AP, hex-escape, Widg
     try std.testing.expect(!sliceIsLinkAnnotWithoutAp("<< /Type /Annot /Subtype /Link /#41P << /N 5 0 R >> >>"));
     try std.testing.expect(!sliceIsLinkAnnotWithoutAp("<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] >>"));
     try std.testing.expect(!sliceIsLinkAnnotWithoutAp("<< /Type /Annot /Subtype 10 0 R >>"));
+}
+
+test "Document.resolveObject over paged ByteSource grows window across string and stream boundaries" {
+    const gpa = std.testing.allocator;
+
+    const MemPager = struct {
+        data: []const u8,
+        fn readAt(ctx_ptr: *anyopaque, offset: u64, dest: []u8) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx_ptr));
+            if (offset >= self.data.len) return 0;
+            const start: usize = @intCast(offset);
+            const take = @min(self.data.len - start, dest.len);
+            @memcpy(dest[0..take], self.data[start .. start + take]);
+            return take;
+        }
+    };
+
+    var pdf: std.ArrayListUnmanaged(u8) = .empty;
+    defer pdf.deinit(gpa);
+
+    var offsets: [8]usize = @splat(0);
+    try pdf.appendSlice(gpa, "%PDF-1.4\n");
+
+    offsets[1] = pdf.items.len;
+    try pdf.appendSlice(gpa, "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+
+    offsets[2] = pdf.items.len;
+    try pdf.appendSlice(gpa, "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >> endobj\n");
+
+    offsets[3] = pdf.items.len;
+    try pdf.appendSlice(gpa, "3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] /Contents 6 0 R >> endobj\n");
+
+    // Object 4: dictionary > 2048 bytes whose 2048-byte window boundary lands inside a literal string `(...)`.
+    offsets[4] = pdf.items.len;
+    try pdf.appendSlice(gpa, "4 0 obj << /Type /Annot /Subtype /FreeText /RC (");
+    try pdf.appendNTimes(gpa, 'A', 2200);
+    try pdf.appendSlice(gpa, ") /AP << /N 7 0 R >> >> endobj\n");
+
+    // Object 5: dictionary > 2048 bytes whose 2048-byte window boundary lands inside a hex string `<...>`.
+    offsets[5] = pdf.items.len;
+    try pdf.appendSlice(gpa, "5 0 obj << /Type /Annot /Data <");
+    try pdf.appendNTimes(gpa, '4', 2200);
+    try pdf.appendSlice(gpa, "> /F 4 >> endobj\n");
+
+    // Object 6: stream object whose `stream\r\n` keyword straddles the 2048-byte window boundary.
+    offsets[6] = pdf.items.len;
+    const obj6_prefix = "6 0 obj << /Pad (";
+    try pdf.appendSlice(gpa, obj6_prefix);
+    const obj6_suffix = ") /Length 16 >>\n";
+    // Place `stream\r\n` starting at relative offset 2045 so `"str"` is inside 2048 and `"eam\r\n"` is past 2048.
+    const pad_len = 2045 - obj6_prefix.len - obj6_suffix.len;
+    try pdf.appendNTimes(gpa, 'P', pad_len);
+    try pdf.appendSlice(gpa, obj6_suffix);
+    try pdf.appendSlice(gpa, "stream\r\nBT (Split!) Tj ET\nendstream\nendobj\n");
+
+    offsets[7] = pdf.items.len;
+    try pdf.appendSlice(gpa, "7 0 obj << /Length 15 >>\nstream\nBT (ApOk) Tj ET\nendstream\nendobj\n");
+
+    const xref_off = pdf.items.len;
+    try pdf.appendSlice(gpa, "xref\n0 8\n0000000000 65535 f \n");
+    for (1..8) |obj_i| {
+        var line: [20]u8 = undefined;
+        _ = std.fmt.bufPrint(&line, "{d:0>10} 00000 n \n", .{offsets[obj_i]}) catch unreachable;
+        try pdf.appendSlice(gpa, &line);
+    }
+    var trailer_buf: [128]u8 = undefined;
+    const trailer_str = std.fmt.bufPrint(
+        &trailer_buf,
+        "trailer << /Size 8 /Root 1 0 R >>\nstartxref\n{d}\n%%EOF\n",
+        .{xref_off},
+    ) catch unreachable;
+    try pdf.appendSlice(gpa, trailer_str);
+
+    const cache = try types.BlockCache.create(gpa);
+    defer cache.destroy(gpa);
+    var pager = MemPager{ .data = pdf.items };
+    const src = ByteSource{
+        .paged = .{
+            .ctx = &pager,
+            .len = pdf.items.len,
+            .read_at = MemPager.readAt,
+            .cache = cache,
+        },
+    };
+
+    var doc = try Document.open(gpa, src, .{});
+    defer doc.close();
+
+    var scratch = doc.createScratch(gpa);
+    defer scratch.deinit();
+
+    // Verify Object 4 (literal string spanning 2048-byte window) resolves /AP /N 7 0 R.
+    const obj4 = try doc.resolveObject(&scratch, ObjRef.init(4, 0));
+    const dict4 = obj4.asDict().?;
+    const ap4 = dict4.getDict(.AP).?;
+    try std.testing.expect(ObjRef.eql(ObjRef.init(7, 0), ap4.get(.N).?.asRef().?));
+
+    // Verify Object 5 (hex string spanning 2048-byte window) resolves /F 4.
+    const obj5 = try doc.resolveObject(&scratch, ObjRef.init(5, 0));
+    const dict5 = obj5.asDict().?;
+    try std.testing.expectEqual(@as(?i64, 4), dict5.getInt(.F));
+
+    // Verify Object 6 (stream keyword straddling 2048-byte window) resolves as a stream, not a plain dict!
+    const obj6 = try doc.resolveObject(&scratch, ObjRef.init(6, 0));
+    const st6 = obj6.asStream() orelse return error.TestUnexpectedResult;
+    const decoded6 = try doc.decodeStream(&scratch, st6);
+    try std.testing.expectEqualStrings("BT (Split!) Tj ET", decoded6);
 }

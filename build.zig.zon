@@ -10,6 +10,7 @@
         "include",
         "src",
         "LICENSE",
+        "THIRD_PARTY_NOTICES",
         "README.md",
     },
 }

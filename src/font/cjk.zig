@@ -246,12 +246,18 @@ pub const PredefinedCMap = enum(u8) {
                 }
             }
             const valid_bmp = (unit0 != 0) and !(unit0 >= 0xD800 and unit0 <= 0xDFFF);
+            const defined_in_cmap = switch (self) {
+                .unijis_ucs2_h, .unijis_ucs2_v => data.unijis_ucs2_bmp.contains(unit0),
+                .unigb_ucs2_h, .unigb_ucs2_v => data.unigb_ucs2_bmp.contains(unit0),
+                else => true,
+            };
+            const mapped = valid_bmp and defined_in_cmap;
             return .{
                 .code = unit0,
-                .cid = unit0,
+                .cid = if (mapped) unit0 else 0,
                 .byte_len = 2,
                 .matched = true,
-                .direct_unicode = if (valid_bmp) @as(u21, unit0) else null,
+                .direct_unicode = if (mapped) @as(u21, unit0) else null,
             };
         }
 
@@ -465,4 +471,23 @@ test "PredefinedCMap handles 90ms-RKSJ-H, EUC-H, KSCms-UHC-H, B5pc-H, and Uni*-U
     const s1 = utf16v.nextStep(u16_bytes[2..]);
     try std.testing.expectEqual(@as(u8, 4), s1.byte_len);
     try std.testing.expectEqual(@as(?u21, 0x20BB7), s1.direct_unicode);
+}
+
+test "UniJIS-UCS2-H rejects undefined BMP codepoints while keeping defined Japanese characters" {
+    const unijis = PredefinedCMap.fromName("UniJIS-UCS2-H").?;
+    // Defined in UniJIS-UCS2-H: に (0x306B), 侊 (0x4F8A), ASCII A (0x0041)
+    for ([_]u16{ 0x306B, 0x4F8A, 0x0041 }) |cp| {
+        const bytes = [_]u8{ @intCast(cp >> 8), @intCast(cp & 0xFF) };
+        const st = unijis.nextStep(&bytes);
+        try std.testing.expectEqual(@as(u8, 2), st.byte_len);
+        try std.testing.expectEqual(@as(?u21, cp), st.direct_unicode);
+    }
+    // Undefined in UniJIS-UCS2-H (from perf_text_cjk_nonembedded.pdf): 偞 (0x505E), 朊 (0x670A), 疘 (0x7598), 姭 (0x59ED)
+    for ([_]u16{ 0x505E, 0x670A, 0x7598, 0x59ED }) |cp| {
+        const bytes = [_]u8{ @intCast(cp >> 8), @intCast(cp & 0xFF) };
+        const st = unijis.nextStep(&bytes);
+        try std.testing.expectEqual(@as(u8, 2), st.byte_len);
+        try std.testing.expectEqual(@as(?u21, null), st.direct_unicode);
+        try std.testing.expectEqual(@as(u32, 0), st.cid);
+    }
 }

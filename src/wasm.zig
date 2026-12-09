@@ -16,10 +16,10 @@ var wasm_budget = skive.BudgetAllocator.init(
     skive.BudgetAllocator.default_wasm_limit,
 );
 
-/// Allocates `len` 8-byte aligned bytes inside the 64 MiB WASM memory budget.
+/// Allocates `len` bytes inside the 64 MiB WASM memory budget.
 export fn skive_alloc(len: usize) ?[*]u8 {
     if (len == 0) return null;
-    const slice = wasm_budget.allocator().alignedAlloc(u8, .@"8", len) catch return null;
+    const slice = wasm_budget.allocator().alloc(u8, len) catch return null;
     return slice.ptr;
 }
 
@@ -27,8 +27,7 @@ export fn skive_alloc(len: usize) ?[*]u8 {
 export fn skive_free(ptr: ?[*]u8, len: usize) void {
     const p = ptr orelse return;
     if (len == 0) return;
-    const aligned: [*]align(8) u8 = @alignCast(p);
-    wasm_budget.allocator().free(aligned[0..len]);
+    wasm_budget.allocator().free(p[0..len]);
 }
 
 /// Parses the PDF header version (`major * 10 + minor`), or `-1` on error.
@@ -38,12 +37,21 @@ export fn skive_parse_header(ptr: ?[*]const u8, len: usize) i32 {
     return @as(i32, ver.major) * 10 + @as(i32, ver.minor);
 }
 
-fn copyToCallerBuffer(bytes: []const u8, out_ptr: ?*?[*]u8, out_len: ?*usize) i32 {
-    if (bytes.len == 0) return 0;
-    const out_buf = wasm_budget.allocator().alignedAlloc(u8, .@"8", bytes.len) catch return 5;
-    @memcpy(out_buf, bytes);
-    if (out_ptr) |op| op.* = out_buf.ptr;
-    if (out_len) |ol| ol.* = out_buf.len;
+/// Transfers ownership of an already-allocated `wasm_budget` buffer directly to the caller
+/// (zero extra copy), or frees it cleanly when `out_ptr == null` (size-only query).
+fn transferToCaller(alloc: std.mem.Allocator, buf: *[]u8, out_ptr: ?*?[*]u8, out_len: ?*usize) i32 {
+    if (out_len) |ol| ol.* = buf.len;
+    if (out_ptr) |op| {
+        if (buf.len > 0) {
+            op.* = buf.ptr;
+            buf.* = &.{};
+        } else {
+            op.* = null;
+        }
+    } else if (buf.len > 0) {
+        alloc.free(buf.*);
+        buf.* = &.{};
+    }
     return 0;
 }
 
@@ -63,7 +71,7 @@ fn extractUtf8FromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_len: ?
         return mapWasmError(err);
     };
     defer res.deinit(alloc);
-    return copyToCallerBuffer(res.utf8, out_ptr, out_len);
+    return transferToCaller(alloc, &res.utf8, out_ptr, out_len);
 }
 
 fn extractMarkdownFromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_len: ?*usize) i32 {
@@ -75,19 +83,19 @@ fn extractMarkdownFromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_le
         return mapWasmError(err);
     };
     defer res.deinit(alloc);
-    return copyToCallerBuffer(res.markdown, out_ptr, out_len);
+    return transferToCaller(alloc, &res.markdown, out_ptr, out_len);
 }
 
 fn extractJsonFromSource(source: skive.ByteSource, out_ptr: ?*?[*]u8, out_len: ?*usize) i32 {
     const alloc = wasm_budget.allocator();
-    const json = skive.extractJson(alloc, source, .{
+    var json = skive.extractJson(alloc, source, .{
         .threads = 1,
         .mem_budget_bytes = 0,
     }) catch |err| {
         return mapWasmError(err);
     };
-    defer alloc.free(json);
-    return copyToCallerBuffer(json, out_ptr, out_len);
+    defer if (json.len > 0) alloc.free(json);
+    return transferToCaller(alloc, &json, out_ptr, out_len);
 }
 
 /// Extracts UTF-8 text from an in-memory PDF buffer inside the 64 MiB WASM budget.
@@ -195,19 +203,11 @@ export fn skive_extract_paged_json(
 }
 
 export fn skive_wasm_current_bytes() usize {
-    return wasm_budget.current_bytes;
+    return wasm_budget.currentBytes();
 }
 
 export fn skive_wasm_peak_bytes() usize {
-    return wasm_budget.peak_bytes;
-}
-
-export fn skive_budget_current_bytes() usize {
-    return wasm_budget.current_bytes;
-}
-
-export fn skive_budget_peak_bytes() usize {
-    return wasm_budget.peak_bytes;
+    return wasm_budget.peakBytes();
 }
 
 export fn skive_budget_reset_peak() void {
@@ -218,7 +218,7 @@ fn mapWasmError(err: anyerror) i32 {
     return switch (err) {
         error.Encrypted, error.InvalidPassword => 4,
         error.UnsupportedEncryption, error.UnsupportedFilter => 3,
-        error.OutOfMemory, error.MemoryBudgetExceeded, error.StreamTooLarge => 5,
+        error.OutOfMemory, error.MemoryBudgetExceeded, error.StreamTooLarge, error.TooManyObjects => 5,
         error.IoError => 7,
         error.MissingHeader,
         error.InvalidVersion,

@@ -41,19 +41,13 @@ pub const DecodeOptions = struct {
     max_output_bytes: usize = 64 * 1024 * 1024,
 };
 
-pub const FlateDecodeFn = *const fn (
-    gpa: std.mem.Allocator,
-    input: []const u8,
-    max_output_bytes: usize,
-) Error![]u8;
-
 pub fn decodePipeline(
     gpa: std.mem.Allocator,
     input: []const u8,
     steps: []const FilterStep,
     opts: DecodeOptions,
 ) Error![]u8 {
-    return decodePipelineWithFlate(gpa, input, steps, opts, flate_fast.flateDecodeFast);
+    return decodePipelineInternal(gpa, gpa, &.{}, input, steps, opts);
 }
 
 /// Decodes `steps` using `scratch_alloc` for all intermediate filter buffers and Flate
@@ -137,53 +131,6 @@ fn decodePipelineInternal(
     }
     if (current.len > opts.max_output_bytes) return error.StreamTooLarge;
     return try out_alloc.dupe(u8, current);
-}
-
-pub fn decodePipelineWithFlate(
-    gpa: std.mem.Allocator,
-    input: []const u8,
-    steps: []const FilterStep,
-    opts: DecodeOptions,
-    flate_fn: FlateDecodeFn,
-) Error![]u8 {
-    var current: []const u8 = input;
-    var owned: ?[]u8 = null;
-    errdefer if (owned) |buf| gpa.free(buf);
-
-    for (steps) |step| {
-        const next: []u8 = switch (step.kind) {
-            .passthrough => {
-                if (current.len > opts.max_output_bytes) return error.StreamTooLarge;
-                continue;
-            },
-            .unsupported => return error.UnsupportedFilter,
-            .ascii_hex => try ascii.decodeHex(gpa, current, opts.max_output_bytes),
-            .ascii85 => try ascii.decode85(gpa, current, opts.max_output_bytes),
-            .run_length => try rle.decode(gpa, current, opts.max_output_bytes),
-            .flate => blk: {
-                try predictor_simd.validateParms(step.parms);
-                const decoded = try flate_fn(gpa, current, opts.max_output_bytes);
-                if (step.parms.predictor == 1) break :blk decoded;
-                defer gpa.free(decoded);
-                break :blk try predictor_simd.apply(gpa, decoded, step.parms, opts.max_output_bytes);
-            },
-            .lzw => blk: {
-                try predictor_simd.validateParms(step.parms);
-                const decoded = try lzw.decode(gpa, current, step.parms.early_change, opts.max_output_bytes);
-                if (step.parms.predictor == 1) break :blk decoded;
-                defer gpa.free(decoded);
-                break :blk try predictor_simd.apply(gpa, decoded, step.parms, opts.max_output_bytes);
-            },
-        };
-
-        if (owned) |prev| gpa.free(prev);
-        owned = next;
-        current = next;
-    }
-
-    if (owned) |buf| return buf;
-    if (current.len > opts.max_output_bytes) return error.StreamTooLarge;
-    return try gpa.dupe(u8, current);
 }
 
 comptime {
@@ -885,25 +832,6 @@ test "Bomb caps and invalid parameters across all filters" {
         defer gpa.free(out);
         try std.testing.expectEqual(@as(usize, 0), out.len);
     }
-}
-
-test "Pluggable FlateDecodeFn interface for Arena Fork 1" {
-    const gpa = std.testing.allocator;
-    const CustomFlate = struct {
-        fn decode(alloc: std.mem.Allocator, in: []const u8, max_out: usize) Error![]u8 {
-            _ = max_out;
-            return try alloc.dupe(u8, in);
-        }
-    };
-    const out = try decodePipelineWithFlate(
-        gpa,
-        "custom-flate-passthrough",
-        &.{.{ .kind = .flate }},
-        .{},
-        CustomFlate.decode,
-    );
-    defer gpa.free(out);
-    try std.testing.expectEqualStrings("custom-flate-passthrough", out);
 }
 
 test "FlateDecode: repeated calls with ArenaAllocator do not leak 64 KiB window per call" {

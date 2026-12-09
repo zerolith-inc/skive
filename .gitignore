@@ -1,0 +1,7 @@
+.zig-cache/
+zig-out/
+.direnv/
+result
+decision.tsv
+bench/corpus/
+bench/results/

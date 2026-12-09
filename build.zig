@@ -20,6 +20,8 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/c_api.zig"),
         .target = target,
         .optimize = optimize,
+        .pic = true,
+        .link_libc = true,
         .imports = &.{
             .{ .name = "skive", .module = mod },
             .{ .name = "skive_abi", .module = abi_mod },
@@ -64,9 +66,12 @@ pub fn build(b: *std.Build) void {
         .name = "skive",
         .root_module = c_api_mod,
     });
+    static_lib.bundle_compiler_rt = true;
     const install_lib = b.addInstallArtifact(static_lib, .{});
+    const install_header = b.addInstallFile(b.path("include/skive.h"), "include/skive.h");
     const lib_step = b.step("lib", "Build static C-ABI library (libskive.a)");
     lib_step.dependOn(&install_lib.step);
+    lib_step.dependOn(&install_header.step);
 
     // Deterministic benchmark + oracle harness: zig-out/bin/skive-bench
     const bench_mod = b.createModule(.{
@@ -134,6 +139,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/root.zig"),
         .target = wasm_target,
         .optimize = .ReleaseSmall,
+        .strip = true,
     });
     const wasm_exe = b.addExecutable(.{
         .name = "skive",
@@ -141,6 +147,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/wasm.zig"),
             .target = wasm_target,
             .optimize = .ReleaseSmall,
+            .strip = true,
             .imports = &.{
                 .{ .name = "skive", .module = wasm_mod },
             },

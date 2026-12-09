@@ -1,0 +1,1083 @@
+const std = @import("std");
+
+pub const WritingMode = enum(u8) {
+    horizontal = 0,
+    vertical = 1,
+};
+
+pub const CodeSpaceRange = struct {
+    byte_len: u8,
+    low: [4]u8,
+    high: [4]u8,
+
+    pub fn matches(self: CodeSpaceRange, bytes: []const u8) bool {
+        if (self.byte_len == 0 or bytes.len < self.byte_len) return false;
+        var i: usize = 0;
+        while (i < self.byte_len) : (i += 1) {
+            if (bytes[i] < self.low[i] or bytes[i] > self.high[i]) return false;
+        }
+        return true;
+    }
+};
+
+pub const CodeStep = struct {
+    code: u32,
+    byte_len: u8,
+    matched: bool,
+};
+
+pub const BfSingleEntry = struct {
+    code: u32,
+    /// When pool_len == 0, stores a Unicode scalar value (u21).
+    /// When pool_len > 0, stores a byte offset into CMap.utf8_pool.
+    payload: u32,
+    pool_len: u16,
+    code_len: u8,
+};
+
+pub const BfRangeEntry = struct {
+    start_code: u32,
+    end_code: u32,
+    base_cp: u21,
+    code_len: u8,
+};
+
+pub const CidSingleEntry = struct {
+    code: u32,
+    cid: u32,
+    code_len: u8,
+};
+
+pub const CidRangeEntry = struct {
+    start_code: u32,
+    end_code: u32,
+    start_cid: u32,
+    code_len: u8,
+};
+
+const identity_codespaces = [_]CodeSpaceRange{
+    .{
+        .byte_len = 2,
+        .low = .{ 0x00, 0x00, 0x00, 0x00 },
+        .high = .{ 0xFF, 0xFF, 0x00, 0x00 },
+    },
+};
+
+pub const CMap = struct {
+    writing_mode: WritingMode = .horizontal,
+    is_identity: bool = false,
+    codespaces: []const CodeSpaceRange = &.{},
+    bf_single: []const BfSingleEntry = &.{},
+    bf_ranges: []const BfRangeEntry = &.{},
+    utf8_pool: []const u8 = &.{},
+    cid_single: []const CidSingleEntry = &.{},
+    cid_ranges: []const CidRangeEntry = &.{},
+    owns_memory: bool = false,
+
+    pub fn identity(mode: WritingMode) CMap {
+        return .{
+            .writing_mode = mode,
+            .is_identity = true,
+            .codespaces = &identity_codespaces,
+            .owns_memory = false,
+        };
+    }
+
+    pub fn parse(allocator: std.mem.Allocator, data: []const u8) std.mem.Allocator.Error!CMap {
+        var codespaces: std.ArrayListUnmanaged(CodeSpaceRange) = .empty;
+        errdefer codespaces.deinit(allocator);
+        var bf_single: std.ArrayListUnmanaged(BfSingleEntry) = .empty;
+        errdefer bf_single.deinit(allocator);
+        var bf_ranges: std.ArrayListUnmanaged(BfRangeEntry) = .empty;
+        errdefer bf_ranges.deinit(allocator);
+        var utf8_pool: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer utf8_pool.deinit(allocator);
+        var cid_single: std.ArrayListUnmanaged(CidSingleEntry) = .empty;
+        errdefer cid_single.deinit(allocator);
+        var cid_ranges: std.ArrayListUnmanaged(CidRangeEntry) = .empty;
+        errdefer cid_ranges.deinit(allocator);
+
+        var writing_mode: WritingMode = .horizontal;
+        var has_explicit_wmode = false;
+        var is_identity = false;
+
+        var lex = Lexer{ .src = data };
+        while (true) {
+            const tok = lex.next();
+            switch (tok.kind) {
+                .eof => break,
+                .name => {
+                    if (std.mem.eql(u8, tok.slice, "WMode")) {
+                        const val = lex.next();
+                        if (val.kind == .word) {
+                            if (parseDecimal(val.slice)) |w| {
+                                writing_mode = if (w == 1) .vertical else .horizontal;
+                                has_explicit_wmode = true;
+                            }
+                        }
+                    } else if (std.mem.eql(u8, tok.slice, "CMapName")) {
+                        const val = lex.next();
+                        if (val.kind == .name) {
+                            if (std.mem.eql(u8, val.slice, "Identity-H")) {
+                                is_identity = true;
+                                if (!has_explicit_wmode) writing_mode = .horizontal;
+                            } else if (std.mem.eql(u8, val.slice, "Identity-V")) {
+                                is_identity = true;
+                                if (!has_explicit_wmode) writing_mode = .vertical;
+                            }
+                        }
+                    }
+                },
+                .word => {
+                    if (std.mem.eql(u8, tok.slice, "begincodespacerange")) {
+                        try parseCodeSpaceRanges(&lex, allocator, &codespaces);
+                    } else if (std.mem.eql(u8, tok.slice, "beginbfchar")) {
+                        try parseBfChar(&lex, allocator, &bf_single, &utf8_pool);
+                    } else if (std.mem.eql(u8, tok.slice, "beginbfrange")) {
+                        try parseBfRange(&lex, allocator, &bf_single, &bf_ranges, &utf8_pool);
+                    } else if (std.mem.eql(u8, tok.slice, "begincidchar")) {
+                        try parseCidChar(&lex, allocator, &cid_single);
+                    } else if (std.mem.eql(u8, tok.slice, "begincidrange")) {
+                        try parseCidRange(&lex, allocator, &cid_ranges);
+                    } else if (std.mem.eql(u8, tok.slice, "beginnotdefchar")) {
+                        skipUntilWord(&lex, "endnotdefchar");
+                    } else if (std.mem.eql(u8, tok.slice, "beginnotdefrange")) {
+                        skipUntilWord(&lex, "endnotdefrange");
+                    }
+                },
+                else => {},
+            }
+        }
+
+        // Sort codespaces by byte_len ascending (stable order preserved within each length).
+        std.sort.insertion(CodeSpaceRange, codespaces.items, {}, struct {
+            fn lt(_: void, a: CodeSpaceRange, b: CodeSpaceRange) bool {
+                return a.byte_len < b.byte_len;
+            }
+        }.lt);
+
+        // Sort and deduplicate bf_single (last entry wins via index-preserving tiebreak).
+        sortAndDedupBfSingle(&bf_single);
+        std.sort.heap(BfRangeEntry, bf_ranges.items, {}, struct {
+            fn lt(_: void, a: BfRangeEntry, b: BfRangeEntry) bool {
+                if (a.code_len != b.code_len) return a.code_len < b.code_len;
+                return a.start_code < b.start_code;
+            }
+        }.lt);
+
+        sortAndDedupCidSingle(&cid_single);
+        std.sort.heap(CidRangeEntry, cid_ranges.items, {}, struct {
+            fn lt(_: void, a: CidRangeEntry, b: CidRangeEntry) bool {
+                if (a.code_len != b.code_len) return a.code_len < b.code_len;
+                return a.start_code < b.start_code;
+            }
+        }.lt);
+
+        return .{
+            .writing_mode = writing_mode,
+            .is_identity = is_identity,
+            .codespaces = try codespaces.toOwnedSlice(allocator),
+            .bf_single = try bf_single.toOwnedSlice(allocator),
+            .bf_ranges = try bf_ranges.toOwnedSlice(allocator),
+            .utf8_pool = try utf8_pool.toOwnedSlice(allocator),
+            .cid_single = try cid_single.toOwnedSlice(allocator),
+            .cid_ranges = try cid_ranges.toOwnedSlice(allocator),
+            .owns_memory = true,
+        };
+    }
+
+    pub fn deinit(self: *CMap, allocator: std.mem.Allocator) void {
+        if (!self.owns_memory) return;
+        allocator.free(self.codespaces);
+        allocator.free(self.bf_single);
+        allocator.free(self.bf_ranges);
+        allocator.free(self.utf8_pool);
+        allocator.free(self.cid_single);
+        allocator.free(self.cid_ranges);
+        self.* = .{};
+    }
+
+    /// Returns true when this CMap has no Unicode or CID mappings and is not an Identity CMap.
+    pub fn isEmpty(self: *const CMap) bool {
+        return !self.is_identity and
+            self.bf_single.len == 0 and
+            self.bf_ranges.len == 0 and
+            self.cid_single.len == 0 and
+            self.cid_ranges.len == 0;
+    }
+
+    /// Returns true when this CMap has at least one `bfchar` or `bfrange` Unicode mapping.
+    pub fn hasUnicodeMappings(self: *const CMap) bool {
+        return self.bf_single.len > 0 or self.bf_ranges.len > 0;
+    }
+
+    /// Consume the next variable-length character code (1..4 bytes) from `bytes`
+    /// using byte-wise `codespacerange` matching per Adobe TN #5014 / ISO 32000-1.
+    pub fn nextCode(self: *const CMap, bytes: []const u8) CodeStep {
+        if (bytes.len == 0) return .{ .code = 0, .byte_len = 0, .matched = false };
+
+        for (self.codespaces) |cs| {
+            if (cs.matches(bytes)) {
+                return .{
+                    .code = readBigEndianCode(bytes[0..cs.byte_len]),
+                    .byte_len = cs.byte_len,
+                    .matched = true,
+                };
+            }
+        }
+
+        // Unmatched fallback: consume shortest codespace byte length that fits, or 1 byte.
+        var fallback_len: u8 = 1;
+        if (self.codespaces.len > 0) {
+            const shortest = self.codespaces[0].byte_len;
+            if (shortest >= 1 and shortest <= bytes.len) {
+                fallback_len = shortest;
+            }
+        } else if (self.is_identity and bytes.len >= 2) {
+            fallback_len = 2;
+        }
+        return .{
+            .code = readBigEndianCode(bytes[0..fallback_len]),
+            .byte_len = fallback_len,
+            .matched = false,
+        };
+    }
+
+    /// Look up Unicode UTF-8 output for `(code_len, code)`.
+    /// Single scalar mappings are encoded into `scratch`; multi-codepoint mappings
+    /// return a zero-copy slice into `self.utf8_pool`.
+    pub fn lookupUnicode(self: *const CMap, code_len: u8, code: u32, scratch: *[4]u8) ?[]const u8 {
+        // 1. Check bf_single (bfchar / array bfrange) first via O(log N) binary search.
+        if (binarySearchBfSingle(self.bf_single, code_len, code)) |entry| {
+            if (entry.pool_len == 0) {
+                const cp: u21 = @intCast(entry.payload);
+                const n = std.unicode.utf8Encode(cp, scratch) catch return null;
+                return scratch[0..n];
+            }
+            const start: usize = entry.payload;
+            const end: usize = start + entry.pool_len;
+            if (end <= self.utf8_pool.len) {
+                return self.utf8_pool[start..end];
+            }
+            return null;
+        }
+
+        // 2. Check bf_ranges via O(log N) binary search.
+        if (binarySearchBfRange(self.bf_ranges, code_len, code)) |entry| {
+            const delta: u32 = code - entry.start_code;
+            const cp_u32 = @as(u32, entry.base_cp) + delta;
+            if (cp_u32 > 0x10FFFF or (cp_u32 >= 0xD800 and cp_u32 <= 0xDFFF)) return null;
+            const cp: u21 = @intCast(cp_u32);
+            const n = std.unicode.utf8Encode(cp, scratch) catch return null;
+            return scratch[0..n];
+        }
+
+        return null;
+    }
+
+    /// Look up CID for `(code_len, code)`. Returns `code` directly for Identity CMaps.
+    pub fn lookupCid(self: *const CMap, code_len: u8, code: u32) ?u32 {
+        if (self.is_identity) return code;
+
+        if (binarySearchCidSingle(self.cid_single, code_len, code)) |cid| {
+            return cid;
+        }
+        if (binarySearchCidRange(self.cid_ranges, code_len, code)) |entry| {
+            return entry.start_cid + (code - entry.start_code);
+        }
+        return null;
+    }
+};
+
+fn readBigEndianCode(bytes: []const u8) u32 {
+    var v: u32 = 0;
+    for (bytes) |b| {
+        v = (v << 8) | b;
+    }
+    return v;
+}
+
+fn binarySearchBfSingle(entries: []const BfSingleEntry, code_len: u8, code: u32) ?BfSingleEntry {
+    var lo: usize = 0;
+    var hi: usize = entries.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const e = entries[mid];
+        if (e.code_len == code_len and e.code == code) return e;
+        if (e.code_len < code_len or (e.code_len == code_len and e.code < code)) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return null;
+}
+
+fn binarySearchBfRange(entries: []const BfRangeEntry, code_len: u8, code: u32) ?BfRangeEntry {
+    if (entries.len == 0) return null;
+    // Find first index with (e.code_len, e.start_code) > (code_len, code).
+    var lo: usize = 0;
+    var hi: usize = entries.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const e = entries[mid];
+        if (e.code_len < code_len or (e.code_len == code_len and e.start_code <= code)) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    // Check candidate at lo - 1 (and a small backward scan in case of overlapping ranges).
+    var back: usize = 0;
+    while (lo > 0 and back < 8) : (back += 1) {
+        lo -= 1;
+        const e = entries[lo];
+        if (e.code_len != code_len) break;
+        if (code >= e.start_code and code <= e.end_code) return e;
+    }
+    return null;
+}
+
+fn binarySearchCidSingle(entries: []const CidSingleEntry, code_len: u8, code: u32) ?u32 {
+    var lo: usize = 0;
+    var hi: usize = entries.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const e = entries[mid];
+        if (e.code_len == code_len and e.code == code) return e.cid;
+        if (e.code_len < code_len or (e.code_len == code_len and e.code < code)) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return null;
+}
+
+fn binarySearchCidRange(entries: []const CidRangeEntry, code_len: u8, code: u32) ?CidRangeEntry {
+    if (entries.len == 0) return null;
+    var lo: usize = 0;
+    var hi: usize = entries.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const e = entries[mid];
+        if (e.code_len < code_len or (e.code_len == code_len and e.start_code <= code)) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    var back: usize = 0;
+    while (lo > 0 and back < 8) : (back += 1) {
+        lo -= 1;
+        const e = entries[lo];
+        if (e.code_len != code_len) break;
+        if (code >= e.start_code and code <= e.end_code) return e;
+    }
+    return null;
+}
+
+fn sortAndDedupBfSingle(list: *std.ArrayListUnmanaged(BfSingleEntry)) void {
+    if (list.items.len <= 1) return;
+    // Insertion/merge stable sort preserves later entries after earlier duplicates.
+    // std.sort.block is stable in Zig std.
+    std.sort.block(BfSingleEntry, list.items, {}, struct {
+        fn lt(_: void, a: BfSingleEntry, b: BfSingleEntry) bool {
+            if (a.code_len != b.code_len) return a.code_len < b.code_len;
+            return a.code < b.code;
+        }
+    }.lt);
+    // Deduplicate in-place, keeping the last entry for identical (code_len, code).
+    var write: usize = 0;
+    var read: usize = 0;
+    while (read < list.items.len) : (read += 1) {
+        if (read + 1 < list.items.len and
+            list.items[read].code_len == list.items[read + 1].code_len and
+            list.items[read].code == list.items[read + 1].code)
+        {
+            continue;
+        }
+        list.items[write] = list.items[read];
+        write += 1;
+    }
+    list.items.len = write;
+}
+
+fn sortAndDedupCidSingle(list: *std.ArrayListUnmanaged(CidSingleEntry)) void {
+    if (list.items.len <= 1) return;
+    std.sort.block(CidSingleEntry, list.items, {}, struct {
+        fn lt(_: void, a: CidSingleEntry, b: CidSingleEntry) bool {
+            if (a.code_len != b.code_len) return a.code_len < b.code_len;
+            return a.code < b.code;
+        }
+    }.lt);
+    var write: usize = 0;
+    var read: usize = 0;
+    while (read < list.items.len) : (read += 1) {
+        if (read + 1 < list.items.len and
+            list.items[read].code_len == list.items[read + 1].code_len and
+            list.items[read].code == list.items[read + 1].code)
+        {
+            continue;
+        }
+        list.items[write] = list.items[read];
+        write += 1;
+    }
+    list.items.len = write;
+}
+
+const TokenKind = enum {
+    eof,
+    hex_string,
+    name,
+    word,
+    array_begin,
+    array_end,
+    dict_begin,
+    dict_end,
+    literal_string,
+};
+
+const Token = struct {
+    kind: TokenKind,
+    slice: []const u8 = &.{},
+};
+
+const Lexer = struct {
+    src: []const u8,
+    pos: usize = 0,
+
+    fn isWs(c: u8) bool {
+        return c == ' ' or c == '\t' or c == '\r' or c == '\n' or c == 0x0C or c == 0x00;
+    }
+
+    fn isDelim(c: u8) bool {
+        return switch (c) {
+            '(', ')', '<', '>', '[', ']', '{', '}', '/', '%' => true,
+            else => false,
+        };
+    }
+
+    fn skipWsAndComments(self: *Lexer) void {
+        while (self.pos < self.src.len) {
+            const c = self.src[self.pos];
+            if (isWs(c)) {
+                self.pos += 1;
+            } else if (c == '%') {
+                self.pos += 1;
+                while (self.pos < self.src.len and self.src[self.pos] != '\n' and self.src[self.pos] != '\r') {
+                    self.pos += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn next(self: *Lexer) Token {
+        self.skipWsAndComments();
+        if (self.pos >= self.src.len) return .{ .kind = .eof };
+
+        const c = self.src[self.pos];
+        switch (c) {
+            '<' => {
+                if (self.pos + 1 < self.src.len and self.src[self.pos + 1] == '<') {
+                    self.pos += 2;
+                    return .{ .kind = .dict_begin };
+                }
+                self.pos += 1;
+                const start = self.pos;
+                while (self.pos < self.src.len and self.src[self.pos] != '>') {
+                    self.pos += 1;
+                }
+                const end = self.pos;
+                if (self.pos < self.src.len) self.pos += 1;
+                return .{ .kind = .hex_string, .slice = self.src[start..end] };
+            },
+            '>' => {
+                if (self.pos + 1 < self.src.len and self.src[self.pos + 1] == '>') {
+                    self.pos += 2;
+                    return .{ .kind = .dict_end };
+                }
+                self.pos += 1;
+                return self.next();
+            },
+            '[' => {
+                self.pos += 1;
+                return .{ .kind = .array_begin };
+            },
+            ']' => {
+                self.pos += 1;
+                return .{ .kind = .array_end };
+            },
+            '(' => {
+                self.pos += 1;
+                const start = self.pos;
+                var depth: usize = 1;
+                while (self.pos < self.src.len and depth > 0) {
+                    const ch = self.src[self.pos];
+                    if (ch == '\\' and self.pos + 1 < self.src.len) {
+                        self.pos += 2;
+                        continue;
+                    }
+                    if (ch == '(') depth += 1 else if (ch == ')') depth -= 1;
+                    self.pos += 1;
+                }
+                const end = if (self.pos > start and self.src[self.pos - 1] == ')') self.pos - 1 else self.pos;
+                return .{ .kind = .literal_string, .slice = self.src[start..end] };
+            },
+            '/' => {
+                self.pos += 1;
+                const start = self.pos;
+                while (self.pos < self.src.len and !isWs(self.src[self.pos]) and !isDelim(self.src[self.pos])) {
+                    self.pos += 1;
+                }
+                return .{ .kind = .name, .slice = self.src[start..self.pos] };
+            },
+            '{', '}', ')' => {
+                self.pos += 1;
+                return self.next();
+            },
+            else => {
+                const start = self.pos;
+                while (self.pos < self.src.len and !isWs(self.src[self.pos]) and !isDelim(self.src[self.pos])) {
+                    self.pos += 1;
+                }
+                return .{ .kind = .word, .slice = self.src[start..self.pos] };
+            },
+        }
+    }
+};
+
+fn hexNibble(c: u8) ?u8 {
+    return switch (c) {
+        '0'...'9' => c - '0',
+        'A'...'F' => c - 'A' + 10,
+        'a'...'f' => c - 'a' + 10,
+        else => null,
+    };
+}
+
+const ParsedCode = struct {
+    code: u32,
+    byte_len: u8,
+    bytes: [4]u8,
+};
+
+fn parseHexCode(raw: []const u8) ?ParsedCode {
+    var bytes = [_]u8{0} ** 4;
+    var count: usize = 0;
+    var hi: ?u8 = null;
+
+    for (raw) |c| {
+        if (Lexer.isWs(c)) continue;
+        const nib = hexNibble(c) orelse return null;
+        if (hi) |h| {
+            if (count >= 4) return null;
+            bytes[count] = (h << 4) | nib;
+            count += 1;
+            hi = null;
+        } else {
+            hi = nib;
+        }
+    }
+    if (hi) |h| {
+        if (count >= 4) return null;
+        bytes[count] = h << 4;
+        count += 1;
+    }
+    if (count == 0) return null;
+    return .{
+        .code = readBigEndianCode(bytes[0..count]),
+        .byte_len = @intCast(count),
+        .bytes = bytes,
+    };
+}
+
+fn parseDecimal(s: []const u8) ?u32 {
+    if (s.len == 0) return null;
+    return std.fmt.parseInt(u32, s, 10) catch null;
+}
+
+const DecodedDest = struct {
+    /// Non-null when the destination decodes to exactly one Unicode scalar value.
+    single_cp: ?u21 = null,
+    /// Multi-codepoint UTF-8 slice appended into `utf8_pool`.
+    pool_offset: u32 = 0,
+    pool_len: u16 = 0,
+    valid: bool = false,
+};
+
+fn decodeHexUtf16Be(
+    raw_hex: []const u8,
+    allocator: std.mem.Allocator,
+    utf8_pool: *std.ArrayListUnmanaged(u8),
+) std.mem.Allocator.Error!DecodedDest {
+    var raw_bytes: std.ArrayListUnmanaged(u8) = .empty;
+    defer raw_bytes.deinit(allocator);
+
+    var hi: ?u8 = null;
+    for (raw_hex) |c| {
+        if (Lexer.isWs(c)) continue;
+        const nib = hexNibble(c) orelse return .{};
+        if (hi) |h| {
+            try raw_bytes.append(allocator, (h << 4) | nib);
+            hi = null;
+        } else {
+            hi = nib;
+        }
+    }
+    if (hi) |h| {
+        try raw_bytes.append(allocator, h << 4);
+    }
+
+    const bytes = raw_bytes.items;
+    if (bytes.len == 0) return .{};
+
+    // Single-byte destination hex string (tolerant real-world PDF quirk, e.g. <20>).
+    if (bytes.len == 1) {
+        return .{ .single_cp = bytes[0], .valid = true };
+    }
+
+    // Decode UTF-16BE units (including surrogate pairs).
+    const pool_start = utf8_pool.items.len;
+    var first_cp: u21 = 0;
+    var cp_count: usize = 0;
+
+    var i: usize = 0;
+    while (i + 1 < bytes.len) {
+        const unit = (@as(u16, bytes[i]) << 8) | bytes[i + 1];
+        i += 2;
+
+        var cp: u21 = undefined;
+        if (unit >= 0xD800 and unit <= 0xDBFF) {
+            if (i + 1 < bytes.len) {
+                const lo = (@as(u16, bytes[i]) << 8) | bytes[i + 1];
+                if (lo >= 0xDC00 and lo <= 0xDFFF) {
+                    i += 2;
+                    cp = 0x10000 + ((@as(u21, unit - 0xD800) << 10) | @as(u21, lo - 0xDC00));
+                } else {
+                    cp = 0xFFFD;
+                }
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (unit >= 0xDC00 and unit <= 0xDFFF) {
+            cp = 0xFFFD;
+        } else {
+            cp = unit;
+        }
+
+        if (cp_count == 0) {
+            first_cp = cp;
+        } else {
+            if (cp_count == 1) {
+                var tmp: [4]u8 = undefined;
+                const n0 = std.unicode.utf8Encode(first_cp, &tmp) catch 0;
+                try utf8_pool.appendSlice(allocator, tmp[0..n0]);
+            }
+            var tmp: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cp, &tmp) catch 0;
+            try utf8_pool.appendSlice(allocator, tmp[0..n]);
+        }
+        cp_count += 1;
+    }
+
+    if (cp_count == 0) return .{};
+    if (cp_count == 1) {
+        return .{ .single_cp = first_cp, .valid = true };
+    }
+
+    const total_len = utf8_pool.items.len - pool_start;
+    if (total_len > std.math.maxInt(u16)) {
+        utf8_pool.items.len = pool_start;
+        return .{};
+    }
+    return .{
+        .single_cp = null,
+        .pool_offset = @intCast(pool_start),
+        .pool_len = @intCast(total_len),
+        .valid = true,
+    };
+}
+
+fn parseCodeSpaceRanges(
+    lex: *Lexer,
+    allocator: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(CodeSpaceRange),
+) std.mem.Allocator.Error!void {
+    while (true) {
+        const t1 = lex.next();
+        if (t1.kind == .eof) break;
+        if (t1.kind == .word and std.mem.eql(u8, t1.slice, "endcodespacerange")) break;
+        if (t1.kind != .hex_string) continue;
+        const t2 = lex.next();
+        if (t2.kind == .eof) break;
+        if (t2.kind == .word and std.mem.eql(u8, t2.slice, "endcodespacerange")) break;
+        if (t2.kind != .hex_string) continue;
+
+        const lo = parseHexCode(t1.slice) orelse continue;
+        const hi = parseHexCode(t2.slice) orelse continue;
+        if (lo.byte_len != hi.byte_len) continue;
+        try out.append(allocator, .{
+            .byte_len = lo.byte_len,
+            .low = lo.bytes,
+            .high = hi.bytes,
+        });
+    }
+}
+
+fn parseBfChar(
+    lex: *Lexer,
+    allocator: std.mem.Allocator,
+    bf_single: *std.ArrayListUnmanaged(BfSingleEntry),
+    utf8_pool: *std.ArrayListUnmanaged(u8),
+) std.mem.Allocator.Error!void {
+    while (true) {
+        const t1 = lex.next();
+        if (t1.kind == .eof) break;
+        if (t1.kind == .word and std.mem.eql(u8, t1.slice, "endbfchar")) break;
+        if (t1.kind != .hex_string) continue;
+        const t2 = lex.next();
+        if (t2.kind == .eof) break;
+        if (t2.kind == .word and std.mem.eql(u8, t2.slice, "endbfchar")) break;
+        if (t2.kind != .hex_string) continue;
+
+        const src = parseHexCode(t1.slice) orelse continue;
+        const dst = try decodeHexUtf16Be(t2.slice, allocator, utf8_pool);
+        if (!dst.valid) continue;
+
+        if (dst.single_cp) |cp| {
+            try bf_single.append(allocator, .{
+                .code = src.code,
+                .payload = cp,
+                .pool_len = 0,
+                .code_len = src.byte_len,
+            });
+        } else {
+            try bf_single.append(allocator, .{
+                .code = src.code,
+                .payload = dst.pool_offset,
+                .pool_len = dst.pool_len,
+                .code_len = src.byte_len,
+            });
+        }
+    }
+}
+
+fn parseBfRange(
+    lex: *Lexer,
+    allocator: std.mem.Allocator,
+    bf_single: *std.ArrayListUnmanaged(BfSingleEntry),
+    bf_ranges: *std.ArrayListUnmanaged(BfRangeEntry),
+    utf8_pool: *std.ArrayListUnmanaged(u8),
+) std.mem.Allocator.Error!void {
+    while (true) {
+        const t1 = lex.next();
+        if (t1.kind == .eof) break;
+        if (t1.kind == .word and std.mem.eql(u8, t1.slice, "endbfrange")) break;
+        if (t1.kind != .hex_string) continue;
+
+        const t2 = lex.next();
+        if (t2.kind == .eof) break;
+        if (t2.kind == .word and std.mem.eql(u8, t2.slice, "endbfrange")) break;
+        if (t2.kind != .hex_string) continue;
+
+        const t3 = lex.next();
+        if (t3.kind == .eof) break;
+        if (t3.kind == .word and std.mem.eql(u8, t3.slice, "endbfrange")) break;
+
+        const lo = parseHexCode(t1.slice) orelse continue;
+        const hi = parseHexCode(t2.slice) orelse continue;
+        if (lo.byte_len != hi.byte_len or hi.code < lo.code) {
+            if (t3.kind == .array_begin) {
+                while (true) {
+                    const elem = lex.next();
+                    if (elem.kind == .eof or elem.kind == .array_end) break;
+                }
+            }
+            continue;
+        }
+
+        if (t3.kind == .hex_string) {
+            const dst = try decodeHexUtf16Be(t3.slice, allocator, utf8_pool);
+            if (!dst.valid) continue;
+            if (dst.single_cp) |base_cp| {
+                try bf_ranges.append(allocator, .{
+                    .start_code = lo.code,
+                    .end_code = hi.code,
+                    .base_cp = base_cp,
+                    .code_len = lo.byte_len,
+                });
+            } else {
+                // Rare multi-codepoint scalar bfrange: increment last Unicode scalar value.
+                const span = @min(hi.code - lo.code + 1, 256);
+                const prefix_bytes = utf8_pool.items[dst.pool_offset .. dst.pool_offset + dst.pool_len];
+                // Find start of last UTF-8 codepoint in prefix_bytes.
+                var last_idx = prefix_bytes.len;
+                while (last_idx > 0) {
+                    last_idx -= 1;
+                    if ((prefix_bytes[last_idx] & 0xC0) != 0x80) break;
+                }
+                const last_cp = std.unicode.utf8Decode(prefix_bytes[last_idx..]) catch continue;
+                var idx: u32 = 0;
+                while (idx < span) : (idx += 1) {
+                    if (idx == 0) {
+                        try bf_single.append(allocator, .{
+                            .code = lo.code,
+                            .payload = dst.pool_offset,
+                            .pool_len = dst.pool_len,
+                            .code_len = lo.byte_len,
+                        });
+                    } else {
+                        const next_cp_u32 = @as(u32, last_cp) + idx;
+                        if (next_cp_u32 > 0x10FFFF or (next_cp_u32 >= 0xD800 and next_cp_u32 <= 0xDFFF)) break;
+                        const entry_start = utf8_pool.items.len;
+                        // Re-slice prefix because appendSlice may reallocate utf8_pool.
+                        try utf8_pool.ensureUnusedCapacity(allocator, last_idx + 4);
+                        utf8_pool.appendSliceAssumeCapacity(utf8_pool.items[dst.pool_offset .. dst.pool_offset + last_idx]);
+                        var tmp: [4]u8 = undefined;
+                        const n = std.unicode.utf8Encode(@intCast(next_cp_u32), &tmp) catch break;
+                        utf8_pool.appendSliceAssumeCapacity(tmp[0..n]);
+                        const entry_len = utf8_pool.items.len - entry_start;
+                        if (entry_len <= std.math.maxInt(u16)) {
+                            try bf_single.append(allocator, .{
+                                .code = lo.code + idx,
+                                .payload = @intCast(entry_start),
+                                .pool_len = @intCast(entry_len),
+                                .code_len = lo.byte_len,
+                            });
+                        }
+                    }
+                }
+            }
+        } else if (t3.kind == .array_begin) {
+            var cur_code: u64 = lo.code;
+            while (true) {
+                const elem = lex.next();
+                if (elem.kind == .eof or elem.kind == .array_end) break;
+                if (elem.kind != .hex_string) continue;
+                if (cur_code > hi.code) continue;
+                const dst = try decodeHexUtf16Be(elem.slice, allocator, utf8_pool);
+                if (dst.valid) {
+                    if (dst.single_cp) |cp| {
+                        try bf_single.append(allocator, .{
+                            .code = @intCast(cur_code),
+                            .payload = cp,
+                            .pool_len = 0,
+                            .code_len = lo.byte_len,
+                        });
+                    } else {
+                        try bf_single.append(allocator, .{
+                            .code = @intCast(cur_code),
+                            .payload = dst.pool_offset,
+                            .pool_len = dst.pool_len,
+                            .code_len = lo.byte_len,
+                        });
+                    }
+                }
+                cur_code += 1;
+            }
+        }
+    }
+}
+
+fn parseCidChar(
+    lex: *Lexer,
+    allocator: std.mem.Allocator,
+    cid_single: *std.ArrayListUnmanaged(CidSingleEntry),
+) std.mem.Allocator.Error!void {
+    while (true) {
+        const t1 = lex.next();
+        if (t1.kind == .eof) break;
+        if (t1.kind == .word and std.mem.eql(u8, t1.slice, "endcidchar")) break;
+        if (t1.kind != .hex_string) continue;
+        const t2 = lex.next();
+        if (t2.kind == .eof) break;
+        if (t2.kind == .word and std.mem.eql(u8, t2.slice, "endcidchar")) break;
+        if (t2.kind != .word) continue;
+
+        const src = parseHexCode(t1.slice) orelse continue;
+        const cid = parseDecimal(t2.slice) orelse continue;
+        try cid_single.append(allocator, .{
+            .code = src.code,
+            .cid = cid,
+            .code_len = src.byte_len,
+        });
+    }
+}
+
+fn parseCidRange(
+    lex: *Lexer,
+    allocator: std.mem.Allocator,
+    cid_ranges: *std.ArrayListUnmanaged(CidRangeEntry),
+) std.mem.Allocator.Error!void {
+    while (true) {
+        const t1 = lex.next();
+        if (t1.kind == .eof) break;
+        if (t1.kind == .word and std.mem.eql(u8, t1.slice, "endcidrange")) break;
+        if (t1.kind != .hex_string) continue;
+        const t2 = lex.next();
+        if (t2.kind == .eof) break;
+        if (t2.kind == .word and std.mem.eql(u8, t2.slice, "endcidrange")) break;
+        if (t2.kind != .hex_string) continue;
+        const t3 = lex.next();
+        if (t3.kind == .eof) break;
+        if (t3.kind == .word and std.mem.eql(u8, t3.slice, "endcidrange")) break;
+        if (t3.kind != .word) continue;
+
+        const lo = parseHexCode(t1.slice) orelse continue;
+        const hi = parseHexCode(t2.slice) orelse continue;
+        const start_cid = parseDecimal(t3.slice) orelse continue;
+        if (lo.byte_len != hi.byte_len or hi.code < lo.code) continue;
+        try cid_ranges.append(allocator, .{
+            .start_code = lo.code,
+            .end_code = hi.code,
+            .start_cid = start_cid,
+            .code_len = lo.byte_len,
+        });
+    }
+}
+
+fn skipUntilWord(lex: *Lexer, end_word: []const u8) void {
+    while (true) {
+        const tok = lex.next();
+        if (tok.kind == .eof) break;
+        if (tok.kind == .word and std.mem.eql(u8, tok.slice, end_word)) break;
+    }
+}
+
+test "CMap parses codespacerange, bfchar, bfrange scalar and array, and surrogate pairs" {
+    const src =
+        \\/CIDInit /ProcSet findresource begin
+        \\12 dict begin
+        \\begincmap
+        \\/CMapName /Test-ToUnicode def
+        \\/WMode 0 def
+        \\2 begincodespacerange
+        \\<00> <7F>
+        \\<8140> <9FFC>
+        \\endcodespacerange
+        \\3 beginbfchar
+        \\<41> <0041>
+        \\<8140> <D842DFB7>
+        \\<8141> <00660069>
+        \\endbfchar
+        \\2 beginbfrange
+        \\<8150> <8152> <3042>
+        \\<8160> <8161> [<30A2> <0066006C>]
+        \\endbfrange
+        \\endcmap
+    ;
+    var cm = try CMap.parse(std.testing.allocator, src);
+    defer cm.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(WritingMode.horizontal, cm.writing_mode);
+    try std.testing.expectEqual(@as(usize, 2), cm.codespaces.len);
+
+    // Mixed 1-byte and 2-byte codespace matching (including Shift-JIS byte-wise check)
+    const s1 = cm.nextCode(&.{ 0x41, 0x81, 0x40 });
+    try std.testing.expectEqual(@as(u8, 1), s1.byte_len);
+    try std.testing.expectEqual(@as(u32, 0x41), s1.code);
+    try std.testing.expect(s1.matched);
+
+    const s2 = cm.nextCode(&.{ 0x81, 0x40 });
+    try std.testing.expectEqual(@as(u8, 2), s2.byte_len);
+    try std.testing.expectEqual(@as(u32, 0x8140), s2.code);
+    try std.testing.expect(s2.matched);
+
+    // 0x8200 fails byte-wise check because 0x00 < 0x40
+    const s_bad = cm.nextCode(&.{ 0x82, 0x00 });
+    try std.testing.expect(!s_bad.matched);
+
+    var scratch: [4]u8 = undefined;
+    try std.testing.expectEqualStrings("A", cm.lookupUnicode(1, 0x41, &scratch).?);
+    // UTF-16BE surrogate pair D842 DFB7 -> U+20BB7 (𠮷)
+    try std.testing.expectEqualStrings("\xF0\xA0\xAE\xB7", cm.lookupUnicode(2, 0x8140, &scratch).?);
+    // Multi-codepoint bfchar
+    try std.testing.expectEqualStrings("fi", cm.lookupUnicode(2, 0x8141, &scratch).?);
+    // Scalar bfrange increment: 0x8150 -> U+3042 (あ), 0x8151 -> U+3043 (ぃ), 0x8152 -> U+3044 (い)
+    try std.testing.expectEqualStrings("あ", cm.lookupUnicode(2, 0x8150, &scratch).?);
+    try std.testing.expectEqualStrings("い", cm.lookupUnicode(2, 0x8152, &scratch).?);
+    // Array bfrange
+    try std.testing.expectEqualStrings("ア", cm.lookupUnicode(2, 0x8160, &scratch).?);
+    try std.testing.expectEqualStrings("fl", cm.lookupUnicode(2, 0x8161, &scratch).?);
+}
+
+test "CMap parses WMode 1 vertical CID CMap and Identity-H/V" {
+    const src =
+        \\/CMapName /Adobe-Japan1-V def
+        \\/WMode 1 def
+        \\1 begincodespacerange
+        \\<0000> <FFFF>
+        \\endcodespacerange
+        \\1 begincidchar
+        \\<0010> 500
+        \\endcidchar
+        \\1 begincidrange
+        \\<0020> <0025> 1000
+        \\endcidrange
+    ;
+    var cm = try CMap.parse(std.testing.allocator, src);
+    defer cm.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(WritingMode.vertical, cm.writing_mode);
+    try std.testing.expectEqual(@as(?u32, 500), cm.lookupCid(2, 0x0010));
+    try std.testing.expectEqual(@as(?u32, 1003), cm.lookupCid(2, 0x0023));
+    try std.testing.expectEqual(@as(?u32, null), cm.lookupCid(2, 0x0030));
+
+    const id_h = CMap.identity(.horizontal);
+    const step = id_h.nextCode(&.{ 0x12, 0x34 });
+    try std.testing.expectEqual(@as(u8, 2), step.byte_len);
+    try std.testing.expectEqual(@as(u32, 0x1234), step.code);
+    try std.testing.expectEqual(@as(?u32, 0x1234), id_h.lookupCid(2, 0x1234));
+
+    const id_v = CMap.identity(.vertical);
+    try std.testing.expectEqual(WritingMode.vertical, id_v.writing_mode);
+}
+
+test "CMap handles whitespace in hex, comments, lone surrogates, and override precedence" {
+    const src =
+        \\% Comment with <FFFF> fake hex
+        \\/CIDSystemInfo << /Registry (Adobe \(Test\)) /Ordering (Japan1) /Supplement 6 >> def
+        \\1 begincodespacerange
+        \\<00 00> <FF FF>
+        \\endcodespacerange
+        \\1 beginbfrange
+        \\<0001> <0003> <0041>
+        \\endbfrange
+        \\3 beginbfchar
+        \\<0002> <3042>
+        \\<0004> <D800>
+        \\<0005> <20>
+        \\endbfchar
+    ;
+    var cm = try CMap.parse(std.testing.allocator, src);
+    defer cm.deinit(std.testing.allocator);
+
+    var scratch: [4]u8 = undefined;
+    try std.testing.expectEqualStrings("A", cm.lookupUnicode(2, 0x0001, &scratch).?);
+    // bfchar overrides bfrange
+    try std.testing.expectEqualStrings("あ", cm.lookupUnicode(2, 0x0002, &scratch).?);
+    try std.testing.expectEqualStrings("C", cm.lookupUnicode(2, 0x0003, &scratch).?);
+    // Lone high surrogate emits U+FFFD cleanly
+    try std.testing.expectEqualStrings("\xEF\xBF\xBD", cm.lookupUnicode(2, 0x0004, &scratch).?);
+    // Single-byte destination hex <20> -> ASCII space
+    try std.testing.expectEqualStrings(" ", cm.lookupUnicode(2, 0x0005, &scratch).?);
+    try std.testing.expect(!cm.isEmpty());
+    try std.testing.expect(cm.hasUnicodeMappings());
+
+    // Empty /ToUnicode stream (e.g. tracemonkey Calibri) reports isEmpty() == true
+    const empty_src =
+        \\/CIDInit /ProcSet findresource begin
+        \\begincmap
+        \\1 begincodespacerange
+        \\<0000> <FFFF>
+        \\endcodespacerange
+        \\endcmap
+    ;
+    var empty_cm = try CMap.parse(std.testing.allocator, empty_src);
+    defer empty_cm.deinit(std.testing.allocator);
+    try std.testing.expect(empty_cm.isEmpty());
+    try std.testing.expect(!empty_cm.hasUnicodeMappings());
+}

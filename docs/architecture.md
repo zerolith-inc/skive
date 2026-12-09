@@ -115,14 +115,14 @@ Engine modules 1 through 8 must not import OS APIs, filesystem APIs, or `std.Io`
 1. `src/core/`: `%PDF-` `header_offset` adjustment, XRef tables and streams, hybrid `/XRefStm`, linear scan recovery, cycle-guarded graph walks (`VisitedSet`), lexer, object parser, `/ObjStm` index parser, and flat page tree builder.
 2. `src/crypto/`: Standard Security Handler R2 through R6 (RC4-40, RC4-128, AES-128, AES-256, ISO 32000-2 Algorithm 2.B), per-`(obj_num, gen_num)` key derivation, and `/Crypt` `/Identity` metadata exemptions using `std.crypto`.
 3. `src/filter/`: Stream filter chains (`FlateDecode`, `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, `LZWDecode`), PNG and TIFF `Predictor` row reconstruction, tolerant zlib/raw footer handling, and per-stream (64 MiB default) plus document-wide decompression limits. Image codecs (`DCTDecode`, `JPXDecode`, `JBIG2Decode`, `CCITTFaxDecode`) stay deferred until Slice 4; text extraction reads only image dictionary headers.
-4. `src/font/`: Encodings (`WinAnsi`, `MacRoman`, `Differences`, Adobe Glyph List), variable-length CMap parser, `ToUnicode` tables, compressed static CJK CID-to-Unicode tables (Adobe-Japan1, GB1, CNS1, Korea1), and lightweight TrueType and CFF `cmap`/`hmtx` readers.
+4. `src/font/`: Encodings (`WinAnsi`, `MacRoman`, `Differences`, Adobe Glyph List), variable-length CMap parser, `/ToUnicode` tables (full Unicode for all scripts), compressed built-in CJK CID-to-Unicode tables (`Adobe-Japan1` full, `Adobe-GB1` full, `Adobe-Korea1` Hangul and core, `Adobe-CNS1` core; see `THIRD_PARTY_NOTICES`), and lightweight TrueType and CFF `cmap` and `hmtx` readers.
 5. `src/content/`: Content stream tokenizer, graphics state stack (`CTM`, `TextState`, `ClipBBox`), and depth-capped Form XObject recursion.
 6. `src/extract/`: Fake-bold duplicate removal, off-clip glyph filtering, word and line assembly, reading-order recovery, table extraction, five-class `PageTriage`, and deterministic UTF-8, Markdown, and `GroundedSpan` JSON emitters.
 7. `src/edit/`: Sparse `EditOverlay`, single-generation garbage-collected writer, `/ObjStm` repacking, merge and split, and true content-stream redaction.
 8. `src/render/`: Path flattening, band or tile clipping, glyph rasterization, image decoding, transparency group compositing, and RGBA or PNG output.
 9. `src/targets/`: Thin platform wrappers:
    - `src/main.zig`: Native CLI (`mmap`, thread pool, `std.Io`).
-   - `src/c_api.zig`: Static and shared C-ABI (`libskive.a`, `libskive.so`) for Rust `semantics` worker and other native callers.
+   - `src/c_api.zig`: Static and shared C-ABI (`libskive.a`, `libskive.so`), ready to link into native callers such as the Rust `semantics` worker.
    - `src/wasm.zig`: `wasm32-freestanding` exports with `BudgetAllocator` and streaming output.
 
 ## Pre-settled invariants versus architectural forks
@@ -272,7 +272,7 @@ python3 scripts/fetch-corpus.py --tier full
 
 - **Slice 0 (frozen benchmark runner, corpus manifests, C-ABI foundation):** `libskive.a`, `SkiveEngineVTable` (`bench/abi.zig`), `skive-bench`, four-layer oracle baseline (`pdftotext`, `mutool`, `qpdf`), and verified `manifest-fast.tsv` plus `manifest-full.tsv`. Freeze `bench/` before starting Slice 1 Arena work.
 - **Slice 1 (core container, filters, decryption, text extraction, CLI/C-ABI/WASM):** Implement pre-settled core foundations (`ByteSource`, `XRef` plus recovery, `/ObjStm` 4-slot LRU, R2-R6 empty-password decrypt, CJK/CMap/`ToUnicode` 5-step resolution), run Arena Fork 1 and Arena Fork 2, graft winning mechanisms, and run profile-driven Hillclimb.
-- **Slice 2 (layout, tables, Markdown/Grounded JSON, `PageTriage`, Semantics integration):** Run Arena Fork 3 (XY-Cut++ versus visibility graph), implement five-class `PageTriage`, and connect Rust `semantics` worker to `libskive.a`.
+- **Slice 2 (layout, tables, Markdown and Grounded JSON, `PageTriage`, C-ABI packaging):** Run Arena Fork 3 (XY-Cut++ versus visibility graph), implement five-class `PageTriage`, and ship `libskive.a` ready to link into the Rust `semantics` worker (the `semantics`-side FFI integration lands in the `semantics` repository as a follow-up).
 - **Slice 3 (structural editing, optimization, true redaction):** Implement `EditOverlay`, merge/split, single-generation GC writer, and true redaction (`qpdf` replacement).
 - **Slice 4 (2D page renderer):** Run Arena Fork 4 (64x64 tile SIMD versus 256 px band AET), implement glyph outlines, image codecs, transparency groups, and RGBA/PNG output (`MuPDF` replacement).
 

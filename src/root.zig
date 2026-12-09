@@ -1,5 +1,26 @@
 const std = @import("std");
 
+pub const core = @import("core/core.zig");
+pub const crypto = @import("crypto/crypto.zig");
+pub const filter = @import("filter/filter.zig");
+pub const font = @import("font/font.zig");
+pub const content = @import("content/content.zig");
+pub const extract = @import("extract/extract.zig");
+
+pub const ByteSource = core.ByteSource;
+pub const BudgetAllocator = core.BudgetAllocator;
+pub const Document = core.Document;
+pub const PageTriage = core.PageTriage;
+pub const ExtractOptions = extract.ExtractOptions;
+pub const ExtractStats = extract.ExtractStats;
+pub const ExtractResult = extract.ExtractResult;
+pub const MarkdownResult = extract.MarkdownResult;
+pub const PageLayout = extract.layout.PageLayout;
+pub const LayoutBlock = extract.layout.LayoutBlock;
+pub const BlockKind = extract.layout.BlockKind;
+pub const Table = extract.layout.Table;
+pub const TableCell = extract.layout.TableCell;
+
 pub const Version = struct {
     major: u8,
     minor: u8,
@@ -28,6 +49,46 @@ pub fn parseHeader(bytes: []const u8) HeaderError!Version {
         .major = major - '0',
         .minor = minor - '0',
     };
+}
+
+/// Top-level deterministic UTF-8 text extraction entry point.
+pub fn extractUtf8(
+    gpa: std.mem.Allocator,
+    source: ByteSource,
+    opts: ExtractOptions,
+) anyerror!ExtractResult {
+    return extract.extractUtf8(gpa, source, opts);
+}
+
+/// Top-level deterministic document Markdown + GroundedSpan + PageTriage extraction.
+pub fn extractMarkdown(
+    gpa: std.mem.Allocator,
+    source: ByteSource,
+    opts: ExtractOptions,
+) anyerror!MarkdownResult {
+    return extract.extractMarkdown(gpa, source, opts);
+}
+
+/// Page-by-page streaming Markdown text extraction for low-memory callers (WASM).
+pub fn extractMarkdownText(
+    gpa: std.mem.Allocator,
+    source: ByteSource,
+    opts: ExtractOptions,
+) anyerror![]u8 {
+    return extract.extractMarkdownText(gpa, source, opts);
+}
+
+/// Top-level deterministic Grounded JSON extraction (zero-dependency, fixed-point bboxes).
+pub fn extractJson(
+    gpa: std.mem.Allocator,
+    source: ByteSource,
+    opts: ExtractOptions,
+) anyerror![]u8 {
+    return extract.extractJson(gpa, source, opts);
+}
+
+comptime {
+    std.testing.refAllDecls(@This());
 }
 
 test "parseHeader parses valid header" {

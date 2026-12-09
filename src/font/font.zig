@@ -62,7 +62,7 @@ pub const CidWidths = struct {
     pub fn build(allocator: std.mem.Allocator, ranges: []const CidWidthRange) std.mem.Allocator.Error!CidWidths {
         if (ranges.len == 0) return .{};
         const owned = try allocator.dupe(CidWidthRange, ranges);
-        std.mem.sort(CidWidthRange, owned, {}, struct {
+        std.sort.heap(CidWidthRange, owned, {}, struct {
             fn lt(_: void, a: CidWidthRange, b: CidWidthRange) bool {
                 return a.first_cid < b.first_cid;
             }
@@ -114,7 +114,7 @@ pub const CidVerticalMetrics = struct {
     pub fn build(allocator: std.mem.Allocator, ranges: []const CidVerticalRange) std.mem.Allocator.Error!CidVerticalMetrics {
         if (ranges.len == 0) return .{};
         const owned = try allocator.dupe(CidVerticalRange, ranges);
-        std.mem.sort(CidVerticalRange, owned, {}, struct {
+        std.sort.heap(CidVerticalRange, owned, {}, struct {
             fn lt(_: void, a: CidVerticalRange, b: CidVerticalRange) bool {
                 return a.first_cid < b.first_cid;
             }

@@ -150,7 +150,7 @@ pub const CMap = struct {
         }
 
         // Sort codespaces by byte_len ascending (stable order preserved within each length).
-        std.mem.sort(CodeSpaceRange, codespaces.items, {}, struct {
+        std.sort.insertion(CodeSpaceRange, codespaces.items, {}, struct {
             fn lt(_: void, a: CodeSpaceRange, b: CodeSpaceRange) bool {
                 return a.byte_len < b.byte_len;
             }
@@ -158,7 +158,7 @@ pub const CMap = struct {
 
         // Sort and deduplicate bf_single (last entry wins via index-preserving tiebreak).
         sortAndDedupBfSingle(&bf_single);
-        std.mem.sort(BfRangeEntry, bf_ranges.items, {}, struct {
+        std.sort.heap(BfRangeEntry, bf_ranges.items, {}, struct {
             fn lt(_: void, a: BfRangeEntry, b: BfRangeEntry) bool {
                 if (a.code_len != b.code_len) return a.code_len < b.code_len;
                 return a.start_code < b.start_code;
@@ -166,7 +166,7 @@ pub const CMap = struct {
         }.lt);
 
         sortAndDedupCidSingle(&cid_single);
-        std.mem.sort(CidRangeEntry, cid_ranges.items, {}, struct {
+        std.sort.heap(CidRangeEntry, cid_ranges.items, {}, struct {
             fn lt(_: void, a: CidRangeEntry, b: CidRangeEntry) bool {
                 if (a.code_len != b.code_len) return a.code_len < b.code_len;
                 return a.start_code < b.start_code;

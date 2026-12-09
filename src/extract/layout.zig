@@ -88,6 +88,7 @@ const GlyphItem = struct {
     utf8_offset: u32,
     utf8_len: u16,
     writing_mode: u8,
+    rotated: bool,
     source_stream: core.ObjRef,
 };
 
@@ -97,6 +98,7 @@ const TextRun = struct {
     font_size: f32,
     glyph_count: u32,
     writing_mode: u8,
+    is_rotated_margin: bool = false,
     min_glyph_idx: u32,
     source_stream: core.ObjRef,
     text: []u8,
@@ -126,6 +128,7 @@ const LayoutElement = struct {
     index: u32,
     bbox: [4]f32,
     writing_mode: u8,
+    is_rotated_margin: bool = false,
     font_size: f32,
     tie_key: u32,
 };
@@ -258,6 +261,55 @@ fn isCjkSliceEnd(s: []const u8) bool {
     return isCjkCodepoint(cp);
 }
 
+/// Compact in-place O(N log N) heapsort to avoid duplicating Zig's heavy block-sort
+/// across 15+ comparators in wasm32 ReleaseSmall builds.
+fn compactSort(comptime T: type, slice: []T, ctx: anytype, comptime lessThan: fn (@TypeOf(ctx), T, T) bool) void {
+    const n = slice.len;
+    if (n <= 1) return;
+    if (n <= 16) {
+        for (1..n) |i| {
+            const key = slice[i];
+            var j = i;
+            while (j > 0 and lessThan(ctx, key, slice[j - 1])) : (j -= 1) {
+                slice[j] = slice[j - 1];
+            }
+            slice[j] = key;
+        }
+        return;
+    }
+
+    var start = n / 2;
+    while (start > 0) {
+        start -= 1;
+        siftDown(T, slice, start, n, ctx, lessThan);
+    }
+    var end = n;
+    while (end > 1) {
+        end -= 1;
+        const tmp = slice[0];
+        slice[0] = slice[end];
+        slice[end] = tmp;
+        siftDown(T, slice, 0, end, ctx, lessThan);
+    }
+}
+
+fn siftDown(comptime T: type, slice: []T, start: usize, end: usize, ctx: anytype, comptime lessThan: fn (@TypeOf(ctx), T, T) bool) void {
+    var root = start;
+    while (true) {
+        const left = root * 2 + 1;
+        if (left >= end) break;
+        var swap = root;
+        if (lessThan(ctx, slice[swap], slice[left])) swap = left;
+        const right = left + 1;
+        if (right < end and lessThan(ctx, slice[swap], slice[right])) swap = right;
+        if (swap == root) break;
+        const tmp = slice[root];
+        slice[root] = slice[swap];
+        slice[swap] = tmp;
+        root = swap;
+    }
+}
+
 fn cmpF32Asc(_: void, a: f32, b: f32) bool {
     return a < b;
 }
@@ -298,6 +350,9 @@ pub fn analyzePage(
     defer font_sizes.deinit(gpa);
     try font_sizes.ensureTotalCapacity(gpa, tape.glyphs.len);
 
+    var fallback_font_sizes: std.ArrayListUnmanaged(f32) = .empty;
+    defer fallback_font_sizes.deinit(gpa);
+
     for (tape.glyphs, 0..) |q, idx| {
         if ((q.flags & GlyphFlags.bit_whitespace) != 0) continue;
         if (q.utf8_len == 0) continue;
@@ -326,6 +381,10 @@ pub fn analyzePage(
 
         const end_x: f32 = if (isFiniteF32(q.end_x)) q.end_x else x1;
         const end_y: f32 = if (isFiniteF32(q.end_y)) q.end_y else y0;
+        const wm: u8 = if (q.writing_mode == 1) 1 else 0;
+        const dx_adv = @abs(end_x - q.origin_x);
+        const dy_adv = @abs(end_y - q.origin_y);
+        const is_rotated = (wm == 0) and (dy_adv > 0.5) and (dy_adv > dx_adv * 2.0);
 
         items.appendAssumeCapacity(.{
             .glyph_idx = @intCast(idx),
@@ -341,10 +400,15 @@ pub fn analyzePage(
             .space_width = sw,
             .utf8_offset = q.utf8_offset,
             .utf8_len = q.utf8_len,
-            .writing_mode = if (q.writing_mode == 1) 1 else 0,
+            .writing_mode = wm,
+            .rotated = is_rotated,
             .source_stream = q.source_stream,
         });
-        font_sizes.appendAssumeCapacity(fs);
+        if (!is_rotated) {
+            font_sizes.appendAssumeCapacity(fs);
+        } else {
+            try fallback_font_sizes.append(gpa, fs);
+        }
     }
 
     if (items.items.len == 0) {
@@ -357,8 +421,9 @@ pub fn analyzePage(
         };
     }
 
-    std.mem.sort(f32, font_sizes.items, {}, cmpF32Asc);
-    const median_fs: f32 = font_sizes.items[font_sizes.items.len / 2];
+    const fs_slice = if (font_sizes.items.len > 0) font_sizes.items else fallback_font_sizes.items;
+    compactSort(f32, fs_slice, {}, cmpF32Asc);
+    const median_fs: f32 = fs_slice[fs_slice.len / 2];
 
     // Track which glyphs have been claimed by ruled tables.
     const consumed = try gpa.alloc(bool, items.items.len);
@@ -371,6 +436,7 @@ pub fn analyzePage(
         .utf8_bytes = tape.utf8_bytes,
         .items = items.items,
         .median_fs = median_fs,
+        .crop_box = crop_box,
     };
     defer ctx.deinit();
 
@@ -379,13 +445,17 @@ pub fn analyzePage(
         try ctx.detectRuledTables(tape.rules, consumed);
     }
 
-    // 3. Assemble remaining glyphs into visual TextRuns (horizontal & vertical).
+    // 3. Assemble remaining glyphs into visual TextRuns (horizontal, vertical & rotated).
     try ctx.assembleTextRuns(consumed);
 
-    // 4. Build initial LayoutElement list and run top-down XY-Cut++ + borderless table detection.
+    // 4. Build initial LayoutElement list, isolating narrow rotated margin stamps (e.g. arXiv stamps)
+    //    so they never trigger fake borderless tables or disrupt multi-column XY-Cut++.
     var init_elems: std.ArrayListUnmanaged(u32) = .empty;
     defer init_elems.deinit(gpa);
     try init_elems.ensureTotalCapacity(gpa, ctx.runs.items.len + ctx.tables.items.len);
+
+    var margin_stamps: std.ArrayListUnmanaged(u32) = .empty;
+    defer margin_stamps.deinit(gpa);
 
     for (ctx.tables.items, 0..) |tbl, i| {
         const elem_idx: u32 = @intCast(ctx.elements.items.len);
@@ -394,6 +464,7 @@ pub fn analyzePage(
             .index = @intCast(i),
             .bbox = tbl.bbox,
             .writing_mode = 0,
+            .is_rotated_margin = false,
             .font_size = median_fs,
             .tie_key = tbl.tie_key,
         });
@@ -407,13 +478,35 @@ pub fn analyzePage(
             .index = @intCast(i),
             .bbox = run.bbox,
             .writing_mode = run.writing_mode,
+            .is_rotated_margin = run.is_rotated_margin,
             .font_size = run.font_size,
             .tie_key = run.min_glyph_idx,
         });
-        init_elems.appendAssumeCapacity(elem_idx);
+        if (run.is_rotated_margin) {
+            try margin_stamps.append(gpa, elem_idx);
+        } else {
+            init_elems.appendAssumeCapacity(elem_idx);
+        }
     }
 
     try ctx.xyCutRegion(init_elems.items, 0);
+
+    // Emit any isolated rotated margin stamps cleanly at the end as plain paragraphs
+    // to preserve text fidelity without polluting headings or tables.
+    for (margin_stamps.items) |ei| {
+        const run = &ctx.runs.items[ctx.elements.items[ei].index];
+        if (run.text.len == 0) continue;
+        const owned = try gpa.dupe(u8, run.text);
+        errdefer gpa.free(owned);
+        try ctx.pending_blocks.append(gpa, .{
+            .kind = .paragraph,
+            .heading_level = 0,
+            .bbox = run.bbox,
+            .text = owned,
+            .table_idx = null,
+            .source_stream = run.source_stream,
+        });
+    }
 
     // 5. Materialize final PageLayout (LayoutBlocks, GFM Markdown, exact GroundedSpans).
     return try ctx.finalizeLayout(page_idx, triage, crop_box);
@@ -423,11 +516,18 @@ pub fn analyzePage(
 // Analyzer context & stages
 // =============================================================================
 
+const RuledWord = struct {
+    bbox: [4]f32,
+    glyph_start: u32,
+    glyph_end: u32,
+};
+
 const AnalyzerCtx = struct {
     gpa: std.mem.Allocator,
     utf8_bytes: []const u8,
     items: []const GlyphItem,
     median_fs: f32,
+    crop_box: [4]f32,
 
     runs: std.ArrayListUnmanaged(TextRun) = .empty,
     tables: std.ArrayListUnmanaged(InternalTable) = .empty,
@@ -500,7 +600,7 @@ const AnalyzerCtx = struct {
         if (raw_h.items.len < 2 or raw_v.items.len < 2) return;
 
         // Sort & merge collinear horizontal segments.
-        std.mem.sort(MergedHSeg, raw_h.items, {}, struct {
+        compactSort(MergedHSeg, raw_h.items, {}, struct {
             fn lt(_: void, a: MergedHSeg, b: MergedHSeg) bool {
                 if (a.y != b.y) return a.y < b.y;
                 if (a.x0 != b.x0) return a.x0 < b.x0;
@@ -530,7 +630,7 @@ const AnalyzerCtx = struct {
         }
 
         // Sort & merge collinear vertical segments.
-        std.mem.sort(MergedVSeg, raw_v.items, {}, struct {
+        compactSort(MergedVSeg, raw_v.items, {}, struct {
             fn lt(_: void, a: MergedVSeg, b: MergedVSeg) bool {
                 if (a.x != b.x) return a.x < b.x;
                 if (a.y0 != b.y0) return a.y0 < b.y0;
@@ -607,6 +707,14 @@ const AnalyzerCtx = struct {
         var comp_v: std.ArrayListUnmanaged(MergedVSeg) = .empty;
         defer comp_v.deinit(self.gpa);
 
+        // Graft 2: Pre-group glyphs into atomic words so ruled-table cell assignment
+        // never chops a word straddling a rule boundary mid-word.
+        var ruled_words: std.ArrayListUnmanaged(RuledWord) = .empty;
+        defer ruled_words.deinit(self.gpa);
+        var word_glyphs: std.ArrayListUnmanaged(u32) = .empty;
+        defer word_glyphs.deinit(self.gpa);
+        var words_built = false;
+
         for (roots.items) |root| {
             comp_h.clearRetainingCapacity();
             comp_v.clearRetainingCapacity();
@@ -618,7 +726,93 @@ const AnalyzerCtx = struct {
             }
             if (comp_h.items.len < 2 or comp_v.items.len < 2) continue;
 
-            try self.buildRuledTableFromComponent(comp_h.items, comp_v.items, snap_tol, consumed);
+            if (!words_built) {
+                try self.buildRuledWords(&ruled_words, &word_glyphs);
+                words_built = true;
+            }
+            try self.buildRuledTableFromComponent(comp_h.items, comp_v.items, snap_tol, ruled_words.items, word_glyphs.items, consumed);
+        }
+    }
+
+    fn buildRuledWords(
+        self: *const AnalyzerCtx,
+        out_words: *std.ArrayListUnmanaged(RuledWord),
+        out_glyphs: *std.ArrayListUnmanaged(u32),
+    ) std.mem.Allocator.Error!void {
+        var horiz_idx: std.ArrayListUnmanaged(u32) = .empty;
+        defer horiz_idx.deinit(self.gpa);
+        try horiz_idx.ensureTotalCapacity(self.gpa, self.items.len);
+        try out_glyphs.ensureTotalCapacity(self.gpa, self.items.len);
+
+        for (self.items, 0..) |g, i| {
+            if (g.writing_mode == 0 and !g.rotated) {
+                horiz_idx.appendAssumeCapacity(@intCast(i));
+            } else {
+                const start: u32 = @intCast(out_glyphs.items.len);
+                out_glyphs.appendAssumeCapacity(@intCast(i));
+                try out_words.append(self.gpa, .{
+                    .bbox = .{ g.x0, g.y0, g.x1, g.y1 },
+                    .glyph_start = start,
+                    .glyph_end = start + 1,
+                });
+            }
+        }
+
+        if (horiz_idx.items.len == 0) return;
+        const items = self.items;
+        compactSort(u32, horiz_idx.items, items, cmpGlyphYDescXAsc);
+
+        var i: usize = 0;
+        while (i < horiz_idx.items.len) {
+            const band_start = i;
+            var band_y = items[horiz_idx.items[i]].origin_y;
+            var band_max_fs = items[horiz_idx.items[i]].font_size;
+            i += 1;
+            while (i < horiz_idx.items.len) {
+                const g = items[horiz_idx.items[i]];
+                const mfs = @max(band_max_fs, g.font_size);
+                if (@abs(g.origin_y - band_y) > 0.45 * mfs) break;
+                band_max_fs = mfs;
+                band_y = (band_y * @as(f32, @floatFromInt(i - band_start)) + g.origin_y) /
+                    @as(f32, @floatFromInt(i - band_start + 1));
+                i += 1;
+            }
+            const band = horiz_idx.items[band_start..i];
+            compactSort(u32, band, items, cmpGlyphXAscYDesc);
+
+            var w_start: usize = 0;
+            while (w_start < band.len) {
+                const g0 = items[band[w_start]];
+                var w_bbox: [4]f32 = .{ g0.x0, g0.y0, g0.x1, g0.y1 };
+                var w_end: usize = w_start + 1;
+                while (w_end < band.len) {
+                    const prev = items[band[w_end - 1]];
+                    const cur = items[band[w_end]];
+                    const mfs = @max(prev.font_size, cur.font_size);
+                    const min_fs = @min(prev.font_size, cur.font_size);
+                    if (mfs > 1.35 * @max(min_fs, 0.1)) break;
+                    const gap = cur.origin_x - prev.end_x;
+                    const ref_sw = @max(prev.space_width, cur.space_width);
+                    const prev_s = self.utf8_bytes[prev.utf8_offset .. prev.utf8_offset + prev.utf8_len];
+                    const cur_s = self.utf8_bytes[cur.utf8_offset .. cur.utf8_offset + cur.utf8_len];
+                    const both_cjk = isCjkSliceEnd(prev_s) and isCjkSliceStart(cur_s);
+                    const max_gap: f32 = if (both_cjk)
+                        0.15 * mfs
+                    else
+                        @min(@max(0.18 * mfs, 0.32 * ref_sw), 2.5);
+                    if (gap < -0.35 * mfs or gap > max_gap) break;
+                    w_bbox = unionBbox(w_bbox, .{ cur.x0, cur.y0, cur.x1, cur.y1 });
+                    w_end += 1;
+                }
+                const pool_start: u32 = @intCast(out_glyphs.items.len);
+                out_glyphs.appendSliceAssumeCapacity(band[w_start..w_end]);
+                try out_words.append(self.gpa, .{
+                    .bbox = w_bbox,
+                    .glyph_start = pool_start,
+                    .glyph_end = @intCast(out_glyphs.items.len),
+                });
+                w_start = w_end;
+            }
         }
     }
 
@@ -627,13 +821,15 @@ const AnalyzerCtx = struct {
         comp_h: []const MergedHSeg,
         comp_v: []const MergedVSeg,
         snap_tol: f32,
+        ruled_words: []const RuledWord,
+        word_glyphs: []const u32,
         consumed: []bool,
     ) std.mem.Allocator.Error!void {
         // Cluster X coordinates (ascending) and Y coordinates (descending: top -> bottom).
         var raw_xs: std.ArrayListUnmanaged(f32) = .empty;
         defer raw_xs.deinit(self.gpa);
         for (comp_v) |v| try raw_xs.append(self.gpa, v.x);
-        std.mem.sort(f32, raw_xs.items, {}, cmpF32Asc);
+        compactSort(f32, raw_xs.items, {}, cmpF32Asc);
 
         var xs: std.ArrayListUnmanaged(f32) = .empty;
         defer xs.deinit(self.gpa);
@@ -642,7 +838,7 @@ const AnalyzerCtx = struct {
         var raw_ys: std.ArrayListUnmanaged(f32) = .empty;
         defer raw_ys.deinit(self.gpa);
         for (comp_h) |h| try raw_ys.append(self.gpa, h.y);
-        std.mem.sort(f32, raw_ys.items, {}, cmpF32Desc);
+        compactSort(f32, raw_ys.items, {}, cmpF32Desc);
 
         var ys: std.ArrayListUnmanaged(f32) = .empty;
         defer ys.deinit(self.gpa);
@@ -660,20 +856,20 @@ const AnalyzerCtx = struct {
             ys.items[0],
         };
 
-        // Pre-scan glyphs inside outer bbox to avoid building empty graphic grids.
-        var table_glyphs: std.ArrayListUnmanaged(u32) = .empty;
-        defer table_glyphs.deinit(self.gpa);
-        for (self.items, 0..) |g, gi| {
-            if (consumed[gi]) continue;
-            const cx = 0.5 * (g.x0 + g.x1);
-            const cy = 0.5 * (g.y0 + g.y1);
+        // Pre-scan whole words whose centers fall inside outer bbox (prevents mid-word chopping).
+        var table_words: std.ArrayListUnmanaged(u32) = .empty;
+        defer table_words.deinit(self.gpa);
+        for (ruled_words, 0..) |w, wi| {
+            if (consumed[word_glyphs[w.glyph_start]]) continue;
+            const cx = 0.5 * (w.bbox[0] + w.bbox[2]);
+            const cy = 0.5 * (w.bbox[1] + w.bbox[3]);
             if (cx >= tbl_bbox[0] - 1.5 and cx <= tbl_bbox[2] + 1.5 and
                 cy >= tbl_bbox[1] - 1.5 and cy <= tbl_bbox[3] + 1.5)
             {
-                try table_glyphs.append(self.gpa, @intCast(gi));
+                try table_words.append(self.gpa, @intCast(wi));
             }
         }
-        if (table_glyphs.items.len == 0) return;
+        if (table_words.items.len == 0) return;
 
         // Build wall presence bitmaps.
         const v_wall = try self.gpa.alloc(bool, rows * (cols + 1));
@@ -810,7 +1006,7 @@ const AnalyzerCtx = struct {
         // Reject degenerate single-cell framed boxes.
         if (cell_metas.items.len < 2) return;
 
-        // Assign glyphs to cells.
+        // Assign whole words to cells by word center so straddling words stay intact.
         const cell_glyphs = try self.gpa.alloc(std.ArrayListUnmanaged(u32), cell_metas.items.len);
         defer {
             for (cell_glyphs) |*lst| lst.deinit(self.gpa);
@@ -818,15 +1014,15 @@ const AnalyzerCtx = struct {
         }
         for (cell_glyphs) |*lst| lst.* = .empty;
 
-        for (table_glyphs.items) |gi| {
-            const g = self.items[gi];
-            const cx = 0.5 * (g.x0 + g.x1);
-            const cy = 0.5 * (g.y0 + g.y1);
+        for (table_words.items) |wi| {
+            const w = ruled_words[wi];
+            const cx = 0.5 * (w.bbox[0] + w.bbox[2]);
+            const cy = 0.5 * (w.bbox[1] + w.bbox[3]);
             const c = findGridCol(xs.items, cx);
             const r = findGridRow(ys.items, cy);
             const cell_idx = grid_to_cell[r * cols + c];
             if (cell_idx < cell_glyphs.len) {
-                try cell_glyphs[cell_idx].append(self.gpa, gi);
+                try cell_glyphs[cell_idx].appendSlice(self.gpa, word_glyphs[w.glyph_start..w.glyph_end]);
             }
         }
 
@@ -879,9 +1075,12 @@ const AnalyzerCtx = struct {
             return;
         }
 
-        // Mark all glyphs inside this ruled table as consumed.
-        for (table_glyphs.items) |gi| {
-            consumed[gi] = true;
+        // Mark all glyphs belonging to words inside this ruled table as consumed.
+        for (table_words.items) |wi| {
+            const w = ruled_words[wi];
+            for (word_glyphs[w.glyph_start..w.glyph_end]) |gi| {
+                consumed[gi] = true;
+            }
         }
 
         try self.tables.append(self.gpa, .{
@@ -898,15 +1097,7 @@ const AnalyzerCtx = struct {
         if (glyph_indices.len == 0) return &.{};
         // Sort into visual lines top-to-bottom, left-to-right.
         const items = self.items;
-        std.mem.sort(u32, glyph_indices, items, struct {
-            fn lt(its: []const GlyphItem, a: u32, b: u32) bool {
-                const ga = its[a];
-                const gb = its[b];
-                if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
-                if (ga.origin_x != gb.origin_x) return ga.origin_x < gb.origin_x;
-                return ga.glyph_idx < gb.glyph_idx;
-            }
-        }.lt);
+        compactSort(u32, glyph_indices, items, cmpGlyphYDescXAsc);
 
         // Cluster into baseline lines within the cell.
         var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -928,14 +1119,7 @@ const AnalyzerCtx = struct {
                 i += 1;
             }
             const band = glyph_indices[band_start..i];
-            std.mem.sort(u32, band, items, struct {
-                fn lt(its: []const GlyphItem, a: u32, b: u32) bool {
-                    const ga = its[a];
-                    const gb = its[b];
-                    if (ga.origin_x != gb.origin_x) return ga.origin_x < gb.origin_x;
-                    return ga.glyph_idx < gb.glyph_idx;
-                }
-            }.lt);
+            compactSort(u32, band, items, cmpGlyphXAscYDesc);
 
             if (out.items.len > 0) {
                 try out.append(self.gpa, ' ');
@@ -957,7 +1141,7 @@ const AnalyzerCtx = struct {
     }
 
     // -------------------------------------------------------------------------
-    // Stage 2: Visual TextRun assembly (horizontal & vertical writing modes)
+    // Stage 2: Visual TextRun assembly (horizontal, vertical & rotated modes)
     // -------------------------------------------------------------------------
 
     fn assembleTextRuns(self: *AnalyzerCtx, consumed: []const bool) std.mem.Allocator.Error!void {
@@ -965,10 +1149,14 @@ const AnalyzerCtx = struct {
         defer horiz_idx.deinit(self.gpa);
         var vert_idx: std.ArrayListUnmanaged(u32) = .empty;
         defer vert_idx.deinit(self.gpa);
+        var rot_idx: std.ArrayListUnmanaged(u32) = .empty;
+        defer rot_idx.deinit(self.gpa);
 
         for (self.items, 0..) |g, i| {
             if (consumed[i]) continue;
-            if (g.writing_mode == 1) {
+            if (g.rotated) {
+                try rot_idx.append(self.gpa, @intCast(i));
+            } else if (g.writing_mode == 1) {
                 try vert_idx.append(self.gpa, @intCast(i));
             } else {
                 try horiz_idx.append(self.gpa, @intCast(i));
@@ -981,19 +1169,14 @@ const AnalyzerCtx = struct {
         if (vert_idx.items.len > 0) {
             try self.assembleVerticalRuns(vert_idx.items);
         }
+        if (rot_idx.items.len > 0) {
+            try self.assembleRotatedRuns(rot_idx.items);
+        }
     }
 
     fn assembleHorizontalRuns(self: *AnalyzerCtx, indices: []u32) std.mem.Allocator.Error!void {
         const items = self.items;
-        std.mem.sort(u32, indices, items, struct {
-            fn lt(its: []const GlyphItem, a: u32, b: u32) bool {
-                const ga = its[a];
-                const gb = its[b];
-                if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
-                if (ga.origin_x != gb.origin_x) return ga.origin_x < gb.origin_x;
-                return ga.glyph_idx < gb.glyph_idx;
-            }
-        }.lt);
+        compactSort(u32, indices, items, cmpGlyphYDescXAsc);
 
         var i: usize = 0;
         while (i < indices.len) {
@@ -1012,17 +1195,12 @@ const AnalyzerCtx = struct {
             }
 
             const band = indices[band_start..i];
-            std.mem.sort(u32, band, items, struct {
-                fn lt(its: []const GlyphItem, a: u32, b: u32) bool {
-                    const ga = its[a];
-                    const gb = its[b];
-                    if (ga.origin_x != gb.origin_x) return ga.origin_x < gb.origin_x;
-                    if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
-                    return ga.glyph_idx < gb.glyph_idx;
-                }
-            }.lt);
+            compactSort(u32, band, items, cmpGlyphXAscYDesc);
 
             // Split baseline band into atomic TextRuns across column/table gaps.
+            // Graft 3: use tighter font-scaled gap (1.10*fs / 2.5*sw) so narrow numeric table
+            // columns (e.g. MultiColumn.pdf 17pt gap at 12pt) separate cleanly; same-column
+            // prose lines are re-merged in emitHorizontalLeaf.
             var run_start: usize = 0;
             while (run_start < band.len) {
                 var run_end: usize = run_start + 1;
@@ -1031,12 +1209,12 @@ const AnalyzerCtx = struct {
                     const cur = items[band[run_end]];
                     const mfs = @max(prev.font_size, cur.font_size);
                     const ref_sw = @max(prev.space_width, cur.space_width);
-                    const split_thresh = @max(1.50 * mfs, 3.0 * ref_sw);
+                    const split_thresh = @max(1.10 * mfs, 2.5 * ref_sw);
                     const gap = cur.origin_x - prev.end_x;
                     if (gap > split_thresh) break;
                     run_end += 1;
                 }
-                try self.emitTextRun(band[run_start..run_end], 0);
+                try self.emitTextRun(band[run_start..run_end], 0, false);
                 run_start = run_end;
             }
         }
@@ -1045,15 +1223,7 @@ const AnalyzerCtx = struct {
     fn assembleVerticalRuns(self: *AnalyzerCtx, indices: []u32) std.mem.Allocator.Error!void {
         const items = self.items;
         // Right-to-left columns (x descending), top-to-bottom within column (y descending).
-        std.mem.sort(u32, indices, items, struct {
-            fn lt(its: []const GlyphItem, a: u32, b: u32) bool {
-                const ga = its[a];
-                const gb = its[b];
-                if (ga.origin_x != gb.origin_x) return ga.origin_x > gb.origin_x;
-                if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
-                return ga.glyph_idx < gb.glyph_idx;
-            }
-        }.lt);
+        compactSort(u32, indices, items, cmpGlyphXDescYDesc);
 
         var i: usize = 0;
         while (i < indices.len) {
@@ -1072,15 +1242,7 @@ const AnalyzerCtx = struct {
             }
 
             const band = indices[band_start..i];
-            std.mem.sort(u32, band, items, struct {
-                fn lt(its: []const GlyphItem, a: u32, b: u32) bool {
-                    const ga = its[a];
-                    const gb = its[b];
-                    if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
-                    if (ga.origin_x != gb.origin_x) return ga.origin_x > gb.origin_x;
-                    return ga.glyph_idx < gb.glyph_idx;
-                }
-            }.lt);
+            compactSort(u32, band, items, cmpGlyphYDescXAsc);
 
             var run_start: usize = 0;
             while (run_start < band.len) {
@@ -1093,7 +1255,118 @@ const AnalyzerCtx = struct {
                     if (v_gap > 1.60 * mfs) break;
                     run_end += 1;
                 }
-                try self.emitTextRun(band[run_start..run_end], 1);
+                try self.emitTextRun(band[run_start..run_end], 1, false);
+                run_start = run_end;
+            }
+        }
+    }
+
+    /// Graft 1: Assemble 90-degree rotated glyphs (e.g. vertical arXiv margin stamps) along
+    /// their advance axis and flag narrow outer-margin stamps so they never pollute tables.
+    fn assembleRotatedRuns(self: *AnalyzerCtx, indices: []u32) std.mem.Allocator.Error!void {
+        const items = self.items;
+        compactSort(u32, indices, items, cmpGlyphXAscYDesc);
+
+        const page_w = @max(self.crop_box[2] - self.crop_box[0], 1.0);
+        var i: usize = 0;
+        while (i < indices.len) {
+            const band_start = i;
+            var band_x = items[indices[i]].origin_x;
+            var band_max_fs = items[indices[i]].font_size;
+            i += 1;
+            while (i < indices.len) {
+                const g = items[indices[i]];
+                const mfs = @max(band_max_fs, g.font_size);
+                if (@abs(g.origin_x - band_x) > 0.65 * mfs) break;
+                band_max_fs = mfs;
+                band_x = (band_x * @as(f32, @floatFromInt(i - band_start)) + g.origin_x) /
+                    @as(f32, @floatFromInt(i - band_start + 1));
+                i += 1;
+            }
+
+            const band = indices[band_start..i];
+            var ccw_count: usize = 0;
+            for (band) |gi| {
+                if (items[gi].end_y >= items[gi].origin_y) ccw_count += 1;
+            }
+            const is_ccw = ccw_count * 2 >= band.len;
+            if (is_ccw) {
+                compactSort(u32, band, items, cmpGlyphYAscXAsc);
+            } else {
+                compactSort(u32, band, items, cmpGlyphYDescXAsc);
+            }
+
+            var run_start: usize = 0;
+            while (run_start < band.len) {
+                var run_end: usize = run_start + 1;
+                while (run_end < band.len) {
+                    const prev = items[band[run_end - 1]];
+                    const cur = items[band[run_end]];
+                    const mfs = @max(prev.font_size, cur.font_size);
+                    const gap = if (is_ccw) cur.origin_y - prev.end_y else prev.end_y - cur.origin_y;
+                    if (gap > 2.5 * mfs) break;
+                    run_end += 1;
+                }
+
+                const slice = band[run_start..run_end];
+                var buf: std.ArrayListUnmanaged(u8) = .empty;
+                errdefer buf.deinit(self.gpa);
+                var prev_g: ?GlyphItem = null;
+                for (slice) |gi| {
+                    const g = items[gi];
+                    if (prev_g) |p| {
+                        const gap = if (is_ccw) g.origin_y - p.end_y else p.end_y - g.origin_y;
+                        const ref_sw = @max(g.space_width, p.space_width);
+                        if (gap > @max(0.20 * g.font_size, 0.35 * ref_sw)) {
+                            if (buf.items.len > 0 and buf.items[buf.items.len - 1] != ' ') {
+                                try buf.append(self.gpa, ' ');
+                            }
+                        }
+                    }
+                    try buf.appendSlice(self.gpa, self.utf8_bytes[g.utf8_offset .. g.utf8_offset + g.utf8_len]);
+                    prev_g = g;
+                }
+
+                const trimmed = std.mem.trim(u8, buf.items, " \t\r\n");
+                if (trimmed.len > 0) {
+                    const owned: []u8 = if (trimmed.len == buf.items.len)
+                        try buf.toOwnedSlice(self.gpa)
+                    else blk: {
+                        const d = try self.gpa.dupe(u8, trimmed);
+                        buf.deinit(self.gpa);
+                        break :blk d;
+                    };
+                    errdefer self.gpa.free(owned);
+
+                    const first = items[slice[0]];
+                    var bbox: [4]f32 = .{ first.x0, first.y0, first.x1, first.y1 };
+                    var fs_sum: f32 = 0.0;
+                    var min_idx: u32 = first.glyph_idx;
+                    for (slice) |gi| {
+                        const g = items[gi];
+                        bbox = unionBbox(bbox, .{ g.x0, g.y0, g.x1, g.y1 });
+                        fs_sum += g.font_size;
+                        if (g.glyph_idx < min_idx) min_idx = g.glyph_idx;
+                    }
+                    const run_w = bbox[2] - bbox[0];
+                    const is_margin = (run_w <= 0.14 * page_w) and
+                        (bbox[2] <= self.crop_box[0] + 0.14 * page_w or bbox[0] >= self.crop_box[2] - 0.14 * page_w);
+
+                    try self.runs.append(self.gpa, .{
+                        .bbox = bbox,
+                        .baseline = 0.5 * (bbox[1] + bbox[3]),
+                        .font_size = fs_sum / @as(f32, @floatFromInt(slice.len)),
+                        .glyph_count = @intCast(slice.len),
+                        .writing_mode = 0,
+                        .is_rotated_margin = is_margin,
+                        .min_glyph_idx = min_idx,
+                        .source_stream = first.source_stream,
+                        .text = owned,
+                    });
+                } else {
+                    buf.deinit(self.gpa);
+                }
+
                 run_start = run_end;
             }
         }
@@ -1103,6 +1376,7 @@ const AnalyzerCtx = struct {
         self: *AnalyzerCtx,
         glyph_indices: []const u32,
         writing_mode: u8,
+        is_rotated_margin: bool,
     ) std.mem.Allocator.Error!void {
         if (glyph_indices.len == 0) return;
 
@@ -1145,6 +1419,7 @@ const AnalyzerCtx = struct {
             .font_size = fs_sum / n_f,
             .glyph_count = @intCast(glyph_indices.len),
             .writing_mode = writing_mode,
+            .is_rotated_margin = is_rotated_margin,
             .min_glyph_idx = min_idx,
             .source_stream = first.source_stream,
             .text = text,
@@ -1347,15 +1622,7 @@ const AnalyzerCtx = struct {
         // that separates straddlers from non-straddlers without slicing any element.
         const sorted = try self.gpa.dupe(u32, elem_indices);
         defer self.gpa.free(sorted);
-        std.mem.sort(u32, sorted, self.elements.items, struct {
-            fn lt(els: []const LayoutElement, a: u32, b: u32) bool {
-                const ea = els[a];
-                const eb = els[b];
-                if (ea.bbox[3] != eb.bbox[3]) return ea.bbox[3] > eb.bbox[3];
-                if (ea.bbox[0] != eb.bbox[0]) return ea.bbox[0] < eb.bbox[0];
-                return ea.tie_key < eb.tie_key;
-            }
-        }.lt);
+        compactSort(u32, sorted, self.elements.items, cmpElemY1Desc);
 
         // Precompute suffix straddler counts and suffix max y1 for O(N) peel cut search.
         const n = sorted.len;
@@ -1431,15 +1698,7 @@ const AnalyzerCtx = struct {
 
         const sorted = try self.gpa.dupe(u32, elem_indices);
         defer self.gpa.free(sorted);
-        std.mem.sort(u32, sorted, self.elements.items, struct {
-            fn lt(els: []const LayoutElement, a: u32, b: u32) bool {
-                const ea = els[a];
-                const eb = els[b];
-                if (ea.bbox[3] != eb.bbox[3]) return ea.bbox[3] > eb.bbox[3];
-                if (ea.bbox[1] != eb.bbox[1]) return ea.bbox[1] > eb.bbox[1];
-                return ea.tie_key < eb.tie_key;
-            }
-        }.lt);
+        compactSort(u32, sorted, self.elements.items, cmpElemY1Desc);
 
         var running_min_y0 = self.elements.items[sorted[0]].bbox[1];
         var best: ?CutCandidate = null;
@@ -1468,15 +1727,7 @@ const AnalyzerCtx = struct {
 
         const sorted = try self.gpa.dupe(u32, elem_indices);
         defer self.gpa.free(sorted);
-        std.mem.sort(u32, sorted, self.elements.items, struct {
-            fn lt(els: []const LayoutElement, a: u32, b: u32) bool {
-                const ea = els[a];
-                const eb = els[b];
-                if (ea.bbox[0] != eb.bbox[0]) return ea.bbox[0] < eb.bbox[0];
-                if (ea.bbox[2] != eb.bbox[2]) return ea.bbox[2] < eb.bbox[2];
-                return ea.tie_key < eb.tie_key;
-            }
-        }.lt);
+        compactSort(u32, sorted, self.elements.items, cmpElemX0Asc);
 
         const n = sorted.len;
         const suffix_y0 = try self.gpa.alloc(f32, n);
@@ -1615,6 +1866,7 @@ const AnalyzerCtx = struct {
 
         for (elem_indices) |ei| {
             const el = self.elements.items[ei];
+            if (el.is_rotated_margin) continue;
             if (el.kind == .table) {
                 try existing_tables.append(self.gpa, ei);
             } else if (el.writing_mode == 0) {
@@ -1625,19 +1877,7 @@ const AnalyzerCtx = struct {
         if (h_runs.items.len < 6) return false; // Need >= 3 rows * >= 2 cols.
 
         // Sort horizontal runs top-to-bottom by baseline, then left-to-right.
-        const SortCtx = struct {
-            els: []const LayoutElement,
-            runs: []const TextRun,
-        };
-        std.mem.sort(u32, h_runs.items, SortCtx{ .els = self.elements.items, .runs = self.runs.items }, struct {
-            fn lt(sc: SortCtx, a: u32, b: u32) bool {
-                const ra = sc.runs[sc.els[a].index];
-                const rb = sc.runs[sc.els[b].index];
-                if (ra.baseline != rb.baseline) return ra.baseline > rb.baseline;
-                if (ra.bbox[0] != rb.bbox[0]) return ra.bbox[0] < rb.bbox[0];
-                return ra.min_glyph_idx < rb.min_glyph_idx;
-            }
-        }.lt);
+        compactSort(u32, h_runs.items, RunSortCtx{ .els = self.elements.items, .runs = self.runs.items }, cmpRunBaselineDesc);
 
         // Group into baseline rows.
         var rows: std.ArrayListUnmanaged(RowBand) = .empty;
@@ -1664,14 +1904,7 @@ const AnalyzerCtx = struct {
                 i += 1;
             }
             // Sort runs within row left-to-right.
-            std.mem.sort(u32, h_runs.items[start..i], self.elements.items, struct {
-                fn lt(els: []const LayoutElement, a: u32, b: u32) bool {
-                    const ea = els[a];
-                    const eb = els[b];
-                    if (ea.bbox[0] != eb.bbox[0]) return ea.bbox[0] < eb.bbox[0];
-                    return ea.tie_key < eb.tie_key;
-                }
-            }.lt);
+            compactSort(u32, h_runs.items[start..i], self.elements.items, cmpElemX0Asc);
 
             try rows.append(self.gpa, .{
                 .y_center = base_y,
@@ -1685,7 +1918,9 @@ const AnalyzerCtx = struct {
 
         if (rows.items.len < 3) return false;
 
-        const min_gutter = @max(0.80 * region_fs, 6.0);
+        // Graft 3: ColTrack narrow-gap font-scaled clustering so tight multi-column numeric tables
+        // (e.g. MultiColumn.pdf 6-column tables) separate cleanly instead of merging adjacent columns.
+        const min_gutter = std.math.clamp(0.25 * region_fs, 2.0, 4.0);
         var consumed_elem = try self.gpa.alloc(bool, elem_indices.len);
         defer self.gpa.free(consumed_elem);
         @memset(consumed_elem, false);
@@ -1830,10 +2065,13 @@ const AnalyzerCtx = struct {
         var total_words: usize = 0;
         var total_chars: usize = 0;
         var numeric_cells: usize = 0;
+        var max_cell_words: usize = 0;
 
         // Per-column stats for 2-column discrimination (stack-backed for up to 16 cols).
         var col_data_cells = [_]usize{0} ** 16;
         var col_numeric_cells = [_]usize{0} ** 16;
+        var col_all_words = [_]usize{0} ** 16;
+        var col_all_cells = [_]usize{0} ** 16;
         var col_right_min = [_]f32{std.math.inf(f32)} ** 16;
         var col_right_max = [_]f32{-std.math.inf(f32)} ** 16;
 
@@ -1841,18 +2079,24 @@ const AnalyzerCtx = struct {
             if (rb.elem_end - rb.elem_start >= 2) multi_run_rows += 1;
             for (h_runs[rb.elem_start..rb.elem_end]) |ei| {
                 const run = self.runs.items[self.elements.items[ei].index];
+                const wc = countWords(run.text);
                 total_cells += 1;
-                total_words += countWords(run.text);
+                total_words += wc;
+                if (wc > max_cell_words) max_cell_words = wc;
                 total_chars += run.text.len;
                 const is_num = isNumericOrFinancialToken(run.text);
                 if (is_num) numeric_cells += 1;
 
                 const col_idx = findIntervalIndex(cols, 0.5 * (run.bbox[0] + run.bbox[2]));
-                if (col_idx < 16 and ri > 0) {
-                    col_data_cells[col_idx] += 1;
-                    if (is_num) col_numeric_cells[col_idx] += 1;
-                    if (run.bbox[2] < col_right_min[col_idx]) col_right_min[col_idx] = run.bbox[2];
-                    if (run.bbox[2] > col_right_max[col_idx]) col_right_max[col_idx] = run.bbox[2];
+                if (col_idx < 16) {
+                    col_all_cells[col_idx] += 1;
+                    col_all_words[col_idx] += wc;
+                    if (ri > 0) {
+                        col_data_cells[col_idx] += 1;
+                        if (is_num) col_numeric_cells[col_idx] += 1;
+                        if (run.bbox[2] < col_right_min[col_idx]) col_right_min[col_idx] = run.bbox[2];
+                        if (run.bbox[2] > col_right_max[col_idx]) col_right_max[col_idx] = run.bbox[2];
+                    }
                 }
             }
         }
@@ -1867,20 +2111,31 @@ const AnalyzerCtx = struct {
 
         if (num_cols >= 3) {
             // 3+ aligned columns: accept unless it looks like 3 wide columns of wrapped prose.
-            if (avg_words <= 6.5 or num_ratio >= 0.20) return true;
-            if (avg_chars <= 35.0) return true;
+            if (avg_words <= 5.5) return true;
+            if (num_ratio >= 0.20 and avg_words <= 7.0) return true;
+            if (avg_chars <= 35.0 and avg_words <= 6.5) return true;
             return false;
         }
 
-        // Exactly 2 columns: require strong tabular signal so 2-column academic papers
-        // (including short synthetic prose) are NEVER misclassified as a 2-column table.
+        // Graft 1: Strict multi-column prose guard for 2-column candidates so 2-column prose
+        // (e.g. us-007.pdf p1 where one wrapped line ends with a date like "31, 2011.") is
+        // split cleanly by XY-Cut++ instead of turned into a fake 2-column GFM table.
+        if (avg_words > 4.5 or avg_chars > 34.0) return false;
+        if (col_all_cells[0] >= 2 and col_all_cells[1] >= 2) {
+            const c0_avg = @as(f32, @floatFromInt(col_all_words[0])) / @as(f32, @floatFromInt(col_all_cells[0]));
+            const c1_avg = @as(f32, @floatFromInt(col_all_words[1])) / @as(f32, @floatFromInt(col_all_cells[1]));
+            if (c0_avg >= 4.5 and c1_avg >= 4.5) return false;
+        }
+
         for (0..@min(num_cols, 16)) |c| {
-            if (col_data_cells[c] >= 2 and col_numeric_cells[c] * 5 >= col_data_cells[c] * 2) {
+            if (col_data_cells[c] >= 2 and col_numeric_cells[c] >= 2 and col_numeric_cells[c] * 2 >= col_data_cells[c]) {
                 return true;
             }
         }
-        // Check right-aligned value column with short key/value cells.
-        if (col_data_cells[1] >= 2 and (col_right_max[1] - col_right_min[1]) <= 3.0 and avg_words <= 3.5) {
+        // Check right-aligned value column with genuinely short key/value cells (never justified prose).
+        if (col_data_cells[1] >= 2 and (col_right_max[1] - col_right_min[1]) <= 3.0 and
+            avg_words <= 3.0 and avg_chars <= 22.0 and max_cell_words <= 5)
+        {
             return true;
         }
         return false;
@@ -2011,15 +2266,7 @@ const AnalyzerCtx = struct {
         if (table_els.items.len > 0 and (horiz_runs.items.len > 0 or vert_runs.items.len > 0)) {
             const sorted = try self.gpa.dupe(u32, elem_indices);
             defer self.gpa.free(sorted);
-            std.mem.sort(u32, sorted, self.elements.items, struct {
-                fn lt(els: []const LayoutElement, a: u32, b: u32) bool {
-                    const ea = els[a];
-                    const eb = els[b];
-                    if (ea.bbox[3] != eb.bbox[3]) return ea.bbox[3] > eb.bbox[3];
-                    if (ea.bbox[0] != eb.bbox[0]) return ea.bbox[0] < eb.bbox[0];
-                    return ea.tie_key < eb.tie_key;
-                }
-            }.lt);
+            compactSort(u32, sorted, self.elements.items, cmpElemY1Desc);
             for (sorted) |ei| {
                 const single = [_]u32{ei};
                 try self.emitLeaf(&single);
@@ -2029,15 +2276,7 @@ const AnalyzerCtx = struct {
 
         // Emit pure tables.
         if (table_els.items.len > 0) {
-            std.mem.sort(u32, table_els.items, self.elements.items, struct {
-                fn lt(els: []const LayoutElement, a: u32, b: u32) bool {
-                    const ea = els[a];
-                    const eb = els[b];
-                    if (ea.bbox[3] != eb.bbox[3]) return ea.bbox[3] > eb.bbox[3];
-                    if (ea.bbox[0] != eb.bbox[0]) return ea.bbox[0] < eb.bbox[0];
-                    return ea.tie_key < eb.tie_key;
-                }
-            }.lt);
+            compactSort(u32, table_els.items, self.elements.items, cmpElemY1Desc);
             for (table_els.items) |ei| {
                 const el = self.elements.items[ei];
                 const tbl = self.tables.items[el.index];
@@ -2062,19 +2301,7 @@ const AnalyzerCtx = struct {
     }
 
     fn emitHorizontalLeaf(self: *AnalyzerCtx, run_elem_indices: []u32) std.mem.Allocator.Error!void {
-        const SortCtx = struct {
-            els: []const LayoutElement,
-            runs: []const TextRun,
-        };
-        std.mem.sort(u32, run_elem_indices, SortCtx{ .els = self.elements.items, .runs = self.runs.items }, struct {
-            fn lt(sc: SortCtx, a: u32, b: u32) bool {
-                const ra = sc.runs[sc.els[a].index];
-                const rb = sc.runs[sc.els[b].index];
-                if (ra.baseline != rb.baseline) return ra.baseline > rb.baseline;
-                if (ra.bbox[0] != rb.bbox[0]) return ra.bbox[0] < rb.bbox[0];
-                return ra.min_glyph_idx < rb.min_glyph_idx;
-            }
-        }.lt);
+        compactSort(u32, run_elem_indices, RunSortCtx{ .els = self.elements.items, .runs = self.runs.items }, cmpRunBaselineDesc);
 
         // Re-merge runs on the same baseline into complete VisualLines.
         var lines: std.ArrayListUnmanaged(VisualLine) = .empty;
@@ -2103,14 +2330,7 @@ const AnalyzerCtx = struct {
             }
 
             const slice = run_elem_indices[start..i];
-            std.mem.sort(u32, slice, self.elements.items, struct {
-                fn lt(els: []const LayoutElement, a: u32, b: u32) bool {
-                    const ea = els[a];
-                    const eb = els[b];
-                    if (ea.bbox[0] != eb.bbox[0]) return ea.bbox[0] < eb.bbox[0];
-                    return ea.tie_key < eb.tie_key;
-                }
-            }.lt);
+            compactSort(u32, slice, self.elements.items, cmpElemX0Asc);
 
             var line_buf: std.ArrayListUnmanaged(u8) = .empty;
             errdefer line_buf.deinit(self.gpa);
@@ -2229,20 +2449,8 @@ const AnalyzerCtx = struct {
     }
 
     fn emitVerticalLeaf(self: *AnalyzerCtx, run_elem_indices: []u32) std.mem.Allocator.Error!void {
-        const SortCtx = struct {
-            els: []const LayoutElement,
-            runs: []const TextRun,
-        };
         // Right-to-left columns (baseline X descending), top-to-bottom within column (y1 descending).
-        std.mem.sort(u32, run_elem_indices, SortCtx{ .els = self.elements.items, .runs = self.runs.items }, struct {
-            fn lt(sc: SortCtx, a: u32, b: u32) bool {
-                const ra = sc.runs[sc.els[a].index];
-                const rb = sc.runs[sc.els[b].index];
-                if (ra.baseline != rb.baseline) return ra.baseline > rb.baseline;
-                if (ra.bbox[3] != rb.bbox[3]) return ra.bbox[3] > rb.bbox[3];
-                return ra.min_glyph_idx < rb.min_glyph_idx;
-            }
-        }.lt);
+        compactSort(u32, run_elem_indices, RunSortCtx{ .els = self.elements.items, .runs = self.runs.items }, cmpRunVertBaselineDesc);
 
         var cur_kind: BlockKind = .paragraph;
         var cur_heading_level: u8 = 0;
@@ -2622,14 +2830,85 @@ fn clusterCoordsDesc(
     }
 }
 
+// Shared sort comparators (reused across compactSort call sites to minimize WASM code size).
+
+const RunSortCtx = struct {
+    els: []const LayoutElement,
+    runs: []const TextRun,
+};
+
+fn cmpGlyphYDescXAsc(its: []const GlyphItem, a: u32, b: u32) bool {
+    const ga = its[a];
+    const gb = its[b];
+    if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
+    if (ga.origin_x != gb.origin_x) return ga.origin_x < gb.origin_x;
+    return ga.glyph_idx < gb.glyph_idx;
+}
+
+fn cmpGlyphYAscXAsc(its: []const GlyphItem, a: u32, b: u32) bool {
+    const ga = its[a];
+    const gb = its[b];
+    if (ga.origin_y != gb.origin_y) return ga.origin_y < gb.origin_y;
+    if (ga.origin_x != gb.origin_x) return ga.origin_x < gb.origin_x;
+    return ga.glyph_idx < gb.glyph_idx;
+}
+
+fn cmpGlyphXAscYDesc(its: []const GlyphItem, a: u32, b: u32) bool {
+    const ga = its[a];
+    const gb = its[b];
+    if (ga.origin_x != gb.origin_x) return ga.origin_x < gb.origin_x;
+    if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
+    return ga.glyph_idx < gb.glyph_idx;
+}
+
+fn cmpGlyphXDescYDesc(its: []const GlyphItem, a: u32, b: u32) bool {
+    const ga = its[a];
+    const gb = its[b];
+    if (ga.origin_x != gb.origin_x) return ga.origin_x > gb.origin_x;
+    if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
+    return ga.glyph_idx < gb.glyph_idx;
+}
+
+fn cmpElemY1Desc(els: []const LayoutElement, a: u32, b: u32) bool {
+    const ea = els[a];
+    const eb = els[b];
+    if (ea.bbox[3] != eb.bbox[3]) return ea.bbox[3] > eb.bbox[3];
+    if (ea.bbox[0] != eb.bbox[0]) return ea.bbox[0] < eb.bbox[0];
+    return ea.tie_key < eb.tie_key;
+}
+
+fn cmpElemX0Asc(els: []const LayoutElement, a: u32, b: u32) bool {
+    const ea = els[a];
+    const eb = els[b];
+    if (ea.bbox[0] != eb.bbox[0]) return ea.bbox[0] < eb.bbox[0];
+    if (ea.bbox[2] != eb.bbox[2]) return ea.bbox[2] < eb.bbox[2];
+    return ea.tie_key < eb.tie_key;
+}
+
+fn cmpRunBaselineDesc(sc: RunSortCtx, a: u32, b: u32) bool {
+    const ra = sc.runs[sc.els[a].index];
+    const rb = sc.runs[sc.els[b].index];
+    if (ra.baseline != rb.baseline) return ra.baseline > rb.baseline;
+    if (ra.bbox[0] != rb.bbox[0]) return ra.bbox[0] < rb.bbox[0];
+    return ra.min_glyph_idx < rb.min_glyph_idx;
+}
+
+fn cmpRunVertBaselineDesc(sc: RunSortCtx, a: u32, b: u32) bool {
+    const ra = sc.runs[sc.els[a].index];
+    const rb = sc.runs[sc.els[b].index];
+    if (ra.baseline != rb.baseline) return ra.baseline > rb.baseline;
+    if (ra.bbox[3] != rb.bbox[3]) return ra.bbox[3] > rb.bbox[3];
+    return ra.min_glyph_idx < rb.min_glyph_idx;
+}
+
+fn cmpIntervalAsc(_: void, a: Interval, b: Interval) bool {
+    if (a.lo != b.lo) return a.lo < b.lo;
+    return a.hi < b.hi;
+}
+
 fn mergedIntervalCoverage(intervals: []Interval) f32 {
     if (intervals.len == 0) return 0.0;
-    std.mem.sort(Interval, intervals, {}, struct {
-        fn lt(_: void, a: Interval, b: Interval) bool {
-            if (a.lo != b.lo) return a.lo < b.lo;
-            return a.hi < b.hi;
-        }
-    }.lt);
+    compactSort(Interval, intervals, {}, cmpIntervalAsc);
     var total: f32 = 0.0;
     var cur_lo = intervals[0].lo;
     var cur_hi = intervals[0].hi;
@@ -2648,12 +2927,7 @@ fn mergedIntervalCoverage(intervals: []Interval) f32 {
 
 fn mergeIntervalsInPlace(list: *std.ArrayListUnmanaged(Interval), min_gap: f32) void {
     if (list.items.len <= 1) return;
-    std.mem.sort(Interval, list.items, {}, struct {
-        fn lt(_: void, a: Interval, b: Interval) bool {
-            if (a.lo != b.lo) return a.lo < b.lo;
-            return a.hi < b.hi;
-        }
-    }.lt);
+    compactSort(Interval, list.items, {}, cmpIntervalAsc);
     var write: usize = 0;
     for (1..list.items.len) |read| {
         const cur = list.items[read];
@@ -3303,4 +3577,149 @@ test "dense 2-column page with ruled table satisfies GroundedSpan invariants wit
     try std.testing.expect(p_title < p_left);
     try std.testing.expect(p_left < p_right);
     try std.testing.expect(p_right < p_tbl);
+}
+
+test "Graft 1: 2-column prose with date token and rotated margin stamp do not form fake tables" {
+    const stream = core.ObjRef.init(20, 0);
+
+    // 1A. Two-column long prose where left column ends a sentence with a numeric date ("31, 2011.").
+    {
+        var tb = TestTapeBuilder.init(std.testing.allocator);
+        defer tb.deinit();
+
+        try tb.addHorizontalText("Employers should implement the 2011 withholding", 42, 550, 9.5, stream);
+        try tb.addHorizontalText("Tables for Income Tax Withholding are net wages after", 318, 550, 9.5, stream);
+        try tb.addHorizontalText("tables as soon as possible, but not later than January", 42, 538, 9.5, stream);
+        try tb.addHorizontalText("the deduction for total withholding allowances. The", 318, 538, 9.5, stream);
+        try tb.addHorizontalText("31, 2011.", 42, 526, 9.5, stream);
+        try tb.addHorizontalText("withholding allowance amounts by payroll period have", 318, 526, 9.5, stream);
+        try tb.addHorizontalText("Use the 2010 withholding tables until you implement.", 42, 514, 9.5, stream);
+        try tb.addHorizontalText("changed for all calendar year filings and returns.", 318, 514, 9.5, stream);
+
+        const tape = tb.build();
+        var layout = try analyzePage(std.testing.allocator, core.PageIndex.fromInt(0), .{ 0, 0, 612, 792 }, &tape);
+        defer layout.deinit(std.testing.allocator);
+
+        try assertGroundedSpanInvariants(&layout, core.PageIndex.fromInt(0));
+        for (layout.blocks) |b| {
+            try std.testing.expect(b.kind != .table);
+        }
+        const p_l1 = std.mem.indexOf(u8, layout.markdown, "Employers should implement").?;
+        const p_l4 = std.mem.indexOf(u8, layout.markdown, "Use the 2010 withholding").?;
+        const p_r1 = std.mem.indexOf(u8, layout.markdown, "Tables for Income Tax").?;
+        try std.testing.expect(p_l1 < p_l4);
+        try std.testing.expect(p_l4 < p_r1);
+    }
+
+    // 1B. Narrow 90-degree rotated margin stamp on left edge alongside single-column abstract prose.
+    {
+        var tb = TestTapeBuilder.init(std.testing.allocator);
+        defer tb.deinit();
+
+        // Emit CCW rotated glyphs along left margin x=[15..36], orig=(32, y), end=(32, y+10).
+        const stamp = "arXiv:2201.00214v1";
+        var y_cur: f32 = 300.0;
+        for (stamp) |ch| {
+            const off: u32 = @intCast(tb.utf8.items.len);
+            try tb.utf8.append(std.testing.allocator, ch);
+            try tb.glyphs.append(std.testing.allocator, .{
+                .bbox = .{ 15.0, y_cur, 36.0, y_cur + 10.0 },
+                .origin_x = 32.0,
+                .origin_y = y_cur,
+                .end_x = 32.0,
+                .end_y = y_cur + 10.0,
+                .font_size = 20.0,
+                .space_width = 5.0,
+                .utf8_offset = off,
+                .utf8_len = 1,
+                .writing_mode = 0,
+                .flags = (GlyphFlags{}).toU8(),
+                .source_stream = stream,
+                .source_byte_start = 0,
+                .source_byte_len = 0,
+            });
+            tb.non_ws_count += 1;
+            y_cur += 10.0;
+        }
+
+        try tb.addHorizontalText("Here, we study the temperature structure of flaring loops.", 92, 460, 10, stream);
+        try tb.addHorizontalText("We use data for loops recorded in extreme ultraviolet bands.", 92, 444, 10, stream);
+        try tb.addHorizontalText("The oscillation periods show close behavior to slow modes.", 92, 428, 10, stream);
+        try tb.addHorizontalText("More accurate commentary requires broader observations.", 92, 412, 10, stream);
+
+        const tape = tb.build();
+        var layout = try analyzePage(std.testing.allocator, core.PageIndex.fromInt(1), .{ 0, 0, 612, 792 }, &tape);
+        defer layout.deinit(std.testing.allocator);
+
+        try assertGroundedSpanInvariants(&layout, core.PageIndex.fromInt(1));
+        for (layout.blocks) |b| {
+            try std.testing.expect(b.kind != .table);
+        }
+        try std.testing.expect(std.mem.indexOf(u8, layout.markdown, "Here, we study the temperature structure") != null);
+    }
+}
+
+test "Graft 2: ruled table assigns whole words so rule-straddling words are not chopped mid-word" {
+    var tb = TestTapeBuilder.init(std.testing.allocator);
+    defer tb.deinit();
+    const stream = core.ObjRef.init(21, 0);
+
+    // 3-row x 2-col ruled grid: xs=[100, 200, 300], ys=[500, 475, 450, 425].
+    try tb.addHRule(100, 300, 500);
+    try tb.addHRule(100, 300, 475);
+    try tb.addHRule(100, 300, 450);
+    try tb.addHRule(100, 300, 425);
+    try tb.addVRule(100, 425, 500);
+    try tb.addVRule(200, 425, 500);
+    try tb.addVRule(300, 425, 500);
+
+    // Word "VARIATION" starts at x=275 and straddles the right border x=300 (len=9, char_w=5.5 -> ends at 324.5).
+    try tb.addHorizontalText("HARVEST", 110, 483, 10, stream);
+    try tb.addHorizontalText("VARIATION", 275, 483, 10, stream);
+    try tb.addHorizontalText("100.0", 110, 458, 10, stream);
+    try tb.addHorizontalText("12.5", 210, 458, 10, stream);
+    try tb.addHorizontalText("200.0", 110, 433, 10, stream);
+    try tb.addHorizontalText("15.0", 210, 433, 10, stream);
+
+    const tape = tb.build();
+    var layout = try analyzePage(std.testing.allocator, core.PageIndex.fromInt(2), .{ 0, 0, 612, 792 }, &tape);
+    defer layout.deinit(std.testing.allocator);
+
+    try assertGroundedSpanInvariants(&layout, core.PageIndex.fromInt(2));
+    // Must contain intact "VARIATION" and never chop it into "VARIA" / "TION".
+    try std.testing.expect(std.mem.indexOf(u8, layout.markdown, "VARIATION") != null);
+}
+
+test "Graft 3: tight 6-column numeric borderless table separates all 6 columns" {
+    var tb = TestTapeBuilder.init(std.testing.allocator);
+    defer tb.deinit();
+    const stream = core.ObjRef.init(22, 0);
+
+    // Mirror MultiColumn.pdf geometry: fs=12, 3-digit numbers with ~17pt inter-column gaps (< 1.5*fs = 18pt).
+    const rows = [_][6][]const u8{
+        .{ "1", "100", "200", "25", "124", "224" },
+        .{ "2", "101", "201", "26", "125", "225" },
+        .{ "3", "102", "202", "27", "126", "226" },
+        .{ "4", "103", "203", "28", "127", "227" },
+        .{ "5", "104", "204", "29", "128", "228" },
+    };
+    const col_xs = [_]f32{ 56.8, 92.3, 127.7, 220.0, 255.5, 290.9 };
+    for (rows, 0..) |row, r| {
+        const y: f32 = 384.4 - @as(f32, @floatFromInt(r)) * 13.8;
+        for (row, 0..) |cell, c| {
+            try tb.addHorizontalText(cell, col_xs[c], y, 12.0, stream);
+        }
+    }
+
+    const tape = tb.build();
+    var layout = try analyzePage(std.testing.allocator, core.PageIndex.fromInt(3), .{ 0, 0, 425.2, 451.8 }, &tape);
+    defer layout.deinit(std.testing.allocator);
+
+    try assertGroundedSpanInvariants(&layout, core.PageIndex.fromInt(3));
+    try std.testing.expectEqual(@as(usize, 1), layout.blocks.len);
+    try std.testing.expectEqual(BlockKind.table, layout.blocks[0].kind);
+    const tbl = layout.blocks[0].table.?;
+    try std.testing.expectEqual(@as(u16, 5), tbl.rows);
+    try std.testing.expectEqual(@as(u16, 6), tbl.cols);
+    try std.testing.expect(std.mem.indexOf(u8, layout.markdown, "| 1 | 100 | 200 | 25 | 124 | 224 |") != null);
 }

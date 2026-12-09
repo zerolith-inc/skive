@@ -266,7 +266,7 @@ pub const TrueTypeFont = struct {
         collectSubtable(sel, cap_gids, &ctx, SparseCollector.put);
         if (ctx.oom) return error.OutOfMemory;
 
-        std.mem.sort(GidUnicodeEntry, entries.items, {}, struct {
+        std.sort.heap(GidUnicodeEntry, entries.items, {}, struct {
             fn lt(_: void, a: GidUnicodeEntry, b: GidUnicodeEntry) bool {
                 if (a.gid != b.gid) return a.gid < b.gid;
                 return a.codepoint < b.codepoint;

@@ -471,7 +471,7 @@ pub const ResourceTable = struct {
                 }
             }
             if (page_refs.items.len > 1) {
-                std.mem.sort(PageRefIdx, page_refs.items, doc, struct {
+                std.sort.heap(PageRefIdx, page_refs.items, doc, struct {
                     fn lt(d: *const core.Document, a: PageRefIdx, b: PageRefIdx) bool {
                         return objSortKey(d, a.ref) < objSortKey(d, b.ref);
                     }
@@ -515,7 +515,7 @@ pub const ResourceTable = struct {
             }
 
             if (annot_links.items.len > 1) {
-                std.mem.sort(AnnotPageLink, annot_links.items, doc, struct {
+                std.sort.heap(AnnotPageLink, annot_links.items, doc, struct {
                     fn lt(d: *const core.Document, a: AnnotPageLink, b: AnnotPageLink) bool {
                         const ka = objSortKey(d, a.ref);
                         const kb = objSortKey(d, b.ref);
@@ -675,7 +675,7 @@ fn objSortKey(doc: *const core.Document, ref: core.ObjRef) u64 {
 
 fn sortObjRefsByLocality(doc: *const core.Document, refs: []core.ObjRef) void {
     if (refs.len <= 1) return;
-    std.mem.sort(core.ObjRef, refs, doc, struct {
+    std.sort.heap(core.ObjRef, refs, doc, struct {
         fn lt(d: *const core.Document, a: core.ObjRef, b: core.ObjRef) bool {
             return objSortKey(d, a) < objSortKey(d, b);
         }

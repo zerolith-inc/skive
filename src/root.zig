@@ -14,6 +14,12 @@ pub const PageTriage = core.PageTriage;
 pub const ExtractOptions = extract.ExtractOptions;
 pub const ExtractStats = extract.ExtractStats;
 pub const ExtractResult = extract.ExtractResult;
+pub const MarkdownResult = extract.MarkdownResult;
+pub const PageLayout = extract.layout.PageLayout;
+pub const LayoutBlock = extract.layout.LayoutBlock;
+pub const BlockKind = extract.layout.BlockKind;
+pub const Table = extract.layout.Table;
+pub const TableCell = extract.layout.TableCell;
 
 pub const Version = struct {
     major: u8,
@@ -52,6 +58,24 @@ pub fn extractUtf8(
     opts: ExtractOptions,
 ) anyerror!ExtractResult {
     return extract.extractUtf8(gpa, source, opts);
+}
+
+/// Top-level deterministic document Markdown + GroundedSpan + PageTriage extraction.
+pub fn extractMarkdown(
+    gpa: std.mem.Allocator,
+    source: ByteSource,
+    opts: ExtractOptions,
+) anyerror!MarkdownResult {
+    return extract.extractMarkdown(gpa, source, opts);
+}
+
+/// Top-level deterministic Grounded JSON extraction (zero-dependency, fixed-point bboxes).
+pub fn extractJson(
+    gpa: std.mem.Allocator,
+    source: ByteSource,
+    opts: ExtractOptions,
+) anyerror![]u8 {
+    return extract.extractJson(gpa, source, opts);
 }
 
 comptime {

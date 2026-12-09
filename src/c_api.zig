@@ -44,6 +44,121 @@ fn mapErrorCode(err: anyerror) abi.SkiveErrorCode {
     };
 }
 
+/// Frees a buffer previously allocated by `skive_extract_*_alloc`.
+pub export fn skive_free_buffer(ptr: ?[*]u8, len: usize) callconv(.c) void {
+    const p = ptr orelse return;
+    if (len == 0) return;
+    backingAllocator().free(p[0..len]);
+}
+
+/// Extracts deterministic UTF-8 text into a newly allocated buffer owned by the caller.
+/// Free the returned buffer via `skive_free_buffer(out_ptr, out_len)`.
+pub export fn skive_extract_utf8_alloc(
+    pdf_ptr: ?[*]const u8,
+    pdf_len: usize,
+    threads: u32,
+    out_ptr: ?*?[*]u8,
+    out_len: ?*usize,
+) callconv(.c) i32 {
+    if (out_ptr) |op| op.* = null;
+    if (out_len) |ol| ol.* = 0;
+
+    const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+
+    const gpa = backingAllocator();
+    var res = skive.extractUtf8(gpa, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), .{
+        .threads = if (threads == 0) 1 else threads,
+    }) catch |err| {
+        return @intFromEnum(mapErrorCode(err));
+    };
+
+    if (res.utf8.len > 0) {
+        if (out_ptr) |op| {
+            op.* = res.utf8.ptr;
+            if (out_len) |ol| ol.* = res.utf8.len;
+            res.utf8 = &.{};
+        } else {
+            res.deinit(gpa);
+        }
+    } else {
+        res.deinit(gpa);
+    }
+
+    return @intFromEnum(abi.SkiveErrorCode.ok);
+}
+
+/// Extracts deterministic GFM Markdown into a newly allocated buffer owned by the caller.
+/// Free the returned buffer via `skive_free_buffer(out_ptr, out_len)`.
+pub export fn skive_extract_markdown_alloc(
+    pdf_ptr: ?[*]const u8,
+    pdf_len: usize,
+    threads: u32,
+    out_ptr: ?*?[*]u8,
+    out_len: ?*usize,
+) callconv(.c) i32 {
+    if (out_ptr) |op| op.* = null;
+    if (out_len) |ol| ol.* = 0;
+
+    const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+
+    const gpa = backingAllocator();
+    var res = skive.extractMarkdown(gpa, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), .{
+        .threads = if (threads == 0) 1 else threads,
+    }) catch |err| {
+        return @intFromEnum(mapErrorCode(err));
+    };
+    defer res.deinit(gpa);
+
+    if (res.markdown.len > 0) {
+        if (out_ptr) |op| {
+            op.* = res.markdown.ptr;
+            if (out_len) |ol| ol.* = res.markdown.len;
+            res.markdown = &.{};
+        }
+    }
+
+    return @intFromEnum(abi.SkiveErrorCode.ok);
+}
+
+/// Extracts deterministic Grounded JSON (blocks, tables, GroundedSpans, PageTriage)
+/// into a newly allocated buffer owned by the caller.
+/// Free the returned buffer via `skive_free_buffer(out_ptr, out_len)`.
+pub export fn skive_extract_json_alloc(
+    pdf_ptr: ?[*]const u8,
+    pdf_len: usize,
+    threads: u32,
+    out_ptr: ?*?[*]u8,
+    out_len: ?*usize,
+) callconv(.c) i32 {
+    if (out_ptr) |op| op.* = null;
+    if (out_len) |ol| ol.* = 0;
+
+    const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+
+    const gpa = backingAllocator();
+    const json = skive.extractJson(gpa, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), .{
+        .threads = if (threads == 0) 1 else threads,
+    }) catch |err| {
+        return @intFromEnum(mapErrorCode(err));
+    };
+
+    if (json.len > 0) {
+        if (out_ptr) |op| {
+            op.* = json.ptr;
+            if (out_len) |ol| ol.* = json.len;
+        } else {
+            gpa.free(json);
+        }
+    } else {
+        gpa.free(json);
+    }
+
+    return @intFromEnum(abi.SkiveErrorCode.ok);
+}
+
 fn extractUtf8Slice1(
     pdf_ptr: ?[*]const u8,
     pdf_len: usize,
@@ -149,4 +264,42 @@ test "skive_bench_vtable extracts UTF-8, reports stats, and classifies errors" {
 
     const rc_null = vt.extract_utf8(null, 0, 1, 64 * 1024 * 1024, &out_buf, &stats);
     try std.testing.expectEqual(@intFromEnum(abi.SkiveErrorCode.invalid_arg), rc_null);
+}
+
+test "C-ABI alloc exports extract utf8, markdown, and json without leaks" {
+    const minimal_pdf =
+        \\%PDF-1.7
+        \\1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+        \\2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >> endobj
+        \\3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj
+        \\4 0 obj << /Length 38 >>
+        \\stream
+        \\BT /F1 12 Tf 72 720 Td (Hello FFI) Tj ET
+        \\endstream
+        \\endobj
+        \\5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+        \\trailer << /Size 6 /Root 1 0 R >>
+        \\%%EOF
+    ;
+
+    var ptr: ?[*]u8 = null;
+    var len: usize = 0;
+
+    try std.testing.expectEqual(@as(i32, 0), skive_extract_utf8_alloc(minimal_pdf.ptr, minimal_pdf.len, 1, &ptr, &len));
+    defer skive_free_buffer(ptr, len);
+    try std.testing.expectEqualStrings("Hello FFI\x0C", ptr.?[0..len]);
+
+    var md_ptr: ?[*]u8 = null;
+    var md_len: usize = 0;
+    try std.testing.expectEqual(@as(i32, 0), skive_extract_markdown_alloc(minimal_pdf.ptr, minimal_pdf.len, 1, &md_ptr, &md_len));
+    defer skive_free_buffer(md_ptr, md_len);
+    try std.testing.expectEqualStrings("Hello FFI", md_ptr.?[0..md_len]);
+
+    var js_ptr: ?[*]u8 = null;
+    var js_len: usize = 0;
+    try std.testing.expectEqual(@as(i32, 0), skive_extract_json_alloc(minimal_pdf.ptr, minimal_pdf.len, 1, &js_ptr, &js_len));
+    defer skive_free_buffer(js_ptr, js_len);
+    const json_slice = js_ptr.?[0..js_len];
+    try std.testing.expect(std.mem.indexOf(u8, json_slice, "\"version\":\"0.1.0\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json_slice, "\"Hello FFI\"") != null);
 }

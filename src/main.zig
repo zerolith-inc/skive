@@ -25,7 +25,7 @@ pub fn main(init: std.process.Init) !void {
             return;
         }
         try runInfo(gpa, io, stdout, args[2]);
-    } else if (std.mem.eql(u8, cmd, "extract")) {
+    } else if (std.mem.eql(u8, cmd, "extract") or std.mem.eql(u8, cmd, "markdown") or std.mem.eql(u8, cmd, "json")) {
         var threads: u32 = 1;
         var path: ?[]const u8 = null;
         var i: usize = 2;
@@ -41,7 +41,13 @@ pub fn main(init: std.process.Init) !void {
             try stdout.print("error: missing <pdf> path\n", .{});
             return;
         };
-        try runExtract(gpa, io, stdout, pdf_path, threads);
+        if (std.mem.eql(u8, cmd, "extract")) {
+            try runExtract(gpa, io, stdout, pdf_path, threads);
+        } else if (std.mem.eql(u8, cmd, "markdown")) {
+            try runMarkdown(gpa, io, stdout, pdf_path, threads);
+        } else {
+            try runJson(gpa, io, stdout, pdf_path, threads);
+        }
     } else {
         // Backwards-compatible shorthand: `skive <pdf>` runs `info`.
         try runInfo(gpa, io, stdout, cmd);
@@ -55,6 +61,8 @@ fn printUsage(stdout: *Io.Writer) !void {
         \\Usage:
         \\  skive info <pdf>
         \\  skive extract [--threads N] <pdf>
+        \\  skive markdown [--threads N] <pdf>
+        \\  skive json [--threads N] <pdf>
         \\
     , .{});
 }
@@ -89,4 +97,31 @@ fn runExtract(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const 
     defer res.deinit(gpa);
 
     try stdout.writeAll(res.utf8);
+}
+
+fn runMarkdown(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const u8, threads: u32) !void {
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(512 * 1024 * 1024));
+    defer gpa.free(bytes);
+
+    var res = try skive.extractMarkdown(gpa, skive.ByteSource.fromMemory(bytes), .{
+        .threads = @max(threads, 1),
+    });
+    defer res.deinit(gpa);
+
+    try stdout.writeAll(res.markdown);
+    if (res.markdown.len > 0 and res.markdown[res.markdown.len - 1] != '\n') {
+        try stdout.writeByte('\n');
+    }
+}
+
+fn runJson(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const u8, threads: u32) !void {
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(512 * 1024 * 1024));
+    defer gpa.free(bytes);
+
+    const json = try skive.extractJson(gpa, skive.ByteSource.fromMemory(bytes), .{
+        .threads = @max(threads, 1),
+    });
+    defer gpa.free(json);
+
+    try stdout.writeAll(json);
 }

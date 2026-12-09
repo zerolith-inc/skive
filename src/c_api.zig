@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const skive = @import("skive");
 const abi = @import("skive_abi");
 
@@ -9,7 +10,41 @@ pub export fn skive_parse_header(ptr: ?[*]const u8, len: usize) callconv(.c) i32
     return @as(i32, ver.major) * 10 + @as(i32, ver.minor);
 }
 
-fn extractUtf8Placeholder(
+fn backingAllocator() std.mem.Allocator {
+    if (builtin.is_test) return std.testing.allocator;
+    return std.heap.smp_allocator;
+}
+
+fn mapErrorCode(err: anyerror) abi.SkiveErrorCode {
+    return switch (err) {
+        error.Encrypted, error.InvalidPassword => .encrypted,
+        error.UnsupportedEncryption, error.UnsupportedFilter => .unsupported_feature,
+        error.OutOfMemory, error.MemoryBudgetExceeded, error.StreamTooLarge => .memory_budget_exceeded,
+        error.MissingHeader,
+        error.InvalidVersion,
+        error.InvalidXRef,
+        error.MissingRoot,
+        error.MissingPages,
+        error.CyclicReference,
+        error.MaxDepthExceeded,
+        error.TooManyPages,
+        error.InvalidObjStm,
+        error.ObjectNotFoundInObjStm,
+        error.InvalidPdf,
+        error.CorruptStream,
+        error.InvalidDecodeParms,
+        error.UnexpectedEof,
+        error.UnexpectedToken,
+        error.InvalidDictKey,
+        error.InvalidIndirectObject,
+        error.UnterminatedString,
+        error.UnterminatedHexString,
+        => .invalid_pdf,
+        else => .internal_error,
+    };
+}
+
+fn extractUtf8Slice1(
     pdf_ptr: ?[*]const u8,
     pdf_len: usize,
     threads: u32,
@@ -17,10 +52,6 @@ fn extractUtf8Placeholder(
     out_buf: ?*abi.SkiveOutBuf,
     out_stats: ?*abi.SkiveBenchStats,
 ) callconv(.c) i32 {
-    _ = threads;
-    _ = mem_budget_bytes;
-    _ = out_buf;
-
     if (out_stats) |stats| {
         stats.* = .{};
     }
@@ -28,23 +59,48 @@ fn extractUtf8Placeholder(
     const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
     if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
 
-    _ = skive.parseHeader(bytes_ptr[0..pdf_len]) catch {
-        return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
-    };
+    const gpa = backingAllocator();
+    const source = skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]);
+    const effective_budget = if (mem_budget_bytes == 0)
+        skive.BudgetAllocator.default_wasm_limit
+    else
+        mem_budget_bytes;
 
-    // Slice 0 placeholder: core PDF extraction arrives in Slice 1.
-    return @intFromEnum(abi.SkiveErrorCode.not_implemented);
+    var res = skive.extractUtf8(gpa, source, .{
+        .threads = if (threads == 0) 1 else threads,
+        .mem_budget_bytes = effective_budget,
+    }) catch |err| {
+        return @intFromEnum(mapErrorCode(err));
+    };
+    defer res.deinit(gpa);
+
+    if (out_stats) |stats| {
+        stats.* = .{
+            .pages_processed = res.stats.pages_processed,
+            .glyphs_extracted = res.stats.glyphs_extracted,
+            .streams_decompressed_bytes = res.stats.streams_decompressed_bytes,
+            .needs_ocr_pages = res.stats.needs_ocr_pages,
+            .peak_arena_bytes = res.stats.peak_arena_bytes,
+        };
+    }
+
+    if (out_buf) |buf| {
+        const write_rc = buf.writeSlice(res.utf8);
+        if (write_rc != .ok) return @intFromEnum(write_rc);
+    }
+
+    return @intFromEnum(abi.SkiveErrorCode.ok);
 }
 
-const placeholder_vtable = abi.SkiveEngineVTable{
+const slice1_vtable = abi.SkiveEngineVTable{
     .abi_version = abi.ABI_VERSION,
-    .name = "skive-slice0-placeholder",
-    .extract_utf8 = extractUtf8Placeholder,
+    .name = "skive-slice1",
+    .extract_utf8 = extractUtf8Slice1,
 };
 
 /// Exposes the engine VTable over C-ABI for `skive-bench` and external callers.
 pub export fn skive_bench_vtable() callconv(.c) *const abi.SkiveEngineVTable {
-    return &placeholder_vtable;
+    return &slice1_vtable;
 }
 
 test "skive_parse_header handles valid, invalid, and null inputs" {
@@ -56,20 +112,36 @@ test "skive_parse_header handles valid, invalid, and null inputs" {
     try std.testing.expectEqual(@as(i32, -1), skive_parse_header(null, 10));
 }
 
-test "skive_bench_vtable exposes valid frozen ABI placeholder" {
+test "skive_bench_vtable extracts UTF-8, reports stats, and classifies errors" {
     const vt = skive_bench_vtable();
     try std.testing.expectEqual(abi.ABI_VERSION, vt.abi_version);
-    try std.testing.expectEqualStrings("skive-slice0-placeholder", std.mem.span(vt.name));
+    try std.testing.expectEqualStrings("skive-slice1", std.mem.span(vt.name));
 
     var sink = abi.ArrayListSink.init(std.testing.allocator);
     defer sink.deinit();
     var out_buf = sink.outBuf();
-    var stats: abi.SkiveBenchStats = .{ .pages_processed = 99 };
+    var stats: abi.SkiveBenchStats = .{};
 
-    const valid = "%PDF-2.0\n";
-    const rc_valid = vt.extract_utf8(valid.ptr, valid.len, 1, 64 * 1024 * 1024, &out_buf, &stats);
-    try std.testing.expectEqual(@intFromEnum(abi.SkiveErrorCode.not_implemented), rc_valid);
-    try std.testing.expectEqual(@as(u64, 0), stats.pages_processed);
+    const minimal_pdf =
+        \\%PDF-1.7
+        \\1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+        \\2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >> endobj
+        \\3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj
+        \\4 0 obj << /Length 38 >>
+        \\stream
+        \\BT /F1 12 Tf 72 720 Td (Hello ABI) Tj ET
+        \\endstream
+        \\endobj
+        \\5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+        \\trailer << /Size 6 /Root 1 0 R >>
+        \\%%EOF
+    ;
+    const rc_ok = vt.extract_utf8(minimal_pdf.ptr, minimal_pdf.len, 1, 64 * 1024 * 1024, &out_buf, &stats);
+    try std.testing.expectEqual(@intFromEnum(abi.SkiveErrorCode.ok), rc_ok);
+    try std.testing.expectEqual(@as(u64, 1), stats.pages_processed);
+    try std.testing.expectEqual(@as(u64, 9), stats.glyphs_extracted);
+    try std.testing.expect(stats.peak_arena_bytes > 0);
+    try std.testing.expectEqualStrings("Hello ABI\x0C", sink.items());
 
     const bad = "garbage";
     const rc_bad = vt.extract_utf8(bad.ptr, bad.len, 1, 64 * 1024 * 1024, &out_buf, &stats);

@@ -563,6 +563,93 @@ const raw_agl_entries = [_]RawAglEntry{
     .{ .name = "afii61248", .cp = 0x2105 },
     .{ .name = "afii61289", .cp = 0x2113 },
     .{ .name = "afii61352", .cp = 0x2116 },
+
+    // TeX / Computer Modern / AMS / Adobe math & Greek aliases
+    .{ .name = "Circle", .cp = 0x25CB },
+    .{ .name = "Ifractur", .cp = 0x2111 },
+    .{ .name = "Rfractur", .cp = 0x211C },
+    .{ .name = "angbracketleft", .cp = 0x27E8 },
+    .{ .name = "angbracketright", .cp = 0x27E9 },
+    .{ .name = "arrowbothv", .cp = 0x2195 },
+    .{ .name = "arrowdblbothv", .cp = 0x21D5 },
+    .{ .name = "asymptoticallyequal", .cp = 0x2243 },
+    .{ .name = "bardbl", .cp = 0x2225 },
+    .{ .name = "bracehtipdownleft", .cp = 0x23DE },
+    .{ .name = "bracehtipdownright", .cp = 0x23DE },
+    .{ .name = "bracehtipupleft", .cp = 0x23DF },
+    .{ .name = "bracehtipupright", .cp = 0x23DF },
+    .{ .name = "ceilingleft", .cp = 0x2308 },
+    .{ .name = "ceilingright", .cp = 0x2309 },
+    .{ .name = "circledivide", .cp = 0x2298 },
+    .{ .name = "circledot", .cp = 0x2299 },
+    .{ .name = "circleminus", .cp = 0x2296 },
+    .{ .name = "compwordmark", .cp = 0x200C },
+    .{ .name = "contintegral", .cp = 0x222E },
+    .{ .name = "coproduct", .cp = 0x2210 },
+    .{ .name = "dblarrowboth", .cp = 0x21D4 },
+    .{ .name = "dblarrowdown", .cp = 0x21D3 },
+    .{ .name = "dblarrowleft", .cp = 0x21D0 },
+    .{ .name = "dblarrowright", .cp = 0x21D2 },
+    .{ .name = "dblarrowup", .cp = 0x21D1 },
+    .{ .name = "diamondmath", .cp = 0x22C4 },
+    .{ .name = "epsilon1", .cp = 0x03F5 },
+    .{ .name = "flat", .cp = 0x266D },
+    .{ .name = "floorleft", .cp = 0x230A },
+    .{ .name = "floorright", .cp = 0x230B },
+    .{ .name = "follows", .cp = 0x227B },
+    .{ .name = "followsequal", .cp = 0x2AB0 },
+    .{ .name = "frown", .cp = 0x2322 },
+    .{ .name = "greatermuch", .cp = 0x226B },
+    .{ .name = "greaterorsimilar", .cp = 0x2273 },
+    .{ .name = "hatwide", .cp = 0x02C6 },
+    .{ .name = "intercal", .cp = 0x22BA },
+    .{ .name = "kappa1", .cp = 0x03F0 },
+    .{ .name = "latticetop", .cp = 0x22A4 },
+    .{ .name = "lessmuch", .cp = 0x226A },
+    .{ .name = "lessorsimilar", .cp = 0x2272 },
+    .{ .name = "lscript", .cp = 0x2113 },
+    .{ .name = "mapsto", .cp = 0x21A6 },
+    .{ .name = "mu1", .cp = 0x00B5 },
+    .{ .name = "nabla", .cp = 0x2207 },
+    .{ .name = "natural", .cp = 0x266E },
+    .{ .name = "negationslash", .cp = 0x0338 },
+    .{ .name = "nequal", .cp = 0x2260 },
+    .{ .name = "openbullet", .cp = 0x25E6 },
+    .{ .name = "owner", .cp = 0x220B },
+    .{ .name = "parallel", .cp = 0x2225 },
+    .{ .name = "pi1", .cp = 0x03D6 },
+    .{ .name = "precedes", .cp = 0x227A },
+    .{ .name = "precedesequal", .cp = 0x2AAF },
+    .{ .name = "prime", .cp = 0x2032 },
+    .{ .name = "rho1", .cp = 0x03F1 },
+    .{ .name = "setminus", .cp = 0x2216 },
+    .{ .name = "sharp", .cp = 0x266F },
+    .{ .name = "similarequal", .cp = 0x2243 },
+    .{ .name = "slurabove", .cp = 0x2322 },
+    .{ .name = "slurbelow", .cp = 0x2323 },
+    .{ .name = "smile", .cp = 0x2323 },
+    .{ .name = "star", .cp = 0x22C6 },
+    .{ .name = "subset", .cp = 0x2282 },
+    .{ .name = "subseteq", .cp = 0x2286 },
+    .{ .name = "superset", .cp = 0x2283 },
+    .{ .name = "superseteq", .cp = 0x2287 },
+    .{ .name = "tie", .cp = 0x0361 },
+    .{ .name = "tildewide", .cp = 0x02DC },
+    .{ .name = "triangleleft", .cp = 0x25C1 },
+    .{ .name = "triangleright", .cp = 0x25B7 },
+    .{ .name = "turnstileleft", .cp = 0x22A2 },
+    .{ .name = "turnstileright", .cp = 0x22A3 },
+    .{ .name = "unionsq", .cp = 0x2294 },
+    .{ .name = "varepsilon", .cp = 0x03B5 },
+    .{ .name = "varphi", .cp = 0x03C6 },
+    .{ .name = "varpi", .cp = 0x03D6 },
+    .{ .name = "varrho", .cp = 0x03F1 },
+    .{ .name = "varsigma", .cp = 0x03C2 },
+    .{ .name = "vartheta", .cp = 0x03D1 },
+    .{ .name = "vector", .cp = 0x20D7 },
+    .{ .name = "vextendsingle", .cp = 0x23D0 },
+    .{ .name = "visiblespace", .cp = 0x2423 },
+    .{ .name = "wreathproduct", .cp = 0x2240 },
 };
 
 // Comptime-packed, relocation-free sorted AGL table for tiny WASM size and O(log N) lookup.
@@ -934,6 +1021,18 @@ fn appendComponent(out: *UnicodeMapping, comp: []const u8) bool {
         }
     }
 
+    // 7. TeX CMEX/txex sized delimiter & operator suffixes (e.g. parenleftBig, summationdisplay).
+    const tex_suffixes = [_][]const u8{ "Bigg", "bigg", "Big", "big", "display", "text" };
+    for (tex_suffixes) |suf| {
+        if (comp.len > suf.len + 1 and std.mem.endsWith(u8, comp, suf)) {
+            const stem = comp[0 .. comp.len - suf.len];
+            if (PackedAglTable.lookup(stem)) |cp| {
+                out.appendCodepoint(cp);
+                return true;
+            }
+        }
+    }
+
     return false;
 }
 
@@ -996,4 +1095,49 @@ test "agl resolves standard names, ligatures, suffixes, and algorithmic rules" {
     try std.testing.expect(lookupGlyphName("").isEmpty());
     try std.testing.expect(lookupGlyphName("uniD800").isEmpty());
     try std.testing.expect(lookupGlyphName("u110000").isEmpty());
+}
+
+test "agl resolves TeX, Computer Modern, and sized math delimiter glyph names" {
+    try std.testing.expectEqual(@as(?u21, 0x2032), lookupGlyphName("prime").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2299), lookupGlyphName("circledot").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x25E6), lookupGlyphName("openbullet").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x27E8), lookupGlyphName("angbracketleft").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x27E9), lookupGlyphName("angbracketright").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x03F5), lookupGlyphName("epsilon1").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x22C6), lookupGlyphName("star").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2273), lookupGlyphName("greaterorsimilar").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2272), lookupGlyphName("lessorsimilar").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2225), lookupGlyphName("bardbl").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2207), lookupGlyphName("nabla").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x0338), lookupGlyphName("negationslash").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x230A), lookupGlyphName("floorleft").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x230B), lookupGlyphName("floorright").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2308), lookupGlyphName("ceilingleft").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2309), lookupGlyphName("ceilingright").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x226A), lookupGlyphName("lessmuch").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x226B), lookupGlyphName("greatermuch").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2113), lookupGlyphName("lscript").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2243), lookupGlyphName("similarequal").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2111), lookupGlyphName("Ifractur").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x211C), lookupGlyphName("Rfractur").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x22BA), lookupGlyphName("intercal").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x22A4), lookupGlyphName("latticetop").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x25B7), lookupGlyphName("triangleright").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2294), lookupGlyphName("unionsq").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x03F1), lookupGlyphName("rho1").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x03D6), lookupGlyphName("pi1").firstCodepoint());
+
+    // Sized TeX CMEX/txex operators and delimiters
+    try std.testing.expectEqual(@as(?u21, 0x2211), lookupGlyphName("summationtext").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2211), lookupGlyphName("summationdisplay").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x222B), lookupGlyphName("integraldisplay").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x220F), lookupGlyphName("productdisplay").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x221A), lookupGlyphName("radicalBigg").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, '('), lookupGlyphName("parenleftBig").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, ')'), lookupGlyphName("parenrightbigg").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, '['), lookupGlyphName("bracketleftBigg").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, '{'), lookupGlyphName("braceleftbig").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x27E8), lookupGlyphName("angbracketleftbig").firstCodepoint());
+    // Must not falsely strip suffixes down to single ASCII letters
+    try std.testing.expect(lookupGlyphName("abig").isEmpty());
 }

@@ -30,11 +30,25 @@ const ResourceScope = struct {
     dicts: []const core.DictView = &.{},
 };
 
+const CachedForm = struct {
+    stream_bytes: []const u8,
+    matrix: content.Matrix,
+    bbox: ?content.Rect,
+    resource_token: usize,
+};
+
+const CachedXObject = union(enum) {
+    image,
+    form: CachedForm,
+};
+
 /// Single-pass direct `content.Executor` sink assembling normalized UTF-8 text,
 /// filtering clipped and pseudo-bold duplicate glyphs, and computing `PageTriage`.
 pub const ExtractSink = struct {
     pub const recent_ring_size: usize = 16;
     pub const max_scope_depth: usize = 20;
+    pub const max_form_cache_entries: usize = 128;
+    pub const max_form_cache_bytes: usize = 8 * 1024 * 1024;
 
     doc: *const core.Document,
     res_table: *const resources.ResourceTable,
@@ -52,6 +66,13 @@ pub const ExtractSink = struct {
     form_scopes: std.ArrayListUnmanaged(ResourceScope) = .empty,
     /// Cache of rare inline (direct, non-indirect) fonts decoded lazily into `scratch.allocator()`.
     inline_fonts: std.StringHashMapUnmanaged(*const font.FontMetrics) = .empty,
+    /// Cache of resolved indirect category sub-dictionaries (e.g. `/Font 10 0 R`, `/XObject 11 0 R`).
+    resolved_cat_dicts: std.AutoHashMapUnmanaged(u64, core.DictView) = .empty,
+    /// Bounded page-scoped cache of decoded XObjects keyed by `ObjRef.toKey()` (`u64`).
+    xobj_cache: std.AutoHashMapUnmanaged(u64, CachedXObject) = .empty,
+    /// Bounded page-scoped cache of decoded annotation `/AP /N` streams keyed by `ObjRef.toKey()`.
+    annot_stream_cache: std.AutoHashMapUnmanaged(u64, []const u8) = .empty,
+    form_cache_bytes: usize = 0,
 
     // Previous emitted glyph tracking for word spacing and line breaks.
     has_prev: bool = false,
@@ -84,12 +105,17 @@ pub const ExtractSink = struct {
         out_alloc: std.mem.Allocator,
         page: core.PageMeta,
     ) anyerror!ExtractSink {
+        const media = content.Rect.fromArray(page.media_box);
+        const crop = content.Rect.fromArray(page.crop_box);
+        const inter = if (!media.isEmpty() and !crop.isEmpty()) crop.intersect(media) else crop;
+        const visible_box = if (!inter.isEmpty()) inter else if (!crop.isEmpty()) crop else media;
+
         var self = ExtractSink{
             .doc = doc,
             .res_table = res_table,
             .scratch = scratch,
             .out_alloc = out_alloc,
-            .crop_box = content.Rect.fromArray(page.crop_box),
+            .crop_box = visible_box,
         };
 
         // Resolve page's `/Resources` chain once into `scratch.allocator()`.
@@ -124,15 +150,32 @@ pub const ExtractSink = struct {
 
     /// Look up a named entry inside a sub-dictionary (e.g. `.Font`, `.XObject`, `.Properties`),
     /// searching current scope first and falling back to parent scopes if absent.
+    /// Indirect category dictionaries (e.g. `/Font 10 0 R`) are resolved BEFORE looking up `name`
+    /// in `scratch.local_names` so dynamic names inside indirect dicts are interned first.
     fn findResourceEntry(self: *ExtractSink, category: core.NameId, name: []const u8) ?core.Value {
-        const nid = self.scratch.local_names.lookup(name) orelse return null;
+        var cached_nid: ?core.NameId = self.scratch.local_names.lookup(name);
         var s_idx: usize = self.scope_depth;
         while (s_idx > 0) {
             s_idx -= 1;
             for (self.scopes[s_idx].dicts) |res_dict| {
                 const cat_val = res_dict.get(category) orelse continue;
-                const cat_direct = self.doc.resolveIndirect(self.scratch, cat_val) catch continue;
-                const cat_dict = cat_direct.asDict() orelse continue;
+                const cat_dict: core.DictView = switch (cat_val) {
+                    .dict => |d| d,
+                    .indirect => |ref| blk: {
+                        const key = ref.toKey();
+                        if (self.resolved_cat_dicts.get(key)) |cached| break :blk cached;
+                        const cat_direct = self.doc.resolveIndirect(self.scratch, cat_val) catch continue;
+                        const d = cat_direct.asDict() orelse continue;
+                        self.resolved_cat_dicts.put(self.scratch.allocator(), key, d) catch {};
+                        break :blk d;
+                    },
+                    else => continue,
+                };
+                const nid = cached_nid orelse blk: {
+                    const found = self.scratch.local_names.lookup(name) orelse continue;
+                    cached_nid = found;
+                    break :blk found;
+                };
                 if (cat_dict.get(nid)) |entry| {
                     return entry;
                 }
@@ -183,6 +226,21 @@ pub const ExtractSink = struct {
         const entry = self.findResourceEntry(.XObject, name) orelse return .none;
         const obj_key: u64 = if (entry == .indirect) entry.indirect.toKey() else 0;
 
+        if (obj_key != 0) {
+            if (self.xobj_cache.get(obj_key)) |cached| {
+                return switch (cached) {
+                    .image => .image,
+                    .form => |f| .{ .form = .{
+                        .obj_key = obj_key,
+                        .stream_bytes = f.stream_bytes,
+                        .matrix = f.matrix,
+                        .bbox = f.bbox,
+                        .resource_token = f.resource_token,
+                    } },
+                };
+            }
+        }
+
         const direct = self.doc.resolveIndirect(self.scratch, entry) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => return .none,
@@ -190,7 +248,12 @@ pub const ExtractSink = struct {
         const st = direct.asStream() orelse return .none;
         const subtype = st.dict.getName(.Subtype) orelse return .none;
 
-        if (subtype == .Image) return .image;
+        if (subtype == .Image) {
+            if (obj_key != 0 and self.xobj_cache.count() < max_form_cache_entries) {
+                self.xobj_cache.put(self.scratch.allocator(), obj_key, .image) catch {};
+            }
+            return .image;
+        }
         if (subtype != .Form) return .none;
 
         const form_bytes = self.doc.decodeStream(self.scratch, st) catch |err| switch (err) {
@@ -247,6 +310,20 @@ pub const ExtractSink = struct {
             }
         }
 
+        if (obj_key != 0 and
+            self.xobj_cache.count() < max_form_cache_entries and
+            self.form_cache_bytes + form_bytes.len <= max_form_cache_bytes)
+        {
+            if (self.xobj_cache.put(self.scratch.allocator(), obj_key, .{ .form = .{
+                .stream_bytes = form_bytes,
+                .matrix = matrix,
+                .bbox = bbox,
+                .resource_token = token,
+            } })) |_| {
+                self.form_cache_bytes += form_bytes.len;
+            } else |_| {}
+        }
+
         return .{ .form = .{
             .obj_key = obj_key,
             .stream_bytes = form_bytes,
@@ -254,6 +331,34 @@ pub const ExtractSink = struct {
             .bbox = bbox,
             .resource_token = token,
         } };
+    }
+
+    /// Registers a direct `/Resources` dictionary slice as a temporary scope token for annotation appearances.
+    pub fn registerScopeDicts(self: *ExtractSink, dicts: []const core.DictView) anyerror!usize {
+        if (dicts.len == 0) return 0;
+        const copy = try self.scratch.allocator().dupe(core.DictView, dicts);
+        try self.form_scopes.append(self.scratch.allocator(), .{ .dicts = copy });
+        return self.form_scopes.items.len;
+    }
+
+    /// Decodes a Form XObject stream (e.g. annotation appearance `/AP /N`) using the bounded page Form cache.
+    pub fn decodeCachedFormStream(self: *ExtractSink, obj_key: u64, st: core.StreamRef) anyerror![]const u8 {
+        if (obj_key != 0) {
+            if (self.annot_stream_cache.get(obj_key)) |cached_bytes| return cached_bytes;
+            if (self.xobj_cache.get(obj_key)) |cached| {
+                if (cached == .form) return cached.form.stream_bytes;
+            }
+        }
+        const bytes = try self.doc.decodeStream(self.scratch, st);
+        if (obj_key != 0 and
+            self.annot_stream_cache.count() < max_form_cache_entries and
+            self.form_cache_bytes + bytes.len <= max_form_cache_bytes)
+        {
+            if (self.annot_stream_cache.put(self.scratch.allocator(), obj_key, bytes)) |_| {
+                self.form_cache_bytes += bytes.len;
+            } else |_| {}
+        }
+        return bytes;
     }
 
     pub fn pushResourceScope(self: *ExtractSink, token: usize) void {
@@ -273,8 +378,9 @@ pub const ExtractSink = struct {
     }
 
     pub fn onGlyph(self: *ExtractSink, ev: content.GlyphEvent) anyerror!void {
-        // 1. Skip glyphs completely outside active ClipBBox.
+        // 1. Skip glyphs completely outside active ClipBBox or outside visible page box (CropBox ∩ MediaBox).
         if (ev.clipped) return;
+        if (!self.crop_box.isEmpty() and isGlyphOutsideVisibleBox(self.crop_box, ev.bbox)) return;
         if (ev.utf8.len == 0) return;
 
         // Strip NUL bytes (never meaningful Unicode text, breaks C callers).
@@ -444,6 +550,12 @@ pub const ExtractSink = struct {
         };
     }
 };
+
+fn isGlyphOutsideVisibleBox(box: content.Rect, bbox: [4]f32) bool {
+    const cx: f64 = (@as(f64, bbox[0]) + @as(f64, bbox[2])) * 0.5;
+    const cy: f64 = (@as(f64, bbox[1]) + @as(f64, bbox[3])) * 0.5;
+    return cx < box.x0 or cx > box.x1 or cy < box.y0 or cy > box.y1;
+}
 
 fn bboxOverlapRatio(a: [4]f32, b: [4]f32) f32 {
     const ix0 = @max(a[0], b[0]);

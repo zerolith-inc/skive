@@ -148,6 +148,7 @@ fn parseArray(lexer: *Lexer, ctx: *ParseContext, depth: u16) ParseError!Value {
         switch (tok) {
             .array_end => break,
             .eof => return error.UnexpectedEof,
+            .keyword, .dict_end => continue,
             else => {
                 const val = try parseValueFromToken(lexer, ctx, tok, depth);
                 try items.append(ctx.allocator, val);
@@ -179,10 +180,21 @@ fn parseDict(lexer: *Lexer, ctx: *ParseContext, depth: u16) ParseError!Value {
                     try entries.append(ctx.allocator, .{ .key = key_id, .val = .null_val });
                     break;
                 }
-                const val = try parseValueFromToken(lexer, ctx, val_tok, depth);
+                if (val_tok == .eof) return error.UnexpectedEof;
+                const val = switch (val_tok) {
+                    .array_end, .keyword => Value.null_val,
+                    else => try parseValueFromToken(lexer, ctx, val_tok, depth),
+                };
                 try entries.append(ctx.allocator, .{ .key = key_id, .val = val });
             },
-            else => return error.InvalidDictKey,
+            .dict_start, .array_start => {
+                // Tolerate stray nested container in key position so remaining valid entries survive.
+                _ = parseValueFromToken(lexer, ctx, key_tok, depth) catch |err| switch (err) {
+                    error.OutOfMemory, error.MaxDepthExceeded, error.UnexpectedEof => return err,
+                    else => {},
+                };
+            },
+            else => continue,
         }
     }
 
@@ -551,4 +563,35 @@ test "Parser handles streams with valid /Length, wrong /Length fallback, and ind
         "12345",
         ind_len_pdf[@intCast(st3.data_offset)..@intCast(st3.data_offset + st3.data_len)],
     );
+}
+
+test "Parser tolerates stray non-name tokens in dicts and stray keywords in arrays" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var names = NameTable.init(std.testing.allocator);
+    defer names.deinit();
+
+    var ctx = ParseContext{
+        .allocator = arena.allocator(),
+        .names = &names,
+    };
+
+    // Mirrors 15390.fuzz catalog dict: `/N/RCames << /Dests 107 0 R >>` where `<< ... >>` appears in key position.
+    const malformed_dict = "<< /Type /Catalog /Pages 3 0 R /N/RCames << /Dests 107 0 R >> /Count 5 >>";
+    var lex1 = Lexer.init(malformed_dict);
+    const val1 = try parseValue(&lex1, &ctx);
+    const d1 = val1.asDict().?;
+    try std.testing.expectEqual(NameId.Catalog, d1.getName(.Type).?);
+    try std.testing.expect(ObjRef.eql(ObjRef.init(3, 0), d1.getRef(.Pages).?));
+    try std.testing.expectEqual(@as(i64, 5), d1.getInt(.Count).?);
+
+    // Mirrors 15390.fuzz `/Kids` array with stray keyword `OF`.
+    const malformed_arr = "[ 6 0 R 7 0 R OF 33 0 R ]";
+    var lex2 = Lexer.init(malformed_arr);
+    const val2 = try parseValue(&lex2, &ctx);
+    const arr = val2.asArray().?;
+    try std.testing.expectEqual(@as(usize, 3), arr.len);
+    try std.testing.expect(ObjRef.eql(ObjRef.init(6, 0), arr[0].asRef().?));
+    try std.testing.expect(ObjRef.eql(ObjRef.init(7, 0), arr[1].asRef().?));
+    try std.testing.expect(ObjRef.eql(ObjRef.init(33, 0), arr[2].asRef().?));
 }

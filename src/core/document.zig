@@ -24,7 +24,7 @@ const VisitedSet = types.VisitedSet;
 const XRefEntry = types.XRefEntry;
 const Lexer = lexer_mod.Lexer;
 
-pub const default_max_depth: u16 = 64;
+pub const default_max_depth: u16 = 256;
 pub const default_max_pages: usize = 200_000;
 
 pub const OpenOptions = struct {
@@ -285,6 +285,7 @@ pub const Document = struct {
                             st,
                             lctx.depth + 1,
                             lctx.visited,
+                            false,
                         );
                         return .{
                             .data = decoded,
@@ -384,6 +385,8 @@ pub const Document = struct {
     }
 
     /// Reads, optionally decrypts, and decodes a `StreamRef` into `scratch.allocator()`.
+    /// Transient filter/decompression buffers run on `scratch.backing_allocator` so they
+    /// never leak into `scratch`'s per-page `ArenaAllocator`.
     pub fn decodeStream(self: *const Document, scratch: *PageScratch, stream: StreamRef) anyerror![]u8 {
         var visited: VisitedSet = .{};
         defer visited.deinit(scratch.backing_allocator);
@@ -394,6 +397,23 @@ pub const Document = struct {
             stream,
             0,
             &visited,
+            true,
+        );
+    }
+
+    /// Reads, optionally decrypts, and decodes a `StreamRef` directly into `scratch.backing_allocator`.
+    /// Caller owns the returned slice and must free it with `scratch.backing_allocator.free(bytes)`.
+    pub fn decodeStreamToBacking(self: *const Document, scratch: *PageScratch, stream: StreamRef) anyerror![]u8 {
+        var visited: VisitedSet = .{};
+        defer visited.deinit(scratch.backing_allocator);
+        return self.decodeStreamToAllocator(
+            scratch.backing_allocator,
+            scratch,
+            &scratch.local_names,
+            stream,
+            0,
+            &visited,
+            false,
         );
     }
 
@@ -405,6 +425,7 @@ pub const Document = struct {
         stream: StreamRef,
         depth: u16,
         visited: *VisitedSet,
+        decode_via_backing: bool,
     ) anyerror![]u8 {
         const raw_len = std.math.cast(usize, stream.data_len) orelse return error.OutOfMemory;
         const raw_view = try self.source.sliceAt(scratch.backing_allocator, stream.data_offset, raw_len);
@@ -440,6 +461,11 @@ pub const Document = struct {
         // Step 3: Decode via injected `StreamDecoder` if `/Filter` is present, else copy into `out_alloc`.
         if (effective_dict.contains(.Filter)) {
             const decoder = self.stream_decoder orelse return error.MissingStreamDecoder;
+            if (decode_via_backing) {
+                const tmp = try decoder.decode(decoder.ctx, scratch.backing_allocator, effective_dict, after_decrypt);
+                defer scratch.backing_allocator.free(tmp);
+                return out_alloc.dupe(u8, tmp);
+            }
             return decoder.decode(decoder.ctx, out_alloc, effective_dict, after_decrypt);
         }
 
@@ -505,7 +531,9 @@ pub const Document = struct {
         return direct;
     }
 
-    /// Flattens `/Root -> /Pages -> /Kids -> /Page` with cycle/depth guards and PDF attribute inheritance.
+    /// Flattens `/Root -> /Pages -> /Kids -> /Page` iteratively with resilient cycle/depth guards,
+    /// PDF attribute inheritance, on-demand XRef reconstruction when standard XRef has broken page refs,
+    /// and XRef `/Type /Page` fallback when the page tree is broken or empty.
     pub fn buildPageTree(self: *Document) anyerror!void {
         if (self.pages.len > 0) {
             self.gpa.free(self.pages);
@@ -517,31 +545,146 @@ pub const Document = struct {
         var scratch = PageScratch.init(self.gpa, null);
         defer scratch.deinit();
 
-        var tree_visited: VisitedSet = .{};
-        defer tree_visited.deinit(self.gpa);
-
         var resolve_visited: VisitedSet = .{};
         defer resolve_visited.deinit(self.gpa);
 
-        const catalog_val = try self.resolveIndirectInternal(&scratch, &self.names, root_entry, 0, &resolve_visited);
-        const catalog = catalog_val.asDict() orelse return error.MissingRoot;
-
-        const pages_entry = catalog.get(.Pages) orelse return error.MissingPages;
+        const catalog_val = self.resolveIndirectInternal(&scratch, &self.names, root_entry, 0, &resolve_visited) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => Value.null_val,
+        };
+        var catalog_opt = valueAsPageTreeDict(catalog_val);
 
         var page_list: std.ArrayListUnmanaged(PageMeta) = .empty;
         errdefer page_list.deinit(self.gpa);
 
-        const initial_inherited = InheritedAttrs{};
-        try self.walkPageNode(
-            &scratch,
-            pages_entry,
-            initial_inherited,
-            0,
-            &tree_visited,
-            &page_list,
-        );
+        var pages_entry: ?Value = if (catalog_opt) |cat| cat.get(.Pages) else null;
+        var tree_had_issue = (pages_entry == null);
+        var had_broken_ref = (catalog_opt == null and root_entry == .indirect);
+        if (pages_entry) |pe| {
+            const outcome = try self.walkPageTreeIterative(&scratch, pe, &page_list);
+            tree_had_issue = outcome.had_issue;
+            had_broken_ref = had_broken_ref or outcome.had_broken_ref;
+        }
+
+        // If the standard XRef passed O(1) spot-checking (or hit a broken /Prev chain) yet
+        // page-tree traversal encountered an unresolvable/corrupt indirect ref, run linear-scan
+        // XRef reconstruction on demand and adopt it whenever it recovers strictly more pages.
+        if (!self.reconstructed_xref and had_broken_ref) {
+            try self.tryRebuildXRefForPageTree(&scratch, &page_list, &catalog_opt, &pages_entry, &tree_had_issue);
+        }
+
+        // Fallback: if `/Pages` tree was missing/broken, claimed `/Count > 0`, or hit an error
+        // and yielded 0 pages, recover `/Type /Page` objects directly by scanning XRef in
+        // ascending object-number order.
+        if (page_list.items.len == 0 and tree_had_issue) {
+            try self.scanXRefForPages(&scratch, &page_list);
+        }
+
+        if (page_list.items.len == 0) {
+            if (catalog_opt == null) return error.MissingRoot;
+            if (pages_entry == null) return error.MissingPages;
+        }
 
         self.pages = try page_list.toOwnedSlice(self.gpa);
+    }
+
+    fn tryRebuildXRefForPageTree(
+        self: *Document,
+        scratch: *PageScratch,
+        page_list: *std.ArrayListUnmanaged(PageMeta),
+        catalog_opt: *?DictView,
+        pages_entry: *?Value,
+        tree_had_issue: *bool,
+    ) anyerror!void {
+        const max_objs: u32 = @intCast(@max(self.xref.len, xref_mod.default_max_objects));
+        const rebuilt_raw = xref_mod.rebuildXRefLinearScan(
+            self.gpa,
+            self.arena.allocator(),
+            &self.names,
+            self.source,
+            .{
+                .stream_decoder = self.stream_decoder,
+                .max_objects = max_objs,
+            },
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return,
+        };
+
+        var rebuilt_entries: []XRefEntry = rebuilt_raw.entries;
+        errdefer self.gpa.free(rebuilt_entries);
+
+        // Preserve any `.compressed` (/ObjStm) entries from the original XRef when linear scan
+        // did not populate those object slots (e.g. encrypted or skipped ObjStms).
+        if (self.xref.len > rebuilt_entries.len) {
+            const grown = try self.gpa.alloc(XRefEntry, self.xref.len);
+            @memcpy(grown[0..rebuilt_entries.len], rebuilt_entries);
+            @memset(grown[rebuilt_entries.len..], XRefEntry{});
+            self.gpa.free(rebuilt_entries);
+            rebuilt_entries = grown;
+        }
+        for (self.xref, 0..) |old_e, idx| {
+            if (old_e.kind == .compressed and !rebuilt_entries[idx].isPopulated()) {
+                rebuilt_entries[idx] = old_e;
+            }
+        }
+
+        const old_xref = self.xref;
+        const old_trailer = self.trailer;
+        const old_base = self.xref_offset_base;
+
+        self.xref = rebuilt_entries;
+        self.trailer = rebuilt_raw.trailer;
+        self.xref_offset_base = 0;
+        self.reconstructed_xref = true;
+
+        var rebuilt_pages: std.ArrayListUnmanaged(PageMeta) = .empty;
+        errdefer {
+            rebuilt_pages.deinit(self.gpa);
+            self.xref = old_xref;
+            self.trailer = old_trailer;
+            self.xref_offset_base = old_base;
+            self.reconstructed_xref = false;
+        }
+
+        scratch.reset();
+        const new_root = self.trailer.get(.Root) orelse old_trailer.get(.Root);
+        var new_cat_opt: ?DictView = null;
+        if (new_root) |nr| {
+            var rv: VisitedSet = .{};
+            defer rv.deinit(self.gpa);
+            const cv = self.resolveIndirectInternal(scratch, &self.names, nr, 0, &rv) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => Value.null_val,
+            };
+            new_cat_opt = valueAsPageTreeDict(cv);
+        }
+
+        const new_pages_entry: ?Value = if (new_cat_opt) |cat| cat.get(.Pages) else null;
+        var new_had_issue = (new_pages_entry == null);
+        if (new_pages_entry) |pe| {
+            const out = try self.walkPageTreeIterative(scratch, pe, &rebuilt_pages);
+            new_had_issue = out.had_issue;
+        }
+        if (rebuilt_pages.items.len == 0 and new_had_issue) {
+            try self.scanXRefForPages(scratch, &rebuilt_pages);
+        }
+
+        if (rebuilt_pages.items.len > page_list.items.len) {
+            self.gpa.free(old_xref);
+            page_list.deinit(self.gpa);
+            page_list.* = rebuilt_pages;
+            catalog_opt.* = new_cat_opt;
+            pages_entry.* = new_pages_entry;
+            tree_had_issue.* = new_had_issue;
+        } else {
+            rebuilt_pages.deinit(self.gpa);
+            self.xref = old_xref;
+            self.trailer = old_trailer;
+            self.xref_offset_base = old_base;
+            self.reconstructed_xref = false;
+            self.gpa.free(rebuilt_entries);
+        }
     }
 
     const InheritedAttrs = struct {
@@ -552,36 +695,233 @@ pub const Document = struct {
         resources_chain: []const Value = &.{},
     };
 
-    fn walkPageNode(
-        self: *Document,
-        scratch: *PageScratch,
+    const WalkFrame = struct {
         node_val: Value,
         inherited: InheritedAttrs,
         depth: u16,
-        tree_visited: *VisitedSet,
-        out_pages: *std.ArrayListUnmanaged(PageMeta),
-    ) anyerror!void {
-        if (depth >= self.max_tree_depth) return error.MaxDepthExceeded;
+    };
 
-        var node_ref: ObjRef = ObjRef.init(0, 0);
-        if (node_val == .indirect) {
-            node_ref = node_val.indirect;
-            // Cycle & DAG guard: reject any node already visited in the page tree!
-            if (!try tree_visited.insert(self.gpa, node_ref.toKey())) {
-                return error.CyclicReference;
+    const WalkOutcome = struct {
+        had_issue: bool = false,
+        had_broken_ref: bool = false,
+    };
+
+    /// Walks `/Pages -> /Kids -> /Page` iteratively, reporting any traversal anomaly (`had_issue`)
+    /// and whether an indirect reference failed to resolve to a valid page-tree dict (`had_broken_ref`).
+    fn walkPageTreeIterative(
+        self: *Document,
+        scratch: *PageScratch,
+        root_pages_entry: Value,
+        out_pages: *std.ArrayListUnmanaged(PageMeta),
+    ) anyerror!WalkOutcome {
+        // Tracks visited intermediate `/Pages` branch nodes so cycles and shared `/Pages` DAG
+        // subtrees are skipped cleanly while duplicate leaf `/Page` refs are still emitted.
+        var visited_pages_nodes: VisitedSet = .{};
+        defer visited_pages_nodes.deinit(self.gpa);
+
+        var stack: std.ArrayListUnmanaged(WalkFrame) = .empty;
+        defer stack.deinit(self.gpa);
+
+        // Promote root entry so it remains valid across periodic `scratch.reset()`.
+        const cloned_root = try types.cloneValue(self.arena.allocator(), root_pages_entry);
+        try stack.append(self.gpa, .{
+            .node_val = cloned_root,
+            .inherited = .{},
+            .depth = 0,
+        });
+
+        var outcome: WalkOutcome = .{};
+        var steps_since_reset: usize = 0;
+        while (stack.pop()) |frame| {
+            if (frame.depth >= self.max_tree_depth) {
+                outcome.had_issue = true;
+                continue;
+            }
+
+            var node_ref: ObjRef = ObjRef.init(0, 0);
+            if (frame.node_val == .indirect) {
+                node_ref = frame.node_val.indirect;
+                if (visited_pages_nodes.contains(node_ref.toKey())) {
+                    outcome.had_issue = true;
+                    continue;
+                }
+            }
+
+            steps_since_reset += 1;
+            if (steps_since_reset >= 64) {
+                scratch.reset();
+                steps_since_reset = 0;
+            }
+
+            var resolve_visited: VisitedSet = .{};
+            defer resolve_visited.deinit(self.gpa);
+
+            const resolved = self.resolveIndirectInternal(scratch, &self.names, frame.node_val, 0, &resolve_visited) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {
+                    outcome.had_issue = true;
+                    if (frame.node_val == .indirect) outcome.had_broken_ref = true;
+                    continue;
+                },
+            };
+            const dict = valueAsPageTreeDict(resolved) orelse {
+                outcome.had_issue = true;
+                if (frame.node_val == .indirect) outcome.had_broken_ref = true;
+                continue;
+            };
+
+            const attrs = try self.mergeInheritedAttrs(scratch, dict, frame.inherited);
+
+            const node_type = dict.getName(.Type);
+            const has_kids = dict.contains(.Kids);
+            const is_pages_node = (node_type == .Pages) or (node_type != .Page and has_kids);
+
+            if (is_pages_node) {
+                if (dict.getInt(.Count)) |cnt| {
+                    if (cnt > 0) outcome.had_issue = true;
+                }
+                if (frame.node_val == .indirect) {
+                    if (!try visited_pages_nodes.insert(self.gpa, node_ref.toKey())) {
+                        outcome.had_issue = true;
+                        continue;
+                    }
+                }
+                if (frame.depth + 1 >= self.max_tree_depth) {
+                    outcome.had_issue = true;
+                    continue;
+                }
+
+                const kids_entry = dict.get(.Kids) orelse {
+                    outcome.had_issue = true;
+                    continue;
+                };
+                var kv_vis: VisitedSet = .{};
+                defer kv_vis.deinit(self.gpa);
+                const kids_val = self.resolveIndirectInternal(scratch, &self.names, kids_entry, 0, &kv_vis) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => {
+                        outcome.had_issue = true;
+                        if (kids_entry == .indirect) outcome.had_broken_ref = true;
+                        continue;
+                    },
+                };
+                const kids_arr = kids_val.asArray() orelse {
+                    outcome.had_issue = true;
+                    if (kids_entry == .indirect) outcome.had_broken_ref = true;
+                    continue;
+                };
+
+                // Push kids in reverse order onto LIFO stack so traversal preserves left-to-right page order.
+                var i = kids_arr.len;
+                while (i > 0) {
+                    i -= 1;
+                    const kid = kids_arr[i];
+                    if (kid == .null_val) {
+                        outcome.had_issue = true;
+                        continue;
+                    }
+                    const stored_kid = if (kid == .indirect)
+                        kid
+                    else
+                        try types.cloneValue(self.arena.allocator(), kid);
+                    try stack.append(self.gpa, .{
+                        .node_val = stored_kid,
+                        .inherited = attrs,
+                        .depth = frame.depth + 1,
+                    });
+                }
+            } else if (node_type == .Page or !has_kids) {
+                if (out_pages.items.len >= self.max_pages) return error.TooManyPages;
+                try self.appendPageMeta(node_ref, dict, attrs, out_pages);
             }
         }
 
-        var resolve_visited: VisitedSet = .{};
-        defer resolve_visited.deinit(self.gpa);
+        return outcome;
+    }
 
-        const resolved = self.resolveIndirectInternal(scratch, &self.names, node_val, 0, &resolve_visited) catch |err| switch (err) {
-            error.OutOfMemory, error.CyclicReference, error.MaxDepthExceeded => return err,
-            else => return,
-        };
-        const dict = resolved.asDict() orelse return;
+    fn scanXRefForPages(
+        self: *Document,
+        scratch: *PageScratch,
+        out_pages: *std.ArrayListUnmanaged(PageMeta),
+    ) anyerror!void {
+        var steps_since_reset: usize = 0;
+        for (self.xref, 0..) |entry, idx| {
+            if (idx == 0) continue;
+            if (entry.kind == .free) continue;
 
-        // Compute inherited attributes at this node.
+            steps_since_reset += 1;
+            if (steps_since_reset >= 32) {
+                scratch.reset();
+                steps_since_reset = 0;
+            }
+
+            const ref = ObjRef.init(@intCast(idx), entry.gen);
+            var vis: VisitedSet = .{};
+            defer vis.deinit(self.gpa);
+            _ = try vis.insert(self.gpa, ref.toKey());
+
+            const val = self.resolveObjectInternal(scratch, &self.names, ref, 0, &vis) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => continue,
+            };
+            const dict = valueAsPageTreeDict(val) orelse continue;
+            // Strictly require `/Type /Page` (skip `/Type /Pages` and non-page dicts).
+            if (dict.getName(.Type) != .Page) continue;
+
+            if (out_pages.items.len >= self.max_pages) return error.TooManyPages;
+
+            // Collect inherited attributes by walking `/Parent` upward if present.
+            const parent_attrs = try self.collectParentAttrs(scratch, dict.get(.Parent));
+            const attrs = try self.mergeInheritedAttrs(scratch, dict, parent_attrs);
+            try self.appendPageMeta(ref, dict, attrs, out_pages);
+        }
+    }
+
+    fn collectParentAttrs(
+        self: *Document,
+        scratch: *PageScratch,
+        first_parent: ?Value,
+    ) anyerror!InheritedAttrs {
+        var chain: [32]DictView = undefined;
+        var chain_len: usize = 0;
+
+        var visited: VisitedSet = .{};
+        defer visited.deinit(self.gpa);
+
+        var cur_opt = first_parent;
+        while (cur_opt) |cur| {
+            if (chain_len >= chain.len) break;
+            if (cur == .indirect) {
+                if (!try visited.insert(self.gpa, cur.indirect.toKey())) break;
+            }
+            var rv: VisitedSet = .{};
+            defer rv.deinit(self.gpa);
+            const resolved = self.resolveIndirectInternal(scratch, &self.names, cur, 0, &rv) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => break,
+            };
+            const pdict = valueAsPageTreeDict(resolved) orelse break;
+            chain[chain_len] = pdict;
+            chain_len += 1;
+            cur_opt = pdict.get(.Parent);
+        }
+
+        // Apply ancestors root-to-leaf so closer ancestors override outer ones.
+        var attrs = InheritedAttrs{};
+        var i = chain_len;
+        while (i > 0) {
+            i -= 1;
+            attrs = try self.mergeInheritedAttrs(scratch, chain[i], attrs);
+        }
+        return attrs;
+    }
+
+    fn mergeInheritedAttrs(
+        self: *Document,
+        scratch: *PageScratch,
+        dict: DictView,
+        inherited: InheritedAttrs,
+    ) anyerror!InheritedAttrs {
         var attrs = inherited;
 
         if (dict.get(.MediaBox)) |mb_val| {
@@ -615,48 +955,35 @@ pub const Document = struct {
             attrs.resources_chain = new_chain;
         }
 
-        const node_type = dict.getName(.Type);
-        const has_kids = dict.contains(.Kids);
-        const is_pages_node = (node_type == .Pages) or (node_type != .Page and has_kids);
+        return attrs;
+    }
 
-        if (is_pages_node) {
-            const kids_entry = dict.get(.Kids) orelse return;
-            var kv_vis: VisitedSet = .{};
-            defer kv_vis.deinit(self.gpa);
-            const kids_val = try self.resolveIndirectInternal(scratch, &self.names, kids_entry, 0, &kv_vis);
-            const kids_arr = kids_val.asArray() orelse return;
+    fn appendPageMeta(
+        self: *Document,
+        node_ref: ObjRef,
+        dict: DictView,
+        attrs: InheritedAttrs,
+        out_pages: *std.ArrayListUnmanaged(PageMeta),
+    ) anyerror!void {
+        const media_box = attrs.media_box orelse [4]f64{ 0, 0, 612, 792 };
+        const crop_box = attrs.crop_box orelse media_box;
+        const rotate = attrs.rotate orelse 0;
 
-            // Clone kids references to a local slice before recursing so scratch stays untouched.
-            const kids_copy = try self.gpa.dupe(Value, kids_arr);
-            defer self.gpa.free(kids_copy);
+        const contents: ?Value = if (dict.get(.Contents)) |c_val|
+            try types.cloneValue(self.arena.allocator(), c_val)
+        else
+            null;
 
-            for (kids_copy) |kid| {
-                if (kid == .null_val) continue;
-                try self.walkPageNode(scratch, kid, attrs, depth + 1, tree_visited, out_pages);
-            }
-        } else if (node_type == .Page or !has_kids) {
-            if (out_pages.items.len >= self.max_pages) return error.TooManyPages;
-
-            const media_box = attrs.media_box orelse [4]f64{ 0, 0, 612, 792 };
-            const crop_box = attrs.crop_box orelse media_box;
-            const rotate = attrs.rotate orelse 0;
-
-            const contents: ?Value = if (dict.get(.Contents)) |c_val|
-                try types.cloneValue(self.arena.allocator(), c_val)
-            else
-                null;
-
-            try out_pages.append(self.gpa, .{
-                .ref = node_ref,
-                .index = PageIndex.fromInt(@intCast(out_pages.items.len)),
-                .media_box = media_box,
-                .crop_box = crop_box,
-                .rotate = rotate,
-                .contents = contents,
-                .resources = attrs.resources,
-                .resources_chain = attrs.resources_chain,
-            });
-        }
+        try out_pages.append(self.gpa, .{
+            .ref = node_ref,
+            .index = PageIndex.fromInt(@intCast(out_pages.items.len)),
+            .media_box = media_box,
+            .crop_box = crop_box,
+            .rotate = rotate,
+            .contents = contents,
+            .resources = attrs.resources,
+            .resources_chain = attrs.resources_chain,
+        });
     }
 
     fn parseRect(self: *Document, scratch: *PageScratch, val: Value) anyerror!?[4]f64 {
@@ -676,6 +1003,20 @@ pub const Document = struct {
         return rect;
     }
 };
+
+fn valueAsPageTreeDict(val: Value) ?DictView {
+    return switch (val) {
+        .dict => |d| d,
+        .stream => |s| blk: {
+            const ty = s.dict.getName(.Type);
+            if (ty == .Page or ty == .Pages or ty == .Catalog or s.dict.contains(.Kids) or s.dict.contains(.Pages)) {
+                break :blk s.dict;
+            }
+            break :blk null;
+        },
+        else => null,
+    };
+}
 
 fn normalizeRotate(raw: i64) i16 {
     const m = @mod(raw, 360);
@@ -766,7 +1107,7 @@ test "Document flattens page tree with MediaBox, CropBox, Rotate, and Resources 
     try std.testing.expectEqualStrings("BT (Hi) Tj ET", decoded);
 }
 
-test "Document rejects page tree cycles without infinite loop" {
+test "Document skips pure page tree cycles without infinite loop" {
     const cyclic_pdf =
         \\%PDF-1.7
         \\1 0 obj
@@ -783,10 +1124,9 @@ test "Document rejects page tree cycles without infinite loop" {
         \\%%EOF
     ;
 
-    try std.testing.expectError(
-        error.CyclicReference,
-        Document.open(std.testing.allocator, ByteSource.fromMemory(cyclic_pdf), .{}),
-    );
+    var doc = try Document.open(std.testing.allocator, ByteSource.fromMemory(cyclic_pdf), .{});
+    defer doc.close();
+    try std.testing.expectEqual(@as(usize, 0), doc.pageCount());
 }
 
 test "Document resolves compressed /ObjStm objects without double decryption" {
@@ -958,4 +1298,217 @@ test "Document works end-to-end over paged ByteSource inside BudgetAllocator wit
 
     // Flat high-water mark after warmup!
     try std.testing.expectEqual(peak_after_warmup, budget.peak_bytes);
+}
+
+test "Document skips cyclic /Pages cleanly, emits duplicate leaf /Page, handles depth 120, and recovers via XRef /Page fallback" {
+    const alloc = std.testing.allocator;
+
+    // 1. Cyclic /Pages branch + valid page (like pages-loop.pdf): skips cycle, recovers 1 page.
+    const loop_pdf =
+        \\%PDF-1.7
+        \\1 0 obj
+        \\<< /Type /Catalog /Pages 2 0 R >>
+        \\endobj
+        \\2 0 obj
+        \\<< /Type /Pages /Kids [3 0 R 2 0 R] /Count 1 >>
+        \\endobj
+        \\3 0 obj
+        \\<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>
+        \\endobj
+        \\trailer
+        \\<< /Size 4 /Root 1 0 R >>
+        \\%%EOF
+    ;
+    var doc_loop = try Document.open(alloc, ByteSource.fromMemory(loop_pdf), .{});
+    defer doc_loop.close();
+    try std.testing.expectEqual(@as(usize, 1), doc_loop.pageCount());
+    try std.testing.expect(ObjRef.eql(ObjRef.init(3, 0), doc_loop.pageMeta(PageIndex.fromInt(0)).?.ref));
+
+    // 2. Duplicate leaf /Page in /Kids (like duplicate-page-inherited.pdf): emits 2 pages.
+    const dup_pdf =
+        \\%PDF-1.7
+        \\1 0 obj
+        \\<< /Type /Catalog /Pages 2 0 R >>
+        \\endobj
+        \\2 0 obj
+        \\<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 /MediaBox [0 0 612 792] >>
+        \\endobj
+        \\3 0 obj
+        \\<< /Type /Page /Parent 2 0 R >>
+        \\endobj
+        \\trailer
+        \\<< /Size 4 /Root 1 0 R >>
+        \\%%EOF
+    ;
+    var doc_dup = try Document.open(alloc, ByteSource.fromMemory(dup_pdf), .{});
+    defer doc_dup.close();
+    try std.testing.expectEqual(@as(usize, 2), doc_dup.pageCount());
+
+    // 3. Deep page tree (depth 120 > old 64 limit, <= 256).
+    var deep_buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer deep_buf.deinit(alloc);
+    try deep_buf.appendSlice(alloc, "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    const depth: usize = 120;
+    for (2..depth + 2) |obj_id| {
+        try deep_buf.print(alloc, "{d} 0 obj\n<< /Type /Pages /Kids [{d} 0 R] /Count 1 >>\nendobj\n", .{ obj_id, obj_id + 1 });
+    }
+    try deep_buf.print(alloc, "{d} 0 obj\n<< /Type /Page /MediaBox [0 0 500 700] >>\nendobj\n", .{depth + 2});
+    try deep_buf.print(alloc, "trailer\n<< /Size {d} /Root 1 0 R >>\n%%EOF\n", .{depth + 3});
+
+    var doc_deep = try Document.open(alloc, ByteSource.fromMemory(deep_buf.items), .{});
+    defer doc_deep.close();
+    try std.testing.expectEqual(@as(usize, 1), doc_deep.pageCount());
+
+    // 4. Broken /Pages (points to missing object 99 0 R): fallback scans XRef for /Type /Page in object order!
+    const broken_pages_pdf =
+        \\%PDF-1.7
+        \\1 0 obj
+        \\<< /Type /Catalog /Pages 99 0 R >>
+        \\endobj
+        \\5 0 obj
+        \\<< /Type /Pages /Kids [] /MediaBox [0 0 400 600] >>
+        \\endobj
+        \\7 0 obj
+        \\<< /Type /Page /Parent 5 0 R >>
+        \\endobj
+        \\3 0 obj
+        \\<< /Type /Page /MediaBox [0 0 300 400] >>
+        \\endobj
+        \\trailer
+        \\<< /Size 10 /Root 1 0 R >>
+        \\%%EOF
+    ;
+    var doc_fb = try Document.open(alloc, ByteSource.fromMemory(broken_pages_pdf), .{});
+    defer doc_fb.close();
+    try std.testing.expectEqual(@as(usize, 2), doc_fb.pageCount());
+    // Must be in object-number order: obj 3 first, then obj 7 (skipping /Type /Pages obj 5).
+    try std.testing.expect(ObjRef.eql(ObjRef.init(3, 0), doc_fb.pageMeta(PageIndex.fromInt(0)).?.ref));
+    try std.testing.expect(ObjRef.eql(ObjRef.init(7, 0), doc_fb.pageMeta(PageIndex.fromInt(1)).?.ref));
+    try std.testing.expectEqual([4]f64{ 0, 0, 400, 600 }, doc_fb.pageMeta(PageIndex.fromInt(1)).?.media_box);
+}
+
+test "Document.decodeStream does not leak decoder temporary buffers into PageScratch arena" {
+    // Mock decoder that allocates and frees a 64 KiB temp scratch buffer on every call (simulating Flate/filter pipeline).
+    const TempAllocDecoder = struct {
+        fn decode(_: *anyopaque, allocator: std.mem.Allocator, _: DictView, raw: []const u8) anyerror![]u8 {
+            const temp = try allocator.alloc(u8, 64 * 1024);
+            defer allocator.free(temp);
+            temp[0] = 0x42;
+            return try allocator.dupe(u8, raw);
+        }
+    };
+
+    const pdf =
+        \\%PDF-1.7
+        \\1 0 obj
+        \\<< /Type /Catalog /Pages 2 0 R >>
+        \\endobj
+        \\2 0 obj
+        \\<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+        \\endobj
+        \\3 0 obj
+        \\<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>
+        \\endobj
+        \\4 0 obj
+        \\<< /Filter /FlateDecode /Length 13 >>
+        \\stream
+        \\BT (Hi) Tj ET
+        \\endstream
+        \\endobj
+        \\trailer
+        \\<< /Size 5 /Root 1 0 R >>
+        \\%%EOF
+    ;
+
+    // 512 KiB budget: 100 calls * 64 KiB temp = 6.4 MiB if leaked into scratch.arena!
+    var budget = types.BudgetAllocator.init(std.testing.allocator, 512 * 1024);
+    const alloc = budget.allocator();
+
+    var dec_ctx: u8 = 0;
+    var doc = try Document.open(alloc, ByteSource.fromMemory(pdf), .{
+        .stream_decoder = .{ .ctx = &dec_ctx, .decode = TempAllocDecoder.decode },
+    });
+    defer doc.close();
+
+    var scratch = doc.createScratch(alloc);
+    defer scratch.deinit();
+
+    const p0 = doc.pageMeta(PageIndex.fromInt(0)).?;
+    const st = (try doc.resolveIndirect(&scratch, p0.contents.?)).asStream().?;
+
+    // Call decodeStream 100 times WITHOUT resetting scratch (simulating 100 Form XObjects on one page).
+    for (0..100) |_| {
+        const bytes = try doc.decodeStream(&scratch, st);
+        try std.testing.expectEqualStrings("BT (Hi) Tj ET", bytes);
+    }
+
+    // Also verify decodeStreamToBacking frees cleanly via backing_allocator.
+    const owned = try doc.decodeStreamToBacking(&scratch, st);
+    defer scratch.backing_allocator.free(owned);
+    try std.testing.expectEqualStrings("BT (Hi) Tj ET", owned);
+}
+
+test "Document accepts stream-wrapped /Page dictionary and rebuilds XRef when standard XRef has corrupt page offsets" {
+    const alloc = std.testing.allocator;
+
+    // 1. Page dictionary wrapped as a stream (SafeDocs Dialect-DictIsStream.pdf).
+    const stream_page_pdf =
+        \\%PDF-1.5
+        \\1 0 obj
+        \\<< /Type /Catalog /Pages 2 0 R >>
+        \\endobj
+        \\2 0 obj
+        \\<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+        \\endobj
+        \\3 0 obj
+        \\<< /Type /Page /Parent 2 0 R /MediaBox [0 0 130 130] /Length 0 >>
+        \\stream
+        \\
+        \\endstream
+        \\endobj
+        \\trailer
+        \\<< /Size 4 /Root 1 0 R >>
+        \\%%EOF
+    ;
+    var doc_stream = try Document.open(alloc, ByteSource.fromMemory(stream_page_pdf), .{});
+    defer doc_stream.close();
+    try std.testing.expectEqual(@as(usize, 1), doc_stream.pageCount());
+    try std.testing.expectEqual([4]f64{ 0, 0, 130, 130 }, doc_stream.pageMeta(PageIndex.fromInt(0)).?.media_box);
+
+    // 2. Standard XRef passes O(1) spot-check, but a page entry is swapped with a content stream (bad34.pdf)
+    //    or has a corrupt offset (JHOVE PDF-HUL-35): buildPageTree rebuilds XRef and recovers all pages!
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(alloc);
+    try buf.appendSlice(alloc, "%PDF-1.4\n");
+    const off1 = buf.items.len;
+    try buf.appendSlice(alloc, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    const off2 = buf.items.len;
+    try buf.appendSlice(alloc, "2 0 obj\n<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>\nendobj\n");
+    const off4 = buf.items.len;
+    try buf.appendSlice(alloc, "4 0 obj\n<< /Length 13 >>\nstream\nBT (Hi) Tj ET\nendstream\nendobj\n");
+    const off3 = buf.items.len;
+    try buf.appendSlice(alloc, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n");
+    const off5 = buf.items.len;
+    try buf.appendSlice(alloc, "5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 700] >>\nendobj\n");
+    const off6 = buf.items.len;
+    try buf.appendSlice(alloc, "6 0 obj\n<< /Type /Font /BaseFont /Helvetica >>\nendobj\n");
+    const off7 = buf.items.len;
+    try buf.appendSlice(alloc, "7 0 obj\n<< /Type /Font /BaseFont /Courier >>\nendobj\n");
+    const xref_off = buf.items.len;
+    try buf.appendSlice(alloc, "xref\n0 8\n0000000000 65535 f \n");
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{off1});
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{off2});
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{off4}); // SWAPPED: obj 3 points to content stream obj 4!
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{off3}); // SWAPPED: obj 4 points to page obj 3!
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{off5 + 9}); // CORRUPT offset for page obj 5!
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{off6});
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{off7});
+    try buf.print(alloc, "trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{d}\n%%EOF\n", .{xref_off});
+
+    var doc_rec = try Document.open(alloc, ByteSource.fromMemory(buf.items), .{});
+    defer doc_rec.close();
+    try std.testing.expect(doc_rec.reconstructed_xref);
+    try std.testing.expectEqual(@as(usize, 2), doc_rec.pageCount());
+    try std.testing.expect(ObjRef.eql(ObjRef.init(3, 0), doc_rec.pageMeta(PageIndex.fromInt(0)).?.ref));
+    try std.testing.expect(ObjRef.eql(ObjRef.init(5, 0), doc_rec.pageMeta(PageIndex.fromInt(1)).?.ref));
 }

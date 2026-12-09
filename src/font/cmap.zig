@@ -197,6 +197,20 @@ pub const CMap = struct {
         self.* = .{};
     }
 
+    /// Returns true when this CMap has no Unicode or CID mappings and is not an Identity CMap.
+    pub fn isEmpty(self: *const CMap) bool {
+        return !self.is_identity and
+            self.bf_single.len == 0 and
+            self.bf_ranges.len == 0 and
+            self.cid_single.len == 0 and
+            self.cid_ranges.len == 0;
+    }
+
+    /// Returns true when this CMap has at least one `bfchar` or `bfrange` Unicode mapping.
+    pub fn hasUnicodeMappings(self: *const CMap) bool {
+        return self.bf_single.len > 0 or self.bf_ranges.len > 0;
+    }
+
     /// Consume the next variable-length character code (1..4 bytes) from `bytes`
     /// using byte-wise `codespacerange` matching per Adobe TN #5014 / ISO 32000-1.
     pub fn nextCode(self: *const CMap, bytes: []const u8) CodeStep {
@@ -1050,4 +1064,20 @@ test "CMap handles whitespace in hex, comments, lone surrogates, and override pr
     try std.testing.expectEqualStrings("\xEF\xBF\xBD", cm.lookupUnicode(2, 0x0004, &scratch).?);
     // Single-byte destination hex <20> -> ASCII space
     try std.testing.expectEqualStrings(" ", cm.lookupUnicode(2, 0x0005, &scratch).?);
+    try std.testing.expect(!cm.isEmpty());
+    try std.testing.expect(cm.hasUnicodeMappings());
+
+    // Empty /ToUnicode stream (e.g. tracemonkey Calibri) reports isEmpty() == true
+    const empty_src =
+        \\/CIDInit /ProcSet findresource begin
+        \\begincmap
+        \\1 begincodespacerange
+        \\<0000> <FFFF>
+        \\endcodespacerange
+        \\endcmap
+    ;
+    var empty_cm = try CMap.parse(std.testing.allocator, empty_src);
+    defer empty_cm.deinit(std.testing.allocator);
+    try std.testing.expect(empty_cm.isEmpty());
+    try std.testing.expect(!empty_cm.hasUnicodeMappings());
 }

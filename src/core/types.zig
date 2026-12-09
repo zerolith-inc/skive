@@ -96,6 +96,19 @@ pub const NameId = enum(u32) {
     Annots,
     Metadata,
     Linearized,
+    AP,
+    AS,
+    F,
+    D,
+    Rect,
+    Widget,
+    FreeText,
+    AcroForm,
+    Fields,
+    T,
+    DA,
+    DR,
+    NeedAppearances,
 
     // Resource categories & XObjects
     Font,
@@ -171,6 +184,10 @@ pub const NameId = enum(u32) {
     FontMatrix,
     CharProcs,
     ActualText,
+    CIDToGIDMap,
+    CMapName,
+    WMode,
+    UseCMap,
 
     // Encryption / Security Handler
     Encrypt,
@@ -190,6 +207,13 @@ pub const NameId = enum(u32) {
     Perms,
     AuthEvent,
     Name,
+    EFF,
+    Standard,
+    StdCF,
+    V2,
+    AESV2,
+    AESV3,
+    None,
 
     _,
 
@@ -1117,6 +1141,8 @@ pub const PageScratch = struct {
     retain_limit: usize = default_retain_limit,
     local_names: NameTable,
     objstm_cache: ObjStmCache = .{},
+    /// Reusable 64 KiB Flate decompression window allocated lazily from `backing_allocator`.
+    flate_window: ?[]u8 = null,
 
     pub fn init(backing: std.mem.Allocator, parent_names: ?*const NameTable) PageScratch {
         return .{
@@ -1128,13 +1154,26 @@ pub const PageScratch = struct {
             else
                 NameTable.init(backing),
             .objstm_cache = .{},
+            .flate_window = null,
         };
     }
 
     pub fn deinit(self: *PageScratch) void {
+        if (self.flate_window) |w| {
+            self.backing_allocator.free(w);
+            self.flate_window = null;
+        }
         self.objstm_cache.deinit(self.backing_allocator);
         self.local_names.deinit();
         self.arena.deinit();
+    }
+
+    /// Returns a reusable 64 KiB Flate window owned by `backing_allocator`, allocating it once on first use.
+    pub fn ensureFlateWindow(self: *PageScratch) std.mem.Allocator.Error![]u8 {
+        if (self.flate_window) |w| return w;
+        const w = try self.backing_allocator.alloc(u8, std.compress.flate.max_window_len);
+        self.flate_window = w;
+        return w;
     }
 
     pub fn allocator(self: *PageScratch) std.mem.Allocator {
@@ -1142,15 +1181,19 @@ pub const PageScratch = struct {
     }
 
     /// Resets per-page arena memory (retaining up to `retain_limit` = 4 MiB) and clears local names.
-    /// Keeps the 4-slot `/ObjStm` mini-LRU warm across pages processed by the same worker.
+    /// Keeps the 4-slot `/ObjStm` mini-LRU and reusable Flate window warm across pages processed by the same worker.
     pub fn reset(self: *PageScratch) void {
         _ = self.arena.reset(.{ .retain_with_limit = self.retain_limit });
         self.local_names.clearRetainingCapacity();
     }
 
-    /// Releases everything including the `/ObjStm` cache (for end-of-request cleanup in WASM).
+    /// Releases everything including the `/ObjStm` cache and Flate window (for end-of-request cleanup in WASM).
     pub fn resetAll(self: *PageScratch) void {
         self.reset();
+        if (self.flate_window) |w| {
+            self.backing_allocator.free(w);
+            self.flate_window = null;
+        }
         self.objstm_cache.deinit(self.backing_allocator);
         self.objstm_cache = .{};
     }
@@ -1350,7 +1393,20 @@ test "PageScratch resets arena while retaining 4-slot ObjStm mini-LRU" {
 
     // Allocate in page arena, then reset; ObjStm cache remains intact.
     _ = try scratch.allocator().alloc(u8, 2048);
+    const w1 = try scratch.ensureFlateWindow();
+    try std.testing.expectEqual(@as(usize, std.compress.flate.max_window_len), w1.len);
     scratch.reset();
+    const w2 = try scratch.ensureFlateWindow();
+    try std.testing.expectEqual(w1.ptr, w2.ptr);
     try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(5)) != null);
     try std.testing.expectEqual(@as(u64, 2), scratch.objstm_cache.hits);
+
+    // Verify Slice 1 Track 3A static NameId additions.
+    try std.testing.expectEqual(NameId.AP, NameId.fromStatic("AP").?);
+    try std.testing.expectEqual(NameId.AS, NameId.fromStatic("AS").?);
+    try std.testing.expectEqual(NameId.F, NameId.fromStatic("F").?);
+    try std.testing.expectEqual(NameId.CIDToGIDMap, NameId.fromStatic("CIDToGIDMap").?);
+    try std.testing.expectEqual(NameId.EFF, NameId.fromStatic("EFF").?);
+    try std.testing.expectEqual(NameId.Standard, NameId.fromStatic("Standard").?);
+    try std.testing.expectEqual(NameId.StdCF, NameId.fromStatic("StdCF").?);
 }

@@ -3,6 +3,7 @@ const flate = std.compress.flate;
 const filter = @import("filter.zig");
 
 pub const Error = filter.Error;
+pub const window_len: usize = flate.max_window_len;
 
 const PaddedReader = struct {
     src: []const u8,
@@ -82,6 +83,10 @@ pub fn parseZlibHeader(input: []const u8) ?usize {
 /// deflate so missing/corrupted Adler-32 footers or trailing garbage never fail.
 /// Falls back to raw deflate when no valid zlib header is present, recovers cleanly
 /// decoded partial output on truncated streams, and enforces `max_output_bytes`.
+///
+/// Uses a stack-local 64 KiB window so calling with an `ArenaAllocator` never leaks
+/// 64 KiB per stream decode. For explicit backing-allocator scratch or reusable
+/// worker windows, use `flateDecodeStdWithScratch` or `flateDecodeStdWithWindow`.
 pub fn flateDecodeStd(
     gpa: std.mem.Allocator,
     input: []const u8,
@@ -91,10 +96,58 @@ pub fn flateDecodeStd(
         return try gpa.alloc(u8, 0);
     }
 
+    var window: [flate.max_window_len]u8 = undefined;
+    return flateDecodeStdWithWindow(gpa, gpa, &window, input, max_output_bytes);
+}
+
+/// Stack-safe FlateDecode that allocates the 64 KiB window and growth buffers from
+/// `scratch_alloc` (freeing them before return) and returns only the final exact
+/// decoded slice from `out_alloc`.
+pub fn flateDecodeStdWithScratch(
+    out_alloc: std.mem.Allocator,
+    scratch_alloc: std.mem.Allocator,
+    input: []const u8,
+    max_output_bytes: usize,
+) Error![]u8 {
+    if (input.len == 0) {
+        return try out_alloc.alloc(u8, 0);
+    }
+
+    const window = try scratch_alloc.alloc(u8, flate.max_window_len);
+    defer scratch_alloc.free(window);
+
+    return flateDecodeStdWithWindow(out_alloc, scratch_alloc, window, input, max_output_bytes);
+}
+
+/// Zero-window-malloc, stack-safe FlateDecode reusing a caller-owned `window`
+/// (at least `window_len` = 64 KiB bytes). All transient growth buffers use
+/// `scratch_alloc`; only the final exact output is returned in `out_alloc`.
+pub fn flateDecodeStdWithWindow(
+    out_alloc: std.mem.Allocator,
+    scratch_alloc: std.mem.Allocator,
+    window: []u8,
+    input: []const u8,
+    max_output_bytes: usize,
+) Error![]u8 {
+    if (input.len == 0) {
+        return try out_alloc.alloc(u8, 0);
+    }
+
+    var temp_window: ?[]u8 = null;
+    defer if (temp_window) |w| scratch_alloc.free(w);
+
+    const win: []u8 = if (window.len >= flate.max_window_len)
+        window[0..flate.max_window_len]
+    else blk: {
+        const w = try scratch_alloc.alloc(u8, flate.max_window_len);
+        temp_window = w;
+        break :blk w;
+    };
+
     if (parseZlibHeader(input)) |header_len| {
         const payload = input[header_len..];
         if (payload.len > 0) {
-            if (decodeRawDeflate(gpa, payload, max_output_bytes)) |decoded| {
+            if (decodeRawDeflate(out_alloc, scratch_alloc, win, payload, max_output_bytes)) |decoded| {
                 return decoded;
             } else |err| switch (err) {
                 error.StreamTooLarge => return error.StreamTooLarge,
@@ -105,25 +158,40 @@ pub fn flateDecodeStd(
         }
     }
 
-    return decodeRawDeflate(gpa, input, max_output_bytes);
+    return decodeRawDeflate(out_alloc, scratch_alloc, win, input, max_output_bytes);
+}
+
+inline fn sameAllocator(a: std.mem.Allocator, b: std.mem.Allocator) bool {
+    return a.ptr == b.ptr and a.vtable == b.vtable;
+}
+
+fn finishOutput(
+    out_alloc: std.mem.Allocator,
+    scratch_alloc: std.mem.Allocator,
+    list: *std.ArrayList(u8),
+) Error![]u8 {
+    if (sameAllocator(out_alloc, scratch_alloc)) {
+        return try list.toOwnedSlice(scratch_alloc);
+    }
+    defer list.deinit(scratch_alloc);
+    return try out_alloc.dupe(u8, list.items);
 }
 
 fn decodeRawDeflate(
-    gpa: std.mem.Allocator,
+    out_alloc: std.mem.Allocator,
+    scratch_alloc: std.mem.Allocator,
+    window: []u8,
     payload: []const u8,
     max_output_bytes: usize,
 ) Error![]u8 {
     if (payload.len == 0) return error.CorruptStream;
-
-    const window = try gpa.alloc(u8, flate.max_window_len);
-    defer gpa.free(window);
 
     var in_buf: [1024]u8 = undefined;
     var padded = PaddedReader.init(payload, &in_buf);
     var decompress: flate.Decompress = .init(&padded.reader, .raw, window);
 
     var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
+    errdefer out.deinit(scratch_alloc);
 
     var hit_error = false;
     while (true) {
@@ -135,7 +203,7 @@ fn decodeRawDeflate(
                     if (partial.len > max_output_bytes - out.items.len) {
                         return error.StreamTooLarge;
                     }
-                    try out.appendSlice(gpa, partial);
+                    try out.appendSlice(scratch_alloc, partial);
                     decompress.reader.toss(partial.len);
                 }
                 hit_error = true;
@@ -145,7 +213,7 @@ fn decodeRawDeflate(
         if (avail.len > max_output_bytes - out.items.len) {
             return error.StreamTooLarge;
         }
-        try out.appendSlice(gpa, avail);
+        try out.appendSlice(scratch_alloc, avail);
         decompress.reader.toss(avail.len);
     }
 
@@ -154,7 +222,7 @@ fn decodeRawDeflate(
 
     // Fast path: clean end-of-block strictly within `payload`.
     if (!hit_error and bits_used <= payload_bits) {
-        return out.toOwnedSlice(gpa);
+        return finishOutput(out_alloc, scratch_alloc, &out);
     }
 
     // Immediate failure with zero output and no padding overrun: definitely corrupt.
@@ -164,13 +232,14 @@ fn decodeRawDeflate(
 
     // Stream was truncated (crossed into padding) or errored after partial decode.
     // Re-decode step-by-step to keep only bytes cleanly decoded strictly within `payload`.
-    out.deinit(gpa);
+    out.deinit(scratch_alloc);
     out = .empty;
-    return decodeTruncatedExact(gpa, payload, max_output_bytes);
+    return decodeTruncatedExact(out_alloc, scratch_alloc, payload, max_output_bytes);
 }
 
 fn decodeTruncatedExact(
-    gpa: std.mem.Allocator,
+    out_alloc: std.mem.Allocator,
+    scratch_alloc: std.mem.Allocator,
     payload: []const u8,
     max_output_bytes: usize,
 ) Error![]u8 {
@@ -178,7 +247,7 @@ fn decodeTruncatedExact(
     var padded = PaddedReader.init(payload, &in_buf);
     var decompress: flate.Decompress = .init(&padded.reader, .raw, &.{});
 
-    var aw: std.Io.Writer.Allocating = .init(gpa);
+    var aw: std.Io.Writer.Allocating = .init(scratch_alloc);
     defer aw.deinit();
 
     const payload_bits: u64 = @as(u64, payload.len) * 8;
@@ -217,6 +286,6 @@ fn decodeTruncatedExact(
     if (safe_len == 0) return error.CorruptStream;
     aw.writer.end = safe_len;
     var list = aw.toArrayList();
-    errdefer list.deinit(gpa);
-    return list.toOwnedSlice(gpa);
+    errdefer list.deinit(scratch_alloc);
+    return finishOutput(out_alloc, scratch_alloc, &list);
 }

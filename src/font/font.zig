@@ -5,9 +5,49 @@ pub const encoding = @import("encoding.zig");
 pub const cmap = @import("cmap.zig");
 pub const truetype = @import("truetype.zig");
 pub const std14 = @import("std14.zig");
+pub const type1 = @import("type1.zig");
+pub const cjk = @import("cjk.zig");
 
 pub const WritingMode = cmap.WritingMode;
 pub const UnicodeMapping = agl.UnicodeMapping;
+pub const RosKind = cjk.RosKind;
+pub const PredefinedCMap = cjk.PredefinedCMap;
+
+/// Stream-backed `/CIDToGIDMap` mapping CID -> TrueType GID (big-endian `u16` array).
+/// When `gids` is empty, represents `/Identity` (`gid = cid`).
+pub const CidToGidMap = struct {
+    gids: []const u16 = &.{},
+    owns_memory: bool = false,
+
+    /// Parse a PDF `/CIDToGIDMap` stream (big-endian 16-bit GIDs indexed by CID).
+    pub fn parse(allocator: std.mem.Allocator, raw_bytes: []const u8) std.mem.Allocator.Error!CidToGidMap {
+        const count = raw_bytes.len / 2;
+        if (count == 0) return .{};
+        const owned = try allocator.alloc(u16, count);
+        var i: usize = 0;
+        while (i < count) : (i += 1) {
+            owned[i] = (@as(u16, raw_bytes[i * 2]) << 8) | raw_bytes[i * 2 + 1];
+        }
+        return .{ .gids = owned, .owns_memory = true };
+    }
+
+    pub fn deinit(self: *CidToGidMap, allocator: std.mem.Allocator) void {
+        if (self.owns_memory and self.gids.len > 0) {
+            allocator.free(self.gids);
+        }
+        self.* = .{};
+    }
+
+    /// Map a CID to its TrueType GID. Returns `null` if out of bounds or GID 0 (`.notdef`).
+    pub fn lookup(self: *const CidToGidMap, cid: u32) ?u16 {
+        if (self.gids.len == 0) {
+            return if (cid <= 0xFFFF) @intCast(cid) else null;
+        }
+        if (cid >= self.gids.len) return null;
+        const gid = self.gids[cid];
+        return if (gid == 0) null else gid;
+    }
+};
 
 pub const CidWidthRange = struct {
     first_cid: u32,
@@ -152,6 +192,9 @@ pub const FontMetrics = struct {
 
     to_unicode: ?cmap.CMap = null,
     encoding_cmap: ?cmap.CMap = null,
+    predefined_cmap: ?cjk.PredefinedCMap = null,
+    cid_ros: ?cjk.RosKind = null,
+    cid_to_gid_map: ?CidToGidMap = null,
     encoding_table: ?encoding.EncodingTable = null,
     tt_gid_to_unicode: ?truetype.GidToUnicodeMap = null,
     tt_font: ?truetype.TrueTypeFont = null,
@@ -162,6 +205,7 @@ pub const FontMetrics = struct {
         self.cid_v_metrics.deinit(allocator);
         if (self.to_unicode) |*cm| cm.deinit(allocator);
         if (self.encoding_cmap) |*cm| cm.deinit(allocator);
+        if (self.cid_to_gid_map) |*m| m.deinit(allocator);
         if (self.tt_gid_to_unicode) |*m| m.deinit(allocator);
         self.* = .{};
     }
@@ -180,8 +224,14 @@ pub const FontMetrics = struct {
         if (self.is_cid) {
             if (self.cid_widths.lookup(cid)) |w| return w;
             if (self.tt_font) |*tt| {
-                if (cid <= 0xFFFF) {
-                    if (tt.advanceWidthEm1000(@intCast(cid))) |w| return w;
+                const gid_opt: ?u16 = if (self.cid_to_gid_map) |*cgm|
+                    cgm.lookup(cid)
+                else if (cid <= 0xFFFF)
+                    @intCast(cid)
+                else
+                    null;
+                if (gid_opt) |gid| {
+                    if (tt.advanceWidthEm1000(gid)) |w| return w;
                 }
             }
             return self.default_width;
@@ -254,11 +304,17 @@ pub const GlyphIterator = struct {
         // 1. Variable-length character code consumption.
         var step: cmap.CodeStep = undefined;
         var cid: u32 = 0;
+        var direct_unicode: ?u21 = null;
 
         if (m.is_cid) {
             if (m.encoding_cmap) |*enc_cm| {
                 step = enc_cm.nextCode(rem);
                 cid = enc_cm.lookupCid(step.byte_len, step.code) orelse step.code;
+            } else if (m.predefined_cmap) |pcmap| {
+                const pstep = pcmap.nextStep(rem);
+                step = .{ .code = pstep.code, .byte_len = pstep.byte_len, .matched = pstep.matched };
+                cid = pstep.cid;
+                direct_unicode = pstep.direct_unicode;
             } else if (!m.is_identity_cmap and m.to_unicode != null and m.to_unicode.?.codespaces.len > 0) {
                 step = m.to_unicode.?.nextCode(rem);
                 cid = step.code;
@@ -286,21 +342,28 @@ pub const GlyphIterator = struct {
             .unmapped = true,
         };
 
-        // 2. Stage 1: /ToUnicode CMap.
+        // 2. Stage 1: /ToUnicode CMap (per-code fallback when empty or partial).
         if (m.to_unicode) |*to_u| {
-            var scratch: [4]u8 = undefined;
-            const found = to_u.lookupUnicode(step.byte_len, step.code, &scratch) orelse
-                (if (!m.is_cid and step.byte_len == 1) to_u.lookupUnicode(2, step.code, &scratch) else null);
-            if (found) |utf8| {
-                if (utf8.len > 0) {
-                    setGlyphUtf8(&glyph, utf8);
-                    glyph.unmapped = false;
-                    return glyph;
+            if (!to_u.isEmpty()) {
+                var scratch: [4]u8 = undefined;
+                const found = to_u.lookupUnicode(step.byte_len, step.code, &scratch) orelse
+                    (if (!m.is_cid and step.byte_len == 1) to_u.lookupUnicode(2, step.code, &scratch) else null);
+                if (found) |utf8| {
+                    if (utf8.len > 0) {
+                        setGlyphUtf8(&glyph, utf8);
+                        glyph.unmapped = false;
+                        return glyph;
+                    }
                 }
             }
         }
 
-        // 3. Stage 2: Base Encoding + /Differences (AGL).
+        // 3. Stage 2: Predefined Unicode CMap (Uni*-UTF16/UCS2-*).
+        if (direct_unicode) |cp| {
+            if (encodeGlyphCodepoint(&glyph, cp)) return glyph;
+        }
+
+        // 4. Stage 3: Base / Embedded Type 1 / CFF Encoding + /Differences (AGL).
         if (!m.is_cid and step.code <= 0xFF) {
             if (m.encoding_table) |*enc| {
                 const mapping = enc.lookup(@intCast(step.code));
@@ -312,21 +375,38 @@ pub const GlyphIterator = struct {
             }
         }
 
-        // 4. Stage 3: Embedded TrueType reverse cmap (GID -> Unicode).
-        if (m.tt_gid_to_unicode) |*rev| {
-            if (cid <= 0xFFFF) {
-                if (rev.lookup(@intCast(cid))) |cp| {
-                    var tmp: [4]u8 = undefined;
-                    if (std.unicode.utf8Encode(cp, &tmp)) |n| {
-                        setGlyphUtf8(&glyph, tmp[0..n]);
-                        glyph.unmapped = false;
-                        return glyph;
-                    } else |_| {}
+        // 5. Stage 4: Explicit CIDToGIDMap stream -> Embedded TrueType reverse cmap.
+        if (m.is_cid) {
+            if (m.cid_to_gid_map) |*cgm| {
+                if (m.tt_gid_to_unicode) |*rev| {
+                    if (cgm.lookup(cid)) |gid| {
+                        if (rev.lookup(gid)) |cp| {
+                            if (encodeGlyphCodepoint(&glyph, cp)) return glyph;
+                        }
+                    }
+                }
+            }
+
+            // 6. Stage 5: CJK ROS CID-to-Unicode table (Adobe-Japan1/GB1/CNS1/Korea1).
+            const effective_ros: ?cjk.RosKind = m.cid_ros orelse
+                (if (m.predefined_cmap) |pc| pc.defaultRos() else null);
+            if (effective_ros) |ros| {
+                if (cjk.cidToUnicode(ros, cid)) |cp| {
+                    if (encodeGlyphCodepoint(&glyph, cp)) return glyph;
                 }
             }
         }
 
-        // 5. Stage 4: Unmapped fallback -> U+FFFD.
+        // 7. Stage 6: Identity TrueType reverse cmap (GID == code/CID -> Unicode).
+        if (m.tt_gid_to_unicode) |*rev| {
+            if (cid <= 0xFFFF) {
+                if (rev.lookup(@intCast(cid))) |cp| {
+                    if (encodeGlyphCodepoint(&glyph, cp)) return glyph;
+                }
+            }
+        }
+
+        // 8. Stage 7: Unmapped fallback -> U+FFFD.
         const fffd = "\xEF\xBF\xBD";
         @memcpy(glyph.utf8_buf[0..fffd.len], fffd);
         glyph.utf8_len = fffd.len;
@@ -334,6 +414,17 @@ pub const GlyphIterator = struct {
         return glyph;
     }
 };
+
+fn encodeGlyphCodepoint(glyph: *DecodedGlyph, cp: u21) bool {
+    var tmp: [4]u8 = undefined;
+    if (std.unicode.utf8Encode(cp, &tmp)) |n| {
+        setGlyphUtf8(glyph, tmp[0..n]);
+        glyph.unmapped = false;
+        return true;
+    } else |_| {
+        return false;
+    }
+}
 
 fn setGlyphUtf8(glyph: *DecodedGlyph, utf8: []const u8) void {
     if (utf8.len <= glyph.utf8_buf.len) {
@@ -506,4 +597,107 @@ test "FontMetrics variable-length CID encoding CMap, simple width override, and 
     simple.setSimpleWidth('A', 750.0);
     try std.testing.expectApproxEqAbs(@as(f32, 0.750), simple.glyphWidthEm('A', 'A'), 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.278), simple.glyphWidthEm(' ', ' '), 0.001);
+}
+
+test "FontMetrics CIDToGIDMap -> TrueType reverse cmap & hmtx widths, plus empty/partial ToUnicode fallback" {
+    const sfnt = try truetype.buildSyntheticTestSfnt(std.testing.allocator);
+    defer std.testing.allocator.free(sfnt);
+    const tt = try truetype.TrueTypeFont.parse(sfnt);
+    const rev = try tt.buildGidToUnicode(std.testing.allocator);
+
+    // Synthetic CIDToGIDMap stream: CID 0 -> GID 0, CID 1 -> GID 3 ('あ', aw=1000), CID 2 -> GID 1 ('A', aw=600)
+    const raw_cgm = [_]u8{ 0x00, 0x00, 0x00, 0x03, 0x00, 0x01 };
+    const cgm = try CidToGidMap.parse(std.testing.allocator, &raw_cgm);
+
+    // Partial ToUnicode that maps only CID 0x0001 -> 'X', leaving CID 0x0002 to fall through to CIDToGIDMap -> TrueType!
+    const partial_tu =
+        \\1 begincodespacerange
+        \\<0000> <FFFF>
+        \\endcodespacerange
+        \\1 beginbfchar
+        \\<0001> <0058>
+        \\endbfchar
+    ;
+    var fm: FontMetrics = .{
+        .is_cid = true,
+        .predefined_cmap = .identity_h,
+        .to_unicode = try cmap.CMap.parse(std.testing.allocator, partial_tu),
+        .cid_to_gid_map = cgm,
+        .tt_gid_to_unicode = rev,
+        .tt_font = tt,
+    };
+    defer fm.deinit(std.testing.allocator);
+
+    var glyphs: std.ArrayListUnmanaged(DecodedGlyph) = .empty;
+    defer glyphs.deinit(std.testing.allocator);
+    try fm.decodeString(&.{ 0x00, 0x01, 0x00, 0x02 }, std.testing.allocator, &glyphs);
+    try std.testing.expectEqual(@as(usize, 2), glyphs.items.len);
+    // CID 1 hits partial ToUnicode -> 'X', width from hmtx[GID 3] = 1000/1000 = 1.0
+    try std.testing.expectEqualStrings("X", glyphs.items[0].utf8Slice());
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), glyphs.items[0].width_em, 0.001);
+    // CID 2 misses partial ToUnicode -> falls through to CIDToGIDMap(2 -> GID 1) -> TrueType 'A', width hmtx[GID 1] = 0.6
+    try std.testing.expectEqualStrings("A", glyphs.items[1].utf8Slice());
+    try std.testing.expect(!glyphs.items[1].unmapped);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.6), glyphs.items[1].width_em, 0.001);
+
+    // Empty /ToUnicode (like tracemonkey Calibri) falls through to EncodingTable / TrueType cmap!
+    const empty_tu =
+        \\1 begincodespacerange
+        \\<00> <FF>
+        \\endcodespacerange
+    ;
+    var empty_fm: FontMetrics = .{
+        .is_cid = false,
+        .to_unicode = try cmap.CMap.parse(std.testing.allocator, empty_tu),
+        .encoding_table = encoding.EncodingTable.fromBase(.win_ansi),
+    };
+    defer empty_fm.deinit(std.testing.allocator);
+    glyphs.clearRetainingCapacity();
+    try empty_fm.decodeString("Hi", std.testing.allocator, &glyphs);
+    try std.testing.expectEqual(@as(usize, 2), glyphs.items.len);
+    try std.testing.expectEqualStrings("H", glyphs.items[0].utf8Slice());
+    try std.testing.expectEqualStrings("i", glyphs.items[1].utf8Slice());
+}
+
+test "FontMetrics decodes CJK ROS (vertical.pdf Adobe-Japan1) and predefined GBK-EUC-H end-to-end" {
+    // 1. vertical.pdf: Identity-V + Adobe-Japan1 ROS, no ToUnicode
+    var vert_fm: FontMetrics = .{
+        .writing_mode = .vertical,
+        .is_cid = true,
+        .predefined_cmap = .identity_v,
+        .cid_ros = .adobe_japan1,
+    };
+    defer vert_fm.deinit(std.testing.allocator);
+
+    const vert_bytes = [_]u8{
+        0x03, 0x4B, 0x03, 0x4D, 0x03, 0x4F, 0x03, 0x51, 0x03, 0x53,
+        0x0C, 0xD4, 0x0E, 0x8A, 0x07, 0xA0,
+    };
+    var glyphs: std.ArrayListUnmanaged(DecodedGlyph) = .empty;
+    defer glyphs.deinit(std.testing.allocator);
+    try vert_fm.decodeString(&vert_bytes, std.testing.allocator, &glyphs);
+    try std.testing.expectEqual(@as(usize, 8), glyphs.items.len);
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    for (glyphs.items) |g| {
+        try std.testing.expect(!g.unmapped);
+        try text.appendSlice(std.testing.allocator, g.utf8Slice());
+    }
+    try std.testing.expectEqualStrings("あいうえお日本語", text.items);
+
+    // 2. perf_text_cjk_nonembedded.pdf: GBK-EUC-H + Adobe-GB1 (implicit via defaultRos)
+    var gbk_fm: FontMetrics = .{
+        .is_cid = true,
+        .predefined_cmap = cjk.PredefinedCMap.fromName("GBK-EUC-H"),
+    };
+    defer gbk_fm.deinit(std.testing.allocator);
+    glyphs.clearRetainingCapacity();
+    text.clearRetainingCapacity();
+    const gbk_bytes = [_]u8{ 0xB4, 0xAD, 0xBB, 0xD3, 0xD6, 0xD0, 0x55 };
+    try gbk_fm.decodeString(&gbk_bytes, std.testing.allocator, &glyphs);
+    for (glyphs.items) |g| {
+        try std.testing.expect(!g.unmapped);
+        try text.appendSlice(std.testing.allocator, g.utf8Slice());
+    }
+    try std.testing.expectEqualStrings("喘挥中U", text.items);
 }

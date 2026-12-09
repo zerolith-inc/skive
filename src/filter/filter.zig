@@ -56,6 +56,89 @@ pub fn decodePipeline(
     return decodePipelineWithFlate(gpa, input, steps, opts, flate_std.flateDecodeStd);
 }
 
+/// Decodes `steps` using `scratch_alloc` for all intermediate filter buffers and Flate
+/// decompression state, returning only the exact final decoded bytes in `out_alloc`.
+/// When `out_alloc` and `scratch_alloc` are the same allocator, zero extra copy occurs.
+pub fn decodePipelineWithScratch(
+    out_alloc: std.mem.Allocator,
+    scratch_alloc: std.mem.Allocator,
+    input: []const u8,
+    steps: []const FilterStep,
+    opts: DecodeOptions,
+) Error![]u8 {
+    return decodePipelineInternal(out_alloc, scratch_alloc, null, input, steps, opts);
+}
+
+/// Decodes `steps` using `scratch_alloc` for transient buffers and reusing a caller-owned
+/// 64 KiB `flate_window` slice (`>= flate_std.window_len`) across calls with zero window mallocs.
+pub fn decodePipelineWithWindow(
+    out_alloc: std.mem.Allocator,
+    scratch_alloc: std.mem.Allocator,
+    flate_window: []u8,
+    input: []const u8,
+    steps: []const FilterStep,
+    opts: DecodeOptions,
+) Error![]u8 {
+    return decodePipelineInternal(out_alloc, scratch_alloc, flate_window, input, steps, opts);
+}
+
+fn decodePipelineInternal(
+    out_alloc: std.mem.Allocator,
+    scratch_alloc: std.mem.Allocator,
+    flate_window: ?[]u8,
+    input: []const u8,
+    steps: []const FilterStep,
+    opts: DecodeOptions,
+) Error![]u8 {
+    var current: []const u8 = input;
+    var owned: ?[]u8 = null;
+    errdefer if (owned) |buf| scratch_alloc.free(buf);
+
+    for (steps) |step| {
+        const next: []u8 = switch (step.kind) {
+            .passthrough => {
+                if (current.len > opts.max_output_bytes) return error.StreamTooLarge;
+                continue;
+            },
+            .unsupported => return error.UnsupportedFilter,
+            .ascii_hex => try ascii.decodeHex(scratch_alloc, current, opts.max_output_bytes),
+            .ascii85 => try ascii.decode85(scratch_alloc, current, opts.max_output_bytes),
+            .run_length => try rle.decode(scratch_alloc, current, opts.max_output_bytes),
+            .flate => blk: {
+                try predictor.validateParms(step.parms);
+                const decoded = if (flate_window) |win|
+                    try flate_std.flateDecodeStdWithWindow(scratch_alloc, scratch_alloc, win, current, opts.max_output_bytes)
+                else
+                    try flate_std.flateDecodeStdWithScratch(scratch_alloc, scratch_alloc, current, opts.max_output_bytes);
+                if (step.parms.predictor == 1) break :blk decoded;
+                defer scratch_alloc.free(decoded);
+                break :blk try predictor.apply(scratch_alloc, decoded, step.parms, opts.max_output_bytes);
+            },
+            .lzw => blk: {
+                try predictor.validateParms(step.parms);
+                const decoded = try lzw.decode(scratch_alloc, current, step.parms.early_change, opts.max_output_bytes);
+                if (step.parms.predictor == 1) break :blk decoded;
+                defer scratch_alloc.free(decoded);
+                break :blk try predictor.apply(scratch_alloc, decoded, step.parms, opts.max_output_bytes);
+            },
+        };
+
+        if (owned) |prev| scratch_alloc.free(prev);
+        owned = next;
+        current = next;
+    }
+
+    if (owned) |buf| {
+        if (out_alloc.ptr == scratch_alloc.ptr and out_alloc.vtable == scratch_alloc.vtable) {
+            return buf;
+        }
+        defer scratch_alloc.free(buf);
+        return try out_alloc.dupe(u8, buf);
+    }
+    if (current.len > opts.max_output_bytes) return error.StreamTooLarge;
+    return try out_alloc.dupe(u8, current);
+}
+
 pub fn decodePipelineWithFlate(
     gpa: std.mem.Allocator,
     input: []const u8,
@@ -812,4 +895,77 @@ test "Pluggable FlateDecodeFn interface for Arena Fork 1" {
     );
     defer gpa.free(out);
     try std.testing.expectEqualStrings("custom-flate-passthrough", out);
+}
+
+test "FlateDecode: repeated calls with ArenaAllocator do not leak 64 KiB window per call" {
+    const gpa = std.testing.allocator;
+    const plain = "BT /F1 12 Tf (Hello Form XObject) Tj ET";
+    const compressed = try testCompressFlate(gpa, plain, .zlib);
+    defer gpa.free(compressed);
+
+    // Track total bytes ever allocated by the Arena from its backing allocator.
+    const CountingAlloc = struct {
+        backing: std.mem.Allocator,
+        total_requested: usize = 0,
+
+        fn allocator(self: *@This()) std.mem.Allocator {
+            return .{ .ptr = self, .vtable = &.{
+                .alloc = allocFn,
+                .resize = resizeFn,
+                .remap = remapFn,
+                .free = freeFn,
+            } };
+        }
+
+        fn allocFn(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            const ptr = self.backing.rawAlloc(len, alignment, ret_addr) orelse return null;
+            self.total_requested += len;
+            return ptr;
+        }
+
+        fn resizeFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return self.backing.rawResize(memory, alignment, new_len, ret_addr);
+        }
+
+        fn remapFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            return self.backing.rawRemap(memory, alignment, new_len, ret_addr);
+        }
+
+        fn freeFn(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.backing.rawFree(memory, alignment, ret_addr);
+        }
+    };
+
+    var counter = CountingAlloc{ .backing = gpa };
+    var arena = std.heap.ArenaAllocator.init(counter.allocator());
+    defer arena.deinit();
+
+    // 100 calls on a 39-byte output: if a 64 KiB window leaks per call, this allocates > 6.4 MiB!
+    for (0..100) |_| {
+        const out = try flate_std.flateDecodeStd(arena.allocator(), compressed, 64 * 1024);
+        try std.testing.expectEqualStrings(plain, out);
+    }
+
+    try std.testing.expect(counter.total_requested < 256 * 1024);
+
+    // Also verify flateDecodeStdWithScratch, flateDecodeStdWithWindow, and decodePipelineWithScratch/Window.
+    var arena2 = std.heap.ArenaAllocator.init(gpa);
+    defer arena2.deinit();
+    const out_scratch = try flate_std.flateDecodeStdWithScratch(arena2.allocator(), gpa, compressed, 64 * 1024);
+    try std.testing.expectEqualStrings(plain, out_scratch);
+
+    const reusable_win = try gpa.alloc(u8, flate_std.window_len);
+    defer gpa.free(reusable_win);
+    const out_win = try flate_std.flateDecodeStdWithWindow(arena2.allocator(), gpa, reusable_win, compressed, 64 * 1024);
+    try std.testing.expectEqualStrings(plain, out_win);
+
+    const out_pipe_s = try decodePipelineWithScratch(arena2.allocator(), gpa, compressed, &.{.{ .kind = .flate }}, .{});
+    try std.testing.expectEqualStrings(plain, out_pipe_s);
+
+    const out_pipe_w = try decodePipelineWithWindow(arena2.allocator(), gpa, reusable_win, compressed, &.{.{ .kind = .flate }}, .{});
+    try std.testing.expectEqualStrings(plain, out_pipe_w);
 }

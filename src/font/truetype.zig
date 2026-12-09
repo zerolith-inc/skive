@@ -82,6 +82,7 @@ const SelectedCmap = struct {
     format: u16,
     subtable: []const u8,
     is_symbol: bool,
+    is_mac_roman: bool = false,
 };
 
 fn selectBestCmapSubtable(cmap_bytes: []const u8) ?SelectedCmap {
@@ -102,6 +103,7 @@ fn selectBestCmapSubtable(cmap_bytes: []const u8) ?SelectedCmap {
         const format = readU16Be(cmap_bytes, sub_off);
         var score: u8 = 0;
         var is_symbol = false;
+        var is_mac_roman = false;
 
         if (format == 12) {
             if ((platform_id == 3 and encoding_id == 10) or (platform_id == 0 and (encoding_id == 4 or encoding_id == 6))) {
@@ -116,8 +118,19 @@ fn selectBestCmapSubtable(cmap_bytes: []const u8) ?SelectedCmap {
                 score = 40;
                 is_symbol = true;
             }
+        } else if (format == 6) {
+            if ((platform_id == 3 and encoding_id == 1) or (platform_id == 0 and encoding_id <= 4)) {
+                score = 60;
+            } else if (platform_id == 3 and encoding_id == 0) {
+                score = 35;
+                is_symbol = true;
+            } else if (platform_id == 1 and encoding_id == 0) {
+                score = 32;
+                is_mac_roman = true;
+            }
         } else if (format == 0 and platform_id == 1 and encoding_id == 0) {
             score = 30;
+            is_mac_roman = true;
         }
 
         if (score > best_score) {
@@ -126,6 +139,7 @@ fn selectBestCmapSubtable(cmap_bytes: []const u8) ?SelectedCmap {
                 .format = format,
                 .subtable = cmap_bytes[sub_off..],
                 .is_symbol = is_symbol,
+                .is_mac_roman = is_mac_roman,
             };
         }
     }
@@ -219,6 +233,7 @@ pub const TrueTypeFont = struct {
         const sel = selectBestCmapSubtable(self.cmap) orelse return null;
         return switch (sel.format) {
             4 => lookupFormat4(sel.subtable, cp),
+            6 => lookupFormat6(sel.subtable, sel.is_mac_roman, sel.is_symbol, cp),
             12 => lookupFormat12(sel.subtable, cp),
             0 => lookupFormat0(sel.subtable, cp),
             else => null,
@@ -304,6 +319,7 @@ fn collectSubtable(
 ) void {
     switch (sel.format) {
         4 => collectFormat4(sel.subtable, sel.is_symbol, ctx, put_fn),
+        6 => collectFormat6(sel.subtable, sel.is_mac_roman, sel.is_symbol, ctx, put_fn),
         12 => collectFormat12(sel.subtable, max_gids, ctx, put_fn),
         0 => collectFormat0(sel.subtable, ctx, put_fn),
         else => {},
@@ -468,6 +484,79 @@ fn collectFormat12(
             if (gid != 0) {
                 put_fn(ctx, gid, @intCast(cc));
             }
+        }
+    }
+}
+
+fn lookupFormat6(sub: []const u8, is_mac_roman: bool, is_symbol: bool, cp: u21) ?u16 {
+    if (sub.len < 10) return null;
+    const first_code: u32 = readU16Be(sub, 6);
+    const raw_count: usize = readU16Be(sub, 8);
+    const max_entries = (sub.len - 10) / 2;
+    const entry_count = @min(raw_count, max_entries);
+
+    if (is_mac_roman) {
+        var i: usize = 0;
+        while (i < entry_count) : (i += 1) {
+            const code = first_code + @as(u32, @intCast(i));
+            if (code > 0xFF) break;
+            const mac_cp = encoding.baseCodepoint(.mac_roman, @intCast(code));
+            if (mac_cp != 0 and mac_cp == cp) {
+                const gid = readU16Be(sub, 10 + i * 2);
+                return if (gid == 0) null else gid;
+            }
+        }
+        return null;
+    }
+
+    const target: u32 = cp;
+    if (target >= first_code and target < first_code + entry_count) {
+        const gid = readU16Be(sub, 10 + @as(usize, @intCast(target - first_code)) * 2);
+        if (gid != 0) return gid;
+    }
+    if (is_symbol and target >= 0x20 and target <= 0xFF) {
+        const sym_code = target + 0xF000;
+        if (sym_code >= first_code and sym_code < first_code + entry_count) {
+            const gid = readU16Be(sub, 10 + @as(usize, @intCast(sym_code - first_code)) * 2);
+            if (gid != 0) return gid;
+        }
+    }
+    return null;
+}
+
+fn collectFormat6(
+    sub: []const u8,
+    is_mac_roman: bool,
+    is_symbol: bool,
+    ctx: anytype,
+    comptime put_fn: fn (@TypeOf(ctx), u16, u21) void,
+) void {
+    if (sub.len < 10) return;
+    const first_code: u32 = readU16Be(sub, 6);
+    const raw_count: usize = readU16Be(sub, 8);
+    const max_entries = (sub.len - 10) / 2;
+    const entry_count = @min(raw_count, max_entries);
+
+    var i: usize = 0;
+    while (i < entry_count) : (i += 1) {
+        const gid = readU16Be(sub, 10 + i * 2);
+        if (gid == 0) continue;
+        const code = first_code + @as(u32, @intCast(i));
+        if (is_mac_roman) {
+            if (code > 0xFF) break;
+            const cp = encoding.baseCodepoint(.mac_roman, @intCast(code));
+            if (cp != 0) {
+                put_fn(ctx, gid, cp);
+            }
+        } else {
+            if (code > 0xFFFF) break;
+            const cp: u21 = if (is_symbol and code >= 0xF020 and code <= 0xF0FF)
+                @intCast(code - 0xF000)
+            else if (code >= 0xD800 and code <= 0xDFFF)
+                continue
+            else
+                @intCast(code);
+            put_fn(ctx, gid, cp);
         }
     }
 }
@@ -692,4 +781,75 @@ test "TrueTypeFont handles Format 12 supplementary planes and Format 0 MacRoman 
 
     // Malformed / truncated input returns clean error without panicking
     try std.testing.expectError(error.InvalidSfnt, TrueTypeFont.parse("bad"));
+}
+
+test "TrueTypeFont handles Format 6 MacRoman and Unicode subtables" {
+    // Format 6 MacRoman (platform=1, enc=0): firstCode=0x41 ('A'), entryCount=64,
+    // mapping 0x41 ('A') -> GID 10, 0x42 ('B') -> GID 11, 0x80 (Ä = U+00C4) -> GID 25.
+    const mac_first: u16 = 0x41;
+    const mac_count: u16 = 64; // covers 0x41..0x80 inclusive
+    var fmt6_mac = [_]u8{0} ** (4 + 8 + 10 + mac_count * 2);
+    std.mem.writeInt(u16, fmt6_mac[2..4], 1, .big); // numTables
+    std.mem.writeInt(u16, fmt6_mac[4..6], 1, .big); // platformID = Mac
+    std.mem.writeInt(u16, fmt6_mac[6..8], 0, .big); // encodingID = Roman
+    std.mem.writeInt(u32, fmt6_mac[8..12], 12, .big); // offset
+    std.mem.writeInt(u16, fmt6_mac[12..14], 6, .big); // format = 6
+    std.mem.writeInt(u16, fmt6_mac[14..16], 10 + mac_count * 2, .big); // length
+    std.mem.writeInt(u16, fmt6_mac[16..18], 0, .big); // language
+    std.mem.writeInt(u16, fmt6_mac[18..20], mac_first, .big); // firstCode
+    std.mem.writeInt(u16, fmt6_mac[20..22], mac_count, .big); // entryCount
+    std.mem.writeInt(u16, fmt6_mac[22 + 0 * 2 .. 24 + 0 * 2], 10, .big); // 'A' -> GID 10
+    std.mem.writeInt(u16, fmt6_mac[22 + 1 * 2 .. 24 + 1 * 2], 11, .big); // 'B' -> GID 11
+    std.mem.writeInt(u16, fmt6_mac[22 + (0x80 - mac_first) * 2 .. 24 + (0x80 - mac_first) * 2], 25, .big); // 0x80 -> GID 25
+
+    const tt_mac = TrueTypeFont{
+        .data = &.{},
+        .units_per_em = 1000,
+        .num_glyphs = 32,
+        .number_of_h_metrics = 0,
+        .hmtx = &.{},
+        .cmap = &fmt6_mac,
+        .post = &.{},
+    };
+    try std.testing.expectEqual(@as(?u16, 10), tt_mac.unicodeToGid('A'));
+    try std.testing.expectEqual(@as(?u16, 11), tt_mac.unicodeToGid('B'));
+    try std.testing.expectEqual(@as(?u16, 25), tt_mac.unicodeToGid(0x00C4));
+    try std.testing.expectEqual(@as(?u16, null), tt_mac.unicodeToGid('C'));
+
+    var rev_mac = try tt_mac.buildGidToUnicode(std.testing.allocator);
+    defer rev_mac.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(?u21, 'A'), rev_mac.lookup(10));
+    try std.testing.expectEqual(@as(?u21, 'B'), rev_mac.lookup(11));
+    try std.testing.expectEqual(@as(?u21, 0x00C4), rev_mac.lookup(25));
+    try std.testing.expectEqual(@as(?u21, null), rev_mac.lookup(0));
+
+    // Format 6 Unicode (platform=3, enc=1): firstCode=0x03B1 (α), entryCount=2 -> GID 4, 5.
+    var fmt6_uni = [_]u8{0} ** (4 + 8 + 10 + 2 * 2);
+    std.mem.writeInt(u16, fmt6_uni[2..4], 1, .big);
+    std.mem.writeInt(u16, fmt6_uni[4..6], 3, .big); // Windows
+    std.mem.writeInt(u16, fmt6_uni[6..8], 1, .big); // Unicode BMP
+    std.mem.writeInt(u32, fmt6_uni[8..12], 12, .big);
+    std.mem.writeInt(u16, fmt6_uni[12..14], 6, .big); // format = 6
+    std.mem.writeInt(u16, fmt6_uni[14..16], 14, .big);
+    std.mem.writeInt(u16, fmt6_uni[18..20], 0x03B1, .big); // firstCode = α
+    std.mem.writeInt(u16, fmt6_uni[20..22], 2, .big); // entryCount
+    std.mem.writeInt(u16, fmt6_uni[22..24], 4, .big); // α -> GID 4
+    std.mem.writeInt(u16, fmt6_uni[24..26], 5, .big); // β -> GID 5
+
+    const tt_uni = TrueTypeFont{
+        .data = &.{},
+        .units_per_em = 1000,
+        .num_glyphs = 10,
+        .number_of_h_metrics = 0,
+        .hmtx = &.{},
+        .cmap = &fmt6_uni,
+        .post = &.{},
+    };
+    try std.testing.expectEqual(@as(?u16, 4), tt_uni.unicodeToGid(0x03B1));
+    try std.testing.expectEqual(@as(?u16, 5), tt_uni.unicodeToGid(0x03B2));
+
+    var rev_uni = try tt_uni.buildGidToUnicode(std.testing.allocator);
+    defer rev_uni.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(?u21, 0x03B1), rev_uni.lookup(4));
+    try std.testing.expectEqual(@as(?u21, 0x03B2), rev_uni.lookup(5));
 }

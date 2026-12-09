@@ -5,6 +5,7 @@ const crypto = @import("../crypto/crypto.zig");
 const filter = @import("../filter/filter.zig");
 const font = @import("../font/font.zig");
 const content = @import("../content/content.zig");
+const tape_mod = @import("../content/tape.zig");
 
 pub const resources = @import("resources.zig");
 pub const text = @import("text.zig");
@@ -12,8 +13,11 @@ pub const text = @import("text.zig");
 pub const FilterStreamDecoder = resources.FilterStreamDecoder;
 pub const CryptoAdapter = resources.CryptoAdapter;
 pub const ResourceTable = resources.ResourceTable;
-pub const ExtractSink = text.ExtractSink;
+pub const PageResolver = text.PageResolver;
 pub const PageResult = text.PageResult;
+pub const PageTape = tape_mod.PageTape;
+
+const TapeBuilder = tape_mod.PageTapeBuilder(*PageResolver);
 
 pub const ExtractOptions = struct {
     /// Worker thread count on native targets (`wasm32` always runs single-threaded).
@@ -425,6 +429,52 @@ fn runParallelPages(
     }
 }
 
+/// Executes page `page_idx` into a flat arena-backed `PageTape` allocated from `scratch.allocator()`.
+/// Returned slices live in `scratch.allocator()` and remain valid until the caller resets `scratch`.
+pub fn extractPageTape(
+    doc: *const core.Document,
+    res_table: *const ResourceTable,
+    scratch: *core.PageScratch,
+    page_idx: usize,
+) anyerror!PageTape {
+    if (page_idx >= doc.pages.len) return error.InvalidPageIndex;
+    return extractPageTapeForMeta(doc, res_table, scratch, doc.pages[page_idx]);
+}
+
+fn extractPageTapeForMeta(
+    doc: *const core.Document,
+    res_table: *const ResourceTable,
+    scratch: *core.PageScratch,
+    page: core.PageMeta,
+) anyerror!PageTape {
+    var resolver = try PageResolver.init(doc, res_table, scratch, page);
+    var builder = TapeBuilder.init(scratch.allocator(), &resolver, text.visiblePageBox(page));
+
+    if (page.contents) |contents_val| {
+        builder.setSourceStream(primaryContentStreamRef(contents_val, page.ref));
+        const stream_bytes = try collectPageContentBytes(doc, scratch, contents_val);
+        if (stream_bytes.len > 0) {
+            var exec = content.Executor(TapeBuilder).init(scratch.allocator(), &builder);
+            defer exec.deinit();
+            try exec.execute(stream_bytes);
+        }
+    }
+
+    if (page.ref.num != 0) {
+        try executePageAnnotations(doc, scratch, &builder, page.ref);
+    }
+
+    return builder.finish();
+}
+
+fn primaryContentStreamRef(contents_val: core.Value, fallback: core.ObjRef) core.ObjRef {
+    return switch (contents_val) {
+        .indirect => |ref| ref,
+        .array => |arr| if (arr.len > 0 and arr[0] == .indirect) arr[0].indirect else fallback,
+        else => fallback,
+    };
+}
+
 fn extractSinglePage(
     doc: *const core.Document,
     res_table: *const ResourceTable,
@@ -432,23 +482,20 @@ fn extractSinglePage(
     out_alloc: std.mem.Allocator,
     page: core.PageMeta,
 ) anyerror!PageResult {
-    var sink = try ExtractSink.init(doc, res_table, scratch, out_alloc, page);
-    errdefer sink.deinit();
+    const tape = try extractPageTapeForMeta(doc, res_table, scratch, page);
 
-    if (page.contents) |contents_val| {
-        const stream_bytes = try collectPageContentBytes(doc, scratch, contents_val);
-        if (stream_bytes.len > 0) {
-            var exec = content.Executor(ExtractSink).init(scratch.allocator(), &sink);
-            defer exec.deinit();
-            try exec.execute(stream_bytes);
-        }
-    }
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(out_alloc);
+    try tape.emitTextBody(out_alloc, &out);
+    try out.append(out_alloc, 0x0C);
 
-    if (page.ref.num != 0) {
-        try executePageAnnotations(doc, scratch, &sink, page.ref);
-    }
-
-    return sink.finishPage();
+    const triage = tape.computeTriage();
+    return .{
+        .text = try out.toOwnedSlice(out_alloc),
+        .glyphs_extracted = tape.glyphCount(),
+        .triage = triage,
+        .needs_ocr = triage != .born_digital,
+    };
 }
 
 /// Walks visible page `/Annots` and executes each annotation's normal appearance (`/AP -> /N`)
@@ -456,7 +503,7 @@ fn extractSinglePage(
 fn executePageAnnotations(
     doc: *const core.Document,
     scratch: *core.PageScratch,
-    sink: *ExtractSink,
+    builder: *TapeBuilder,
     page_ref: core.ObjRef,
 ) anyerror!void {
     const page_val = doc.resolveObject(scratch, page_ref) catch |err| switch (err) {
@@ -496,7 +543,7 @@ fn executePageAnnotations(
         const rect = parseRectValue(doc, scratch, rect_entry) orelse continue;
         if (rect.isEmpty()) continue;
 
-        const glyphs_before = sink.glyphs_extracted;
+        const glyphs_before = builder.glyphs_extracted;
         var has_ap_stream = false;
 
         if (annot_dict.get(.AP)) |ap_entry| ap_blk: {
@@ -531,7 +578,7 @@ fn executePageAnnotations(
 
             has_ap_stream = true;
             const ap_obj_key: u64 = if (target_entry == .indirect) target_entry.indirect.toKey() else 0;
-            const stream_bytes = sink.decodeCachedFormStream(ap_obj_key, ap_stream) catch |err| switch (err) {
+            const stream_bytes = builder.resolver.decodeCachedFormStream(ap_obj_key, ap_stream) catch |err| switch (err) {
                 error.OutOfMemory, error.StreamTooLarge => return err,
                 else => break :ap_blk,
             };
@@ -585,14 +632,17 @@ fn executePageAnnotations(
             }
 
             const scope_token = if (scope_dicts_len > 0)
-                try sink.registerScopeDicts(scope_dicts_buf[0..scope_dicts_len])
+                try builder.resolver.registerScopeDicts(scope_dicts_buf[0..scope_dicts_len])
             else
                 0;
 
-            sink.pushResourceScope(scope_token);
-            defer sink.popResourceScope();
+            if (target_entry == .indirect) {
+                builder.pending_form_ref = target_entry.indirect;
+            }
+            builder.pushResourceScope(scope_token);
+            defer builder.popResourceScope();
 
-            var exec = content.Executor(ExtractSink).init(scratch.allocator(), sink);
+            var exec = content.Executor(TapeBuilder).init(scratch.allocator(), builder);
             defer exec.deinit();
             exec.states.current.ctm = placement_matrix;
             exec.states.current.clip.intersectRect(rect);
@@ -608,8 +658,8 @@ fn executePageAnnotations(
                 acro_dr_dict = info.dr;
                 need_appearances = info.need_appearances;
             }
-            if (!has_ap_stream or (need_appearances and sink.glyphs_extracted == glyphs_before)) {
-                try emitWidgetFallbackText(doc, scratch, sink, annot_dict, rect);
+            if (!has_ap_stream or (need_appearances and builder.glyphs_extracted == glyphs_before)) {
+                try emitWidgetFallbackText(doc, scratch, builder, annot_dict, rect);
             }
         }
     }
@@ -662,7 +712,7 @@ fn lookupInheritedFieldEntry(
 fn emitWidgetFallbackText(
     doc: *const core.Document,
     scratch: *core.PageScratch,
-    sink: *ExtractSink,
+    builder: *TapeBuilder,
     annot_dict: core.DictView,
     rect: content.Rect,
 ) anyerror!void {
@@ -707,7 +757,7 @@ fn emitWidgetFallbackText(
     if (utf8.len == 0) return;
 
     const fs: f32 = @floatCast(@min(@max(rect.height() * 0.6, 8.0), 14.0));
-    try sink.onGlyph(.{
+    try builder.onGlyph(.{
         .utf8 = utf8,
         .code = 0,
         .cid = 0,
@@ -812,6 +862,7 @@ comptime {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(resources);
     std.testing.refAllDecls(text);
+    std.testing.refAllDecls(tape_mod);
 }
 
 // =============================================================================
@@ -1417,4 +1468,44 @@ test "Track 3D-2: FontFile2 is skipped when ToUnicode and widths are present, bu
         try std.testing.expect(std.mem.indexOf(u8, res.utf8, "Aあ") != null);
         try std.testing.expect(res.stats.streams_decompressed_bytes >= padded_sfnt.len);
     }
+}
+
+test "extractPageTape exposes flat PageTape with SourceSpan, ImageBox ObjRef, and triage" {
+    const gpa = std.testing.allocator;
+    const pdf = try buildMultiPageSyntheticPdf(gpa);
+    defer gpa.free(pdf);
+
+    var opened = try OpenedDocument.open(gpa, core.ByteSource.fromMemory(pdf), .{});
+    defer opened.close();
+
+    var res_table = try ResourceTable.buildForDocument(&opened.doc, gpa);
+    defer res_table.deinit();
+
+    var scratch = opened.doc.createScratch(gpa);
+    defer scratch.deinit();
+
+    // Out-of-range page index returns InvalidPageIndex.
+    try std.testing.expectError(error.InvalidPageIndex, extractPageTape(&opened.doc, &res_table, &scratch, 4));
+
+    // Page 2 (index 1): ActualText "fi" on stream 8 0 R + Form XObject "FromForm" on 15 0 R.
+    scratch.reset();
+    const tape1 = try extractPageTape(&opened.doc, &res_table, &scratch, 1);
+    try std.testing.expectEqual(core.PageTriage.born_digital, tape1.computeTriage());
+    try std.testing.expect(tape1.glyphs.len > 1);
+    try std.testing.expectEqual(core.ObjRef.init(8, 0), tape1.glyphs[0].source_stream);
+    try std.testing.expectEqual(core.ObjRef.init(15, 0), tape1.glyphs[tape1.glyphs.len - 1].source_stream);
+
+    var body: std.ArrayListUnmanaged(u8) = .empty;
+    defer body.deinit(gpa);
+    try tape1.emitTextBody(gpa, &body);
+    try std.testing.expect(std.mem.indexOf(u8, body.items, "fi") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body.items, "FromForm") != null);
+
+    // Page 4 (index 3): Image-only scan with Image XObject 16 0 R recorded in tape.images.
+    scratch.reset();
+    const tape3 = try extractPageTape(&opened.doc, &res_table, &scratch, 3);
+    try std.testing.expectEqual(@as(usize, 0), tape3.glyphs.len);
+    try std.testing.expectEqual(@as(usize, 1), tape3.images.len);
+    try std.testing.expectEqual(core.ObjRef.init(16, 0), tape3.images[0].xobj_ref.?);
+    try std.testing.expectEqual(core.PageTriage.image_only_scan, tape3.computeTriage());
 }

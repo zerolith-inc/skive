@@ -1,7 +1,7 @@
 const std = @import("std");
 
-pub const flate_std = @import("flate_std.zig");
-pub const predictor = @import("predictor.zig");
+pub const flate_fast = @import("flate_fast.zig");
+pub const predictor_simd = @import("predictor_simd.zig");
 pub const ascii = @import("ascii.zig");
 pub const rle = @import("rle.zig");
 pub const lzw = @import("lzw.zig");
@@ -53,7 +53,7 @@ pub fn decodePipeline(
     steps: []const FilterStep,
     opts: DecodeOptions,
 ) Error![]u8 {
-    return decodePipelineWithFlate(gpa, input, steps, opts, flate_std.flateDecodeStd);
+    return decodePipelineWithFlate(gpa, input, steps, opts, flate_fast.flateDecodeFast);
 }
 
 /// Decodes `steps` using `scratch_alloc` for all intermediate filter buffers and Flate
@@ -66,26 +66,26 @@ pub fn decodePipelineWithScratch(
     steps: []const FilterStep,
     opts: DecodeOptions,
 ) Error![]u8 {
-    return decodePipelineInternal(out_alloc, scratch_alloc, null, input, steps, opts);
+    return decodePipelineInternal(out_alloc, scratch_alloc, &.{}, input, steps, opts);
 }
 
 /// Decodes `steps` using `scratch_alloc` for transient buffers and reusing a caller-owned
-/// 64 KiB `flate_window` slice (`>= flate_std.window_len`) across calls with zero window mallocs.
-pub fn decodePipelineWithWindow(
+/// `flate_slab` (e.g. 256 KiB `flate_fast.default_slab_len`) across calls with zero growth mallocs.
+pub fn decodePipelineWithSlab(
     out_alloc: std.mem.Allocator,
     scratch_alloc: std.mem.Allocator,
-    flate_window: []u8,
+    flate_slab: []u8,
     input: []const u8,
     steps: []const FilterStep,
     opts: DecodeOptions,
 ) Error![]u8 {
-    return decodePipelineInternal(out_alloc, scratch_alloc, flate_window, input, steps, opts);
+    return decodePipelineInternal(out_alloc, scratch_alloc, flate_slab, input, steps, opts);
 }
 
 fn decodePipelineInternal(
     out_alloc: std.mem.Allocator,
     scratch_alloc: std.mem.Allocator,
-    flate_window: ?[]u8,
+    flate_slab: []u8,
     input: []const u8,
     steps: []const FilterStep,
     opts: DecodeOptions,
@@ -105,21 +105,21 @@ fn decodePipelineInternal(
             .ascii85 => try ascii.decode85(scratch_alloc, current, opts.max_output_bytes),
             .run_length => try rle.decode(scratch_alloc, current, opts.max_output_bytes),
             .flate => blk: {
-                try predictor.validateParms(step.parms);
-                const decoded = if (flate_window) |win|
-                    try flate_std.flateDecodeStdWithWindow(scratch_alloc, scratch_alloc, win, current, opts.max_output_bytes)
+                try predictor_simd.validateParms(step.parms);
+                const decoded = if (flate_slab.len > 0)
+                    try flate_fast.flateDecodeFastWithSlab(scratch_alloc, scratch_alloc, flate_slab, current, opts.max_output_bytes)
                 else
-                    try flate_std.flateDecodeStdWithScratch(scratch_alloc, scratch_alloc, current, opts.max_output_bytes);
+                    try flate_fast.flateDecodeFastWithScratch(scratch_alloc, scratch_alloc, current, opts.max_output_bytes);
                 if (step.parms.predictor == 1) break :blk decoded;
                 defer scratch_alloc.free(decoded);
-                break :blk try predictor.apply(scratch_alloc, decoded, step.parms, opts.max_output_bytes);
+                break :blk try predictor_simd.apply(scratch_alloc, decoded, step.parms, opts.max_output_bytes);
             },
             .lzw => blk: {
-                try predictor.validateParms(step.parms);
+                try predictor_simd.validateParms(step.parms);
                 const decoded = try lzw.decode(scratch_alloc, current, step.parms.early_change, opts.max_output_bytes);
                 if (step.parms.predictor == 1) break :blk decoded;
                 defer scratch_alloc.free(decoded);
-                break :blk try predictor.apply(scratch_alloc, decoded, step.parms, opts.max_output_bytes);
+                break :blk try predictor_simd.apply(scratch_alloc, decoded, step.parms, opts.max_output_bytes);
             },
         };
 
@@ -161,18 +161,18 @@ pub fn decodePipelineWithFlate(
             .ascii85 => try ascii.decode85(gpa, current, opts.max_output_bytes),
             .run_length => try rle.decode(gpa, current, opts.max_output_bytes),
             .flate => blk: {
-                try predictor.validateParms(step.parms);
+                try predictor_simd.validateParms(step.parms);
                 const decoded = try flate_fn(gpa, current, opts.max_output_bytes);
                 if (step.parms.predictor == 1) break :blk decoded;
                 defer gpa.free(decoded);
-                break :blk try predictor.apply(gpa, decoded, step.parms, opts.max_output_bytes);
+                break :blk try predictor_simd.apply(gpa, decoded, step.parms, opts.max_output_bytes);
             },
             .lzw => blk: {
-                try predictor.validateParms(step.parms);
+                try predictor_simd.validateParms(step.parms);
                 const decoded = try lzw.decode(gpa, current, step.parms.early_change, opts.max_output_bytes);
                 if (step.parms.predictor == 1) break :blk decoded;
                 defer gpa.free(decoded);
-                break :blk try predictor.apply(gpa, decoded, step.parms, opts.max_output_bytes);
+                break :blk try predictor_simd.apply(gpa, decoded, step.parms, opts.max_output_bytes);
             },
         };
 
@@ -184,6 +184,15 @@ pub fn decodePipelineWithFlate(
     if (owned) |buf| return buf;
     if (current.len > opts.max_output_bytes) return error.StreamTooLarge;
     return try gpa.dupe(u8, current);
+}
+
+comptime {
+    std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(flate_fast);
+    std.testing.refAllDecls(predictor_simd);
+    std.testing.refAllDecls(ascii);
+    std.testing.refAllDecls(rle);
+    std.testing.refAllDecls(lzw);
 }
 
 // ============================================================================
@@ -465,7 +474,7 @@ test "TIFF Predictor 2: 8-bit multi-color, 16-bit, and sub-byte 1/2/4-bit" {
         10,  20,  30, 15, 18,  35, 25, 18,  40,
         100, 200, 50, 90, 210, 55, 90, 205, 60,
     };
-    const out8 = try predictor.apply(gpa, &tiff8_in, .{
+    const out8 = try predictor_simd.apply(gpa, &tiff8_in, .{
         .predictor = 2,
         .columns = 3,
         .colors = 3,
@@ -479,7 +488,7 @@ test "TIFF Predictor 2: 8-bit multi-color, 16-bit, and sub-byte 1/2/4-bit" {
     // Diffs:    0x0100,       0x0020,       0xFFDF (255 - 288 mod 65536 = 65503 = 0xFFDF)
     const tiff16_in = [_]u8{ 0x01, 0x00, 0x00, 0x20, 0xFF, 0xDF };
     const tiff16_expected = [_]u8{ 0x01, 0x00, 0x01, 0x20, 0x00, 0xFF };
-    const out16 = try predictor.apply(gpa, &tiff16_in, .{
+    const out16 = try predictor_simd.apply(gpa, &tiff16_in, .{
         .predictor = 2,
         .columns = 3,
         .colors = 1,
@@ -491,7 +500,7 @@ test "TIFF Predictor 2: 8-bit multi-color, 16-bit, and sub-byte 1/2/4-bit" {
     // 4-bit, 1 color, 4 columns: original [3, 5, 2, 15] -> diffs [3, 2, 13, 13] -> [0x32, 0xDD]
     const tiff4_in = [_]u8{ 0x32, 0xDD };
     const tiff4_expected = [_]u8{ 0x35, 0x2F };
-    const out4 = try predictor.apply(gpa, &tiff4_in, .{
+    const out4 = try predictor_simd.apply(gpa, &tiff4_in, .{
         .predictor = 2,
         .columns = 4,
         .colors = 1,
@@ -503,7 +512,7 @@ test "TIFF Predictor 2: 8-bit multi-color, 16-bit, and sub-byte 1/2/4-bit" {
     // 2-bit, 1 color, 4 columns: original [1, 3, 2, 0] -> diffs [1, 2, 3, 2] -> 0b01_10_11_10 = 0x6E
     const tiff2_in = [_]u8{0x6E};
     const tiff2_expected = [_]u8{0b01_11_10_00}; // 0x78
-    const out2 = try predictor.apply(gpa, &tiff2_in, .{
+    const out2 = try predictor_simd.apply(gpa, &tiff2_in, .{
         .predictor = 2,
         .columns = 4,
         .colors = 1,
@@ -515,7 +524,7 @@ test "TIFF Predictor 2: 8-bit multi-color, 16-bit, and sub-byte 1/2/4-bit" {
     // 1-bit, 1 color, 8 columns: original 0xB2 (10110010) -> diffs 0xEB (11101011)
     const tiff1_in = [_]u8{0xEB};
     const tiff1_expected = [_]u8{0xB2};
-    const out1 = try predictor.apply(gpa, &tiff1_in, .{
+    const out1 = try predictor_simd.apply(gpa, &tiff1_in, .{
         .predictor = 2,
         .columns = 8,
         .colors = 1,
@@ -557,7 +566,7 @@ test "PNG Predictors 10-15: all 5 row filter types (None, Sub, Up, Average, Paet
     };
 
     for ([_]u16{ 10, 11, 12, 13, 14, 15 }) |pred| {
-        const out = try predictor.apply(gpa, &encoded, .{
+        const out = try predictor_simd.apply(gpa, &encoded, .{
             .predictor = pred,
             .columns = 4,
             .colors = 1,
@@ -570,7 +579,7 @@ test "PNG Predictors 10-15: all 5 row filter types (None, Sub, Up, Average, Paet
     // Trailing partial row (Up filter with 2 payload bytes instead of 4):
     const partial_in = encoded ++ [_]u8{ 2, 1, 2 };
     const partial_expected = expected ++ [_]u8{ 26, 47 };
-    const out_partial = try predictor.apply(gpa, &partial_in, .{
+    const out_partial = try predictor_simd.apply(gpa, &partial_in, .{
         .predictor = 12,
         .columns = 4,
         .colors = 1,
@@ -588,7 +597,7 @@ test "PNG Predictor with bpp > 1 (RGB 8-bit) and XRef Up rows" {
         1, 1, 2, 3, 10, 20, 30,
     };
     const expected = [_]u8{ 1, 2, 3, 11, 22, 33 };
-    const out = try predictor.apply(gpa, &encoded, .{
+    const out = try predictor_simd.apply(gpa, &encoded, .{
         .predictor = 11,
         .columns = 2,
         .colors = 3,
@@ -849,15 +858,15 @@ test "Bomb caps and invalid parameters across all filters" {
     // Invalid predictor and decode parms.
     try std.testing.expectError(
         error.InvalidDecodeParms,
-        predictor.apply(gpa, "abcd", .{ .predictor = 7, .columns = 4 }, 1024),
+        predictor_simd.apply(gpa, "abcd", .{ .predictor = 7, .columns = 4 }, 1024),
     );
     try std.testing.expectError(
         error.InvalidDecodeParms,
-        predictor.apply(gpa, "abcd", .{ .predictor = 12, .columns = 0 }, 1024),
+        predictor_simd.apply(gpa, "abcd", .{ .predictor = 12, .columns = 0 }, 1024),
     );
     try std.testing.expectError(
         error.InvalidDecodeParms,
-        predictor.apply(gpa, "abcd", .{ .predictor = 2, .columns = 4, .bits_per_component = 3 }, 1024),
+        predictor_simd.apply(gpa, "abcd", .{ .predictor = 2, .columns = 4, .bits_per_component = 3 }, 1024),
     );
     try std.testing.expectError(
         error.InvalidDecodeParms,
@@ -867,7 +876,7 @@ test "Bomb caps and invalid parameters across all filters" {
     // Unknown PNG filter tag (>= 5).
     try std.testing.expectError(
         error.CorruptStream,
-        predictor.apply(gpa, &[_]u8{ 5, 1, 2, 3 }, .{ .predictor = 12, .columns = 3 }, 1024),
+        predictor_simd.apply(gpa, &[_]u8{ 5, 1, 2, 3 }, .{ .predictor = 12, .columns = 3 }, 1024),
     );
 
     // Empty inputs across all filters return empty slice with zero leaks.
@@ -946,26 +955,26 @@ test "FlateDecode: repeated calls with ArenaAllocator do not leak 64 KiB window 
 
     // 100 calls on a 39-byte output: if a 64 KiB window leaks per call, this allocates > 6.4 MiB!
     for (0..100) |_| {
-        const out = try flate_std.flateDecodeStd(arena.allocator(), compressed, 64 * 1024);
+        const out = try flate_fast.flateDecodeFast(arena.allocator(), compressed, 64 * 1024);
         try std.testing.expectEqualStrings(plain, out);
     }
 
     try std.testing.expect(counter.total_requested < 256 * 1024);
 
-    // Also verify flateDecodeStdWithScratch, flateDecodeStdWithWindow, and decodePipelineWithScratch/Window.
+    // Also verify flateDecodeFastWithScratch, flateDecodeFastWithSlab, and decodePipelineWithScratch/Slab.
     var arena2 = std.heap.ArenaAllocator.init(gpa);
     defer arena2.deinit();
-    const out_scratch = try flate_std.flateDecodeStdWithScratch(arena2.allocator(), gpa, compressed, 64 * 1024);
+    const out_scratch = try flate_fast.flateDecodeFastWithScratch(arena2.allocator(), gpa, compressed, 64 * 1024);
     try std.testing.expectEqualStrings(plain, out_scratch);
 
-    const reusable_win = try gpa.alloc(u8, flate_std.window_len);
-    defer gpa.free(reusable_win);
-    const out_win = try flate_std.flateDecodeStdWithWindow(arena2.allocator(), gpa, reusable_win, compressed, 64 * 1024);
-    try std.testing.expectEqualStrings(plain, out_win);
+    const reusable_slab = try gpa.alloc(u8, flate_fast.default_slab_len);
+    defer gpa.free(reusable_slab);
+    const out_slab = try flate_fast.flateDecodeFastWithSlab(arena2.allocator(), gpa, reusable_slab, compressed, 64 * 1024);
+    try std.testing.expectEqualStrings(plain, out_slab);
 
     const out_pipe_s = try decodePipelineWithScratch(arena2.allocator(), gpa, compressed, &.{.{ .kind = .flate }}, .{});
     try std.testing.expectEqualStrings(plain, out_pipe_s);
 
-    const out_pipe_w = try decodePipelineWithWindow(arena2.allocator(), gpa, reusable_win, compressed, &.{.{ .kind = .flate }}, .{});
-    try std.testing.expectEqualStrings(plain, out_pipe_w);
+    const out_pipe_slab = try decodePipelineWithSlab(arena2.allocator(), gpa, reusable_slab, compressed, &.{.{ .kind = .flate }}, .{});
+    try std.testing.expectEqualStrings(plain, out_pipe_slab);
 }

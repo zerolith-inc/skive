@@ -1135,14 +1135,15 @@ pub const ObjStmCache = struct {
 /// Reset between pages with `retain_with_limit = 4 MiB` while keeping the 4-slot `/ObjStm` mini-LRU warm.
 pub const PageScratch = struct {
     pub const default_retain_limit: usize = 4 * 1024 * 1024;
+    pub const default_flate_slab_len: usize = 256 * 1024;
 
     backing_allocator: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
     retain_limit: usize = default_retain_limit,
     local_names: NameTable,
     objstm_cache: ObjStmCache = .{},
-    /// Reusable 64 KiB Flate decompression window allocated lazily from `backing_allocator`.
-    flate_window: ?[]u8 = null,
+    /// Reusable 256 KiB Flate decompression slab allocated lazily from `backing_allocator`.
+    flate_slab: ?[]u8 = null,
 
     pub fn init(backing: std.mem.Allocator, parent_names: ?*const NameTable) PageScratch {
         return .{
@@ -1154,26 +1155,26 @@ pub const PageScratch = struct {
             else
                 NameTable.init(backing),
             .objstm_cache = .{},
-            .flate_window = null,
+            .flate_slab = null,
         };
     }
 
     pub fn deinit(self: *PageScratch) void {
-        if (self.flate_window) |w| {
-            self.backing_allocator.free(w);
-            self.flate_window = null;
+        if (self.flate_slab) |s| {
+            self.backing_allocator.free(s);
+            self.flate_slab = null;
         }
         self.objstm_cache.deinit(self.backing_allocator);
         self.local_names.deinit();
         self.arena.deinit();
     }
 
-    /// Returns a reusable 64 KiB Flate window owned by `backing_allocator`, allocating it once on first use.
-    pub fn ensureFlateWindow(self: *PageScratch) std.mem.Allocator.Error![]u8 {
-        if (self.flate_window) |w| return w;
-        const w = try self.backing_allocator.alloc(u8, std.compress.flate.max_window_len);
-        self.flate_window = w;
-        return w;
+    /// Returns a reusable 256 KiB Flate slab owned by `backing_allocator`, allocating it once on first use.
+    pub fn ensureFlateSlab(self: *PageScratch) std.mem.Allocator.Error![]u8 {
+        if (self.flate_slab) |s| return s;
+        const s = try self.backing_allocator.alloc(u8, default_flate_slab_len);
+        self.flate_slab = s;
+        return s;
     }
 
     pub fn allocator(self: *PageScratch) std.mem.Allocator {
@@ -1181,18 +1182,18 @@ pub const PageScratch = struct {
     }
 
     /// Resets per-page arena memory (retaining up to `retain_limit` = 4 MiB) and clears local names.
-    /// Keeps the 4-slot `/ObjStm` mini-LRU and reusable Flate window warm across pages processed by the same worker.
+    /// Keeps the 4-slot `/ObjStm` mini-LRU and reusable Flate slab warm across pages processed by the same worker.
     pub fn reset(self: *PageScratch) void {
         _ = self.arena.reset(.{ .retain_with_limit = self.retain_limit });
         self.local_names.clearRetainingCapacity();
     }
 
-    /// Releases everything including the `/ObjStm` cache and Flate window (for end-of-request cleanup in WASM).
+    /// Releases everything including the `/ObjStm` cache and Flate slab (for end-of-request cleanup in WASM).
     pub fn resetAll(self: *PageScratch) void {
         self.reset();
-        if (self.flate_window) |w| {
-            self.backing_allocator.free(w);
-            self.flate_window = null;
+        if (self.flate_slab) |s| {
+            self.backing_allocator.free(s);
+            self.flate_slab = null;
         }
         self.objstm_cache.deinit(self.backing_allocator);
         self.objstm_cache = .{};
@@ -1391,13 +1392,13 @@ test "PageScratch resets arena while retaining 4-slot ObjStm mini-LRU" {
     try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(5)) != null);
     try std.testing.expectEqual(@as(u64, 1), scratch.objstm_cache.hits);
 
-    // Allocate in page arena, then reset; ObjStm cache remains intact.
+    // Allocate in page arena, then reset; ObjStm cache and reusable Flate slab remain intact.
     _ = try scratch.allocator().alloc(u8, 2048);
-    const w1 = try scratch.ensureFlateWindow();
-    try std.testing.expectEqual(@as(usize, std.compress.flate.max_window_len), w1.len);
+    const s1 = try scratch.ensureFlateSlab();
+    try std.testing.expectEqual(@as(usize, PageScratch.default_flate_slab_len), s1.len);
     scratch.reset();
-    const w2 = try scratch.ensureFlateWindow();
-    try std.testing.expectEqual(w1.ptr, w2.ptr);
+    const s2 = try scratch.ensureFlateSlab();
+    try std.testing.expectEqual(s1.ptr, s2.ptr);
     try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(5)) != null);
     try std.testing.expectEqual(@as(u64, 2), scratch.objstm_cache.hits);
 

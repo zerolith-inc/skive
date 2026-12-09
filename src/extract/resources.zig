@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const core = @import("../core/core.zig");
 const crypto = @import("../crypto/crypto.zig");
 const filter = @import("../filter/filter.zig");
@@ -87,9 +88,16 @@ pub const FilterStreamDecoder = struct {
             self.max_doc_bytes - already,
         );
 
-        const out = try filter.decodePipelineWithScratch(
+        const FlateSlab = if (builtin.single_threaded or builtin.target.cpu.arch == .wasm32) struct {
+            var buf: [filter.flate_fast.default_slab_len]u8 = undefined;
+        } else struct {
+            threadlocal var buf: [filter.flate_fast.default_slab_len]u8 = undefined;
+        };
+
+        const out = try filter.decodePipelineWithSlab(
             allocator,
             allocator,
+            &FlateSlab.buf,
             raw_bytes,
             steps_buf[0..step_count],
             .{ .max_output_bytes = remaining },

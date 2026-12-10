@@ -2464,12 +2464,12 @@ test "Round 2 review: multi-stream /Contents preserves operands spanning stream 
     try std.testing.expectEqualStrings(md_full.markdown, md_text);
 }
 
-fn buildFiveClassTriageSyntheticPdf(allocator: std.mem.Allocator) ![]u8 {
+fn buildTriageSyntheticPdf(allocator: std.mem.Allocator, include_valid_pages: bool) ![]u8 {
     var aw: std.Io.Writer.Allocating = .init(allocator);
     errdefer aw.deinit();
     const w = &aw.writer;
 
-    // Page 3: >= 300 small closed subpaths -> .vector_outlined_text
+    // >= 300 small closed subpaths -> .vector_outlined_text
     var vec_cs: std.Io.Writer.Allocating = .init(allocator);
     defer vec_cs.deinit();
     for (0..310) |idx| {
@@ -2478,7 +2478,7 @@ fn buildFiveClassTriageSyntheticPdf(allocator: std.mem.Allocator) ![]u8 {
         try vec_cs.writer.print("{d} {d} 8 8 re f\n", .{ x, y });
     }
 
-    const page_streams = [_][]const u8{
+    const five_streams = [_][]const u8{
         // Page 0: .born_digital
         "BT /F1 12 Tf 72 720 Td (BornDigitalAlpha) Tj ET\n",
         // Page 1: .garbled_encoding (12 PUA glyphs + 4 ASCII "LEAK" => 75% PUA > 30%)
@@ -2490,56 +2490,18 @@ fn buildFiveClassTriageSyntheticPdf(allocator: std.mem.Allocator) ![]u8 {
         // Page 4: .hybrid_partial_scan (large image >= 50% coverage + 12 valid ASCII glyphs < 50)
         "q 550 0 0 750 20 20 cm /Im1 Do Q\nBT /F1 12 Tf 72 720 Td (HybridKeepMe) Tj ET\n",
     };
-
-    const pua_tounicode_cmap =
-        "/CIDInit /ProcSet findresource begin\n" ++
-        "12 dict begin begincmap\n" ++
-        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n" ++
-        "1 beginbfchar\n<0001> <E001>\nendbfchar\n" ++
-        "endcmap end end\n";
-
-    try w.writeAll("%PDF-1.7\n");
-    try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
-    try w.writeAll(
-        "2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 " ++
-            "/MediaBox [0 0 612 792] /Resources << /Font << /F1 13 0 R /F2 14 0 R >> " ++
-            "/XObject << /Im1 17 0 R >> >> >> endobj\n",
-    );
-    for (0..5) |p| {
-        try w.print("{d} 0 obj << /Type /Page /Parent 2 0 R /Contents {d} 0 R >> endobj\n", .{ 3 + p, 8 + p });
-    }
-    for (page_streams, 0..) |ps, p| {
-        try w.print("{d} 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ 8 + p, ps.len, ps });
-    }
-    try w.writeAll("13 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
-    try w.writeAll("14 0 obj << /Type /Font /Subtype /Type0 /BaseFont /PuaFont /Encoding /Identity-H /ToUnicode 15 0 R /DescendantFonts [16 0 R] >> endobj\n");
-    try w.print("15 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ pua_tounicode_cmap.len, pua_tounicode_cmap });
-    try w.writeAll("16 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /PuaFont /DW 1000 >> endobj\n");
-    try w.writeAll("17 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length 1 >>\nstream\nX\nendstream\nendobj\n");
-    try w.writeAll("trailer << /Size 18 /Root 1 0 R >>\n%%EOF\n");
-
-    var list = aw.toArrayList();
-    return list.toOwnedSlice(allocator);
-}
-
-fn buildAllExcludedSyntheticPdf(allocator: std.mem.Allocator) ![]u8 {
-    var aw: std.Io.Writer.Allocating = .init(allocator);
-    errdefer aw.deinit();
-    const w = &aw.writer;
-
-    var vec_cs: std.Io.Writer.Allocating = .init(allocator);
-    defer vec_cs.deinit();
-    for (0..310) |idx| {
-        const x = 20 + (idx % 30) * 15;
-        const y = 700 - (idx / 30) * 15;
-        try vec_cs.writer.print("{d} {d} 8 8 re f\n", .{ x, y });
-    }
-
-    const page_streams = [_][]const u8{
+    const excluded_streams = [_][]const u8{
         "BT /F2 12 Tf 72 720 Td <000100010001000100010001000100010001000100010001> Tj /F1 12 Tf 200 0 Td (NOLEAK) Tj ET\n",
         "q 500 0 0 700 50 50 cm /Im1 Do Q\n",
         vec_cs.written(),
     };
+    const page_streams: []const []const u8 = if (include_valid_pages) &five_streams else &excluded_streams;
+    const count = page_streams.len;
+    const f1_obj = 3 + 2 * count;
+    const f2_obj = f1_obj + 1;
+    const cmap_obj = f1_obj + 2;
+    const cid_obj = f1_obj + 3;
+    const img_obj = f1_obj + 4;
 
     const pua_tounicode_cmap =
         "/CIDInit /ProcSet findresource begin\n" ++
@@ -2550,23 +2512,27 @@ fn buildAllExcludedSyntheticPdf(allocator: std.mem.Allocator) ![]u8 {
 
     try w.writeAll("%PDF-1.7\n");
     try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
-    try w.writeAll(
-        "2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 " ++
-            "/MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R /F2 10 0 R >> " ++
-            "/XObject << /Im1 13 0 R >> >> >> endobj\n",
+    try w.writeAll("2 0 obj << /Type /Pages /Kids [");
+    for (0..count) |p| {
+        if (p > 0) try w.writeByte(' ');
+        try w.print("{d} 0 R", .{3 + p});
+    }
+    try w.print(
+        "] /Count {d} /MediaBox [0 0 612 792] /Resources << /Font << /F1 {d} 0 R /F2 {d} 0 R >> /XObject << /Im1 {d} 0 R >> >> >> endobj\n",
+        .{ count, f1_obj, f2_obj, img_obj },
     );
-    for (0..3) |p| {
-        try w.print("{d} 0 obj << /Type /Page /Parent 2 0 R /Contents {d} 0 R >> endobj\n", .{ 3 + p, 6 + p });
+    for (0..count) |p| {
+        try w.print("{d} 0 obj << /Type /Page /Parent 2 0 R /Contents {d} 0 R >> endobj\n", .{ 3 + p, 3 + count + p });
     }
     for (page_streams, 0..) |ps, p| {
-        try w.print("{d} 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ 6 + p, ps.len, ps });
+        try w.print("{d} 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ 3 + count + p, ps.len, ps });
     }
-    try w.writeAll("9 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
-    try w.writeAll("10 0 obj << /Type /Font /Subtype /Type0 /BaseFont /PuaFont /Encoding /Identity-H /ToUnicode 11 0 R /DescendantFonts [12 0 R] >> endobj\n");
-    try w.print("11 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ pua_tounicode_cmap.len, pua_tounicode_cmap });
-    try w.writeAll("12 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /PuaFont /DW 1000 >> endobj\n");
-    try w.writeAll("13 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length 1 >>\nstream\nX\nendstream\nendobj\n");
-    try w.writeAll("trailer << /Size 14 /Root 1 0 R >>\n%%EOF\n");
+    try w.print("{d} 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n", .{f1_obj});
+    try w.print("{d} 0 obj << /Type /Font /Subtype /Type0 /BaseFont /PuaFont /Encoding /Identity-H /ToUnicode {d} 0 R /DescendantFonts [{d} 0 R] >> endobj\n", .{ f2_obj, cmap_obj, cid_obj });
+    try w.print("{d} 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ cmap_obj, pua_tounicode_cmap.len, pua_tounicode_cmap });
+    try w.print("{d} 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /PuaFont /DW 1000 >> endobj\n", .{cid_obj});
+    try w.print("{d} 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length 1 >>\nstream\nX\nendstream\nendobj\n", .{img_obj});
+    try w.print("trailer << /Size {d} /Root 1 0 R >>\n%%EOF\n", .{img_obj + 1});
 
     var list = aw.toArrayList();
     return list.toOwnedSlice(allocator);
@@ -2574,7 +2540,7 @@ fn buildAllExcludedSyntheticPdf(allocator: std.mem.Allocator) ![]u8 {
 
 test "v0.1.1: born_digital_only excludes garbled/scan/vector pages while keeping born_digital and hybrid_partial_scan" {
     const gpa = std.testing.allocator;
-    const pdf = try buildFiveClassTriageSyntheticPdf(gpa);
+    const pdf = try buildTriageSyntheticPdf(gpa, true);
     defer gpa.free(pdf);
 
     // Baseline (default) includes garbled page text ("LEAK" and U+E001 = EF 80 81).
@@ -2660,7 +2626,7 @@ test "v0.1.1: born_digital_only excludes garbled/scan/vector pages while keeping
 
 test "v0.1.1: born_digital_only returns empty text/markdown cleanly when 0 valid pages remain" {
     const gpa = std.testing.allocator;
-    const pdf = try buildAllExcludedSyntheticPdf(gpa);
+    const pdf = try buildTriageSyntheticPdf(gpa, false);
     defer gpa.free(pdf);
 
     var utf8_1 = try extractUtf8(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .born_digital_only = true });
@@ -2736,7 +2702,7 @@ test "v0.1.1: extractJson with include_spans=false omits spans deterministically
 
     // Combining born_digital_only=true with include_spans=false is deterministic across threads
     // and strips both garbled content and spans.
-    const triage_pdf = try buildFiveClassTriageSyntheticPdf(gpa);
+    const triage_pdf = try buildTriageSyntheticPdf(gpa, true);
     defer gpa.free(triage_pdf);
     const comb1 = try extractJson(gpa, core.ByteSource.fromMemory(triage_pdf), .{
         .threads = 1,

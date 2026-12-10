@@ -29,6 +29,11 @@ fn parseArgs(args: []const []const u8) ParsedCli {
 
     if (std.mem.eql(u8, cmd, "info")) {
         if (args.len < 3) return .{ .usage_error = "error: missing <pdf> path\n" };
+        if (std.mem.startsWith(u8, args[2], "-")) return .{ .usage_error = "error: unknown option\n" };
+        if (args.len > 3) {
+            if (std.mem.startsWith(u8, args[3], "-")) return .{ .usage_error = "error: unknown option\n" };
+            return .{ .usage_error = "error: unexpected extra argument\n" };
+        }
         return .{ .info = args[2] };
     }
 
@@ -98,6 +103,10 @@ fn parseArgs(args: []const []const u8) ParsedCli {
 
     if (std.mem.startsWith(u8, cmd, "-")) {
         return .{ .usage_error = "error: unknown option\n" };
+    }
+    if (args.len > 2) {
+        if (std.mem.startsWith(u8, args[2], "-")) return .{ .usage_error = "error: unknown option\n" };
+        return .{ .usage_error = "error: unexpected extra argument\n" };
     }
     return .{ .info = cmd };
 }
@@ -273,6 +282,15 @@ test "parseArgs validates --mem-budget, --born-digital-only, and --no-spans" {
 
     const no_spans_md = [_][]const u8{ "skive", "markdown", "--no-spans", "doc.pdf" };
     try std.testing.expect(parseArgs(&no_spans_md) == .usage_error);
+
+    const no_spans_info_after = [_][]const u8{ "skive", "info", "doc.pdf", "--no-spans" };
+    try std.testing.expect(parseArgs(&no_spans_info_after) == .usage_error);
+
+    const no_spans_info_before = [_][]const u8{ "skive", "info", "--no-spans", "doc.pdf" };
+    try std.testing.expect(parseArgs(&no_spans_info_before) == .usage_error);
+
+    const extra_arg_bare = [_][]const u8{ "skive", "doc.pdf", "--no-spans" };
+    try std.testing.expect(parseArgs(&extra_arg_bare) == .usage_error);
 
     // --mem-budget 0 preserves unlimited default.
     const zero_budget = [_][]const u8{ "skive", "extract", "--mem-budget", "0", "--born-digital-only", "doc.pdf" };

@@ -139,57 +139,81 @@ echo "PASS soumu_r07_00zentai.pdf (256p, 39.2 MiB): utf8=${h_soumu_cli1:0:16}.. 
 echo "=== 5. CLI exit-code, stderr, and C-ABI budget checks ==="
 CLI_OUT="$(mktemp)"
 CLI_ERR="$(mktemp)"
+BUDGET_ERR="$(mktemp)"
+BAD_BUDGET_ERR="$(mktemp)"
+BAD_NOSPANS_ERR="$(mktemp)"
+INFO_OPT_ERR="$(mktemp)"
+NOSPANS_JSON="$(mktemp)"
 set +e
 "$SKIVE_BIN" json >"$CLI_OUT" 2>"$CLI_ERR"
 CLI_MISSING_RC=$?
 "$SKIVE_BIN" json "bench/corpus/sources/tabula-java/src/test/resources/technology/tabula/AnimalSounds.pdf" >/dev/full 2>/dev/null
 CLI_FULL_RC=$?
-"$SKIVE_BIN" extract --mem-budget 64 "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>/dev/null
+"$SKIVE_BIN" extract --mem-budget 64 "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>"$BUDGET_ERR"
 CLI_BUDGET_RC=$?
-"$SKIVE_BIN" extract --mem-budget -1 "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>/dev/null
+"$SKIVE_BIN" extract --mem-budget -1 "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>"$BAD_BUDGET_ERR"
 CLI_BAD_BUDGET_RC=$?
-"$SKIVE_BIN" extract --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>/dev/null
+"$SKIVE_BIN" extract --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>"$BAD_NOSPANS_ERR"
 CLI_BAD_NOSPANS_RC=$?
+"$SKIVE_BIN" info "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" --no-spans >/dev/null 2>"$INFO_OPT_ERR"
+CLI_INFO_OPT_AFTER_RC=$?
+"$SKIVE_BIN" info --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>>"$INFO_OPT_ERR"
+CLI_INFO_OPT_BEFORE_RC=$?
 "$C_BIN" utf8 "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" 1 64 >/dev/null 2>/dev/null
 C_BUDGET_RC=$?
 set -e
 if [[ "$CLI_MISSING_RC" -ne 2 || -s "$CLI_OUT" || ! -s "$CLI_ERR" ]]; then
     echo "FAIL: expected skive json without path to exit 2 with stderr only (rc=$CLI_MISSING_RC)" >&2
-    rm -f "$CLI_OUT" "$CLI_ERR"
+    rm -f "$CLI_OUT" "$CLI_ERR" "$BUDGET_ERR" "$BAD_BUDGET_ERR" "$BAD_NOSPANS_ERR" "$INFO_OPT_ERR" "$NOSPANS_JSON"
     exit 1
 fi
-rm -f "$CLI_OUT" "$CLI_ERR"
 if [[ "$CLI_FULL_RC" -eq 0 ]]; then
     echo "FAIL: expected skive json >/dev/full to exit non-zero" >&2
+    rm -f "$CLI_OUT" "$CLI_ERR" "$BUDGET_ERR" "$BAD_BUDGET_ERR" "$BAD_NOSPANS_ERR" "$INFO_OPT_ERR" "$NOSPANS_JSON"
     exit 1
 fi
-if [[ "$CLI_BUDGET_RC" -eq 0 ]]; then
-    echo "FAIL: expected skive extract --mem-budget 64 to reject extraction" >&2
+if [[ "$CLI_BUDGET_RC" -ne 1 ]] || ! grep -q "OutOfMemory" "$BUDGET_ERR"; then
+    echo "FAIL: expected skive extract --mem-budget 64 to exit 1 with OutOfMemory (rc=$CLI_BUDGET_RC)" >&2
+    rm -f "$CLI_OUT" "$CLI_ERR" "$BUDGET_ERR" "$BAD_BUDGET_ERR" "$BAD_NOSPANS_ERR" "$INFO_OPT_ERR" "$NOSPANS_JSON"
     exit 1
 fi
-if [[ "$CLI_BAD_BUDGET_RC" -ne 2 ]]; then
-    echo "FAIL: expected skive extract --mem-budget -1 to exit 2 (got $CLI_BAD_BUDGET_RC)" >&2
+if [[ "$CLI_BAD_BUDGET_RC" -ne 2 ]] || ! grep -q "invalid --mem-budget value" "$BAD_BUDGET_ERR"; then
+    echo "FAIL: expected skive extract --mem-budget -1 to exit 2 with invalid --mem-budget value (rc=$CLI_BAD_BUDGET_RC)" >&2
+    rm -f "$CLI_OUT" "$CLI_ERR" "$BUDGET_ERR" "$BAD_BUDGET_ERR" "$BAD_NOSPANS_ERR" "$INFO_OPT_ERR" "$NOSPANS_JSON"
     exit 1
 fi
-if [[ "$CLI_BAD_NOSPANS_RC" -ne 2 ]]; then
-    echo "FAIL: expected skive extract --no-spans to exit 2 (got $CLI_BAD_NOSPANS_RC)" >&2
+if [[ "$CLI_BAD_NOSPANS_RC" -ne 2 ]] || ! grep -q -- "--no-spans is only supported for the json command" "$BAD_NOSPANS_ERR"; then
+    echo "FAIL: expected skive extract --no-spans to exit 2 with --no-spans diagnostic (rc=$CLI_BAD_NOSPANS_RC)" >&2
+    rm -f "$CLI_OUT" "$CLI_ERR" "$BUDGET_ERR" "$BAD_BUDGET_ERR" "$BAD_NOSPANS_ERR" "$INFO_OPT_ERR" "$NOSPANS_JSON"
+    exit 1
+fi
+if [[ "$CLI_INFO_OPT_AFTER_RC" -ne 2 || "$CLI_INFO_OPT_BEFORE_RC" -ne 2 ]]; then
+    echo "FAIL: expected skive info with --no-spans to exit 2 (after=$CLI_INFO_OPT_AFTER_RC, before=$CLI_INFO_OPT_BEFORE_RC)" >&2
+    rm -f "$CLI_OUT" "$CLI_ERR" "$BUDGET_ERR" "$BAD_BUDGET_ERR" "$BAD_NOSPANS_ERR" "$INFO_OPT_ERR" "$NOSPANS_JSON"
     exit 1
 fi
 if [[ "$C_BUDGET_RC" -eq 0 ]]; then
     echo "FAIL: expected C-ABI mem_budget_bytes=64 to reject extraction" >&2
+    rm -f "$CLI_OUT" "$CLI_ERR" "$BUDGET_ERR" "$BAD_BUDGET_ERR" "$BAD_NOSPANS_ERR" "$INFO_OPT_ERR" "$NOSPANS_JSON"
     exit 1
 fi
-h_nospans_1="$(sha_of "$SKIVE_BIN" json --threads 1 --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf")"
+"$SKIVE_BIN" json --threads 1 --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf" >"$NOSPANS_JSON"
+h_nospans_1="$(sha256sum "$NOSPANS_JSON" | awk '{print $1}')"
 h_nospans_4="$(sha_of "$SKIVE_BIN" json --threads 4 --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf")"
 assert_eq "tracemonkey.pdf json --no-spans CLI 4t" "$h_nospans_1" "$h_nospans_4"
-if "$SKIVE_BIN" json --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf" | grep -q '"spans"'; then
-    echo "FAIL: expected skive json --no-spans to omit spans" >&2
-    exit 1
-fi
+node -e '
+const fs = require("node:fs");
+const doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+if (!Array.isArray(doc.pages) || doc.pages.length === 0) process.exit(1);
+for (const p of doc.pages) {
+    if ("spans" in p || !("triage" in p) || !("markdown" in p) || !("blocks" in p) || !("tables" in p)) process.exit(1);
+}
+' "$NOSPANS_JSON"
+rm -f "$CLI_OUT" "$CLI_ERR" "$BUDGET_ERR" "$BAD_BUDGET_ERR" "$BAD_NOSPANS_ERR" "$INFO_OPT_ERR" "$NOSPANS_JSON"
 h_bd_1="$(sha_of "$SKIVE_BIN" markdown --threads 1 --born-digital-only "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf")"
 h_bd_4="$(sha_of "$SKIVE_BIN" markdown --threads 4 --born-digital-only "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf")"
 assert_eq "tracemonkey.pdf markdown --born-digital-only CLI 4t" "$h_bd_1" "$h_bd_4"
-echo "PASS CLI exit codes (missing_arg=$CLI_MISSING_RC, /dev/full=$CLI_FULL_RC, budget=$CLI_BUDGET_RC, bad_budget=$CLI_BAD_BUDGET_RC, bad_nospans=$CLI_BAD_NOSPANS_RC), --no-spans, --born-digital-only & C-ABI mem_budget_bytes"
+echo "PASS CLI exit codes (missing_arg=$CLI_MISSING_RC, /dev/full=$CLI_FULL_RC, budget=$CLI_BUDGET_RC, bad_budget=$CLI_BAD_BUDGET_RC, bad_nospans=$CLI_BAD_NOSPANS_RC, info_opt=$CLI_INFO_OPT_AFTER_RC/$CLI_INFO_OPT_BEFORE_RC), --no-spans, --born-digital-only & C-ABI mem_budget_bytes"
 
 echo "=== 6. WASM regression checks (pr6531_2 parity, out_ptr=0 zero-leak, large markdown) ==="
 node scripts/verify-wasm.mjs checks

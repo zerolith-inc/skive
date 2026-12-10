@@ -31,7 +31,20 @@ pub const ExtractOptions = struct {
     max_stream_bytes: usize = 64 * 1024 * 1024,
     /// Maximum cumulative decompressed bytes across the document.
     max_doc_decompressed_bytes: usize = 512 * 1024 * 1024,
+    /// When true, exclude pages triaged as `.garbled_encoding`, `.image_only_scan`, or
+    /// `.vector_outlined_text` from emitted UTF-8 text and Markdown (keeping `.born_digital`
+    /// and non-garbled `.hybrid_partial_scan` pages).
+    born_digital_only: bool = false,
+    /// When false, omit the `"spans"` field from `extractJson` output.
+    include_spans: bool = true,
 };
+
+inline fn isExcludedByBornDigitalOnly(triage: core.PageTriage) bool {
+    return switch (triage) {
+        .garbled_encoding, .image_only_scan, .vector_outlined_text => true,
+        .born_digital, .hybrid_partial_scan => false,
+    };
+}
 
 pub const ExtractStats = struct {
     pages_processed: u64 = 0,
@@ -46,7 +59,7 @@ pub const ExtractResult = struct {
     stats: ExtractStats,
 
     pub fn deinit(self: *ExtractResult, gpa: std.mem.Allocator) void {
-        gpa.free(self.utf8);
+        if (self.utf8.len > 0) gpa.free(self.utf8);
         self.utf8 = &.{};
     }
 };
@@ -147,10 +160,12 @@ fn runParallelPageWork(
         *core.PageScratch,
         std.mem.Allocator,
         core.PageMeta,
+        ExtractOptions,
     ) anyerror!Item,
     doc: *const core.Document,
     res_table: *const ResourceTable,
     work_alloc: std.mem.Allocator,
+    opts: ExtractOptions,
     num_workers: usize,
     out_items: []?Item,
 ) anyerror!void {
@@ -159,6 +174,7 @@ fn runParallelPageWork(
         doc: *const core.Document,
         res_table: *const ResourceTable,
         work_alloc: std.mem.Allocator,
+        opts: ExtractOptions,
         out_items: []?Item,
         start_page: usize,
         end_page: usize,
@@ -177,6 +193,7 @@ fn runParallelPageWork(
                     &scratch,
                     self.work_alloc,
                     self.doc.pages[p],
+                    self.opts,
                 ) catch |e| {
                     self.err = e;
                     return;
@@ -201,6 +218,7 @@ fn runParallelPageWork(
             .doc = doc,
             .res_table = res_table,
             .work_alloc = work_alloc,
+            .opts = opts,
             .out_items = out_items,
             .start_page = start,
             .end_page = end,
@@ -287,9 +305,11 @@ pub fn extractUtf8(
 
         for (opened.doc.pages) |page| {
             scratch.reset();
-            const pr = try extractSinglePage(&opened.doc, &res_table, &scratch, work_alloc, page);
-            defer work_alloc.free(pr.text);
-            try final_buf.appendSlice(work_alloc, pr.text);
+            const pr = try extractSinglePage(&opened.doc, &res_table, &scratch, work_alloc, page, opts);
+            defer if (pr.text.len > 0) work_alloc.free(pr.text);
+            if (pr.text.len > 0) {
+                try final_buf.appendSlice(work_alloc, pr.text);
+            }
             stats.glyphs_extracted += pr.glyphs_extracted;
             if (pr.needs_ocr) stats.needs_ocr_pages += 1;
         }
@@ -297,7 +317,9 @@ pub fn extractUtf8(
         const results = try work_alloc.alloc(?PageResult, page_count);
         defer {
             for (results) |maybe_pr| {
-                if (maybe_pr) |pr| work_alloc.free(pr.text);
+                if (maybe_pr) |pr| {
+                    if (pr.text.len > 0) work_alloc.free(pr.text);
+                }
             }
             work_alloc.free(results);
         }
@@ -309,6 +331,7 @@ pub fn extractUtf8(
             &opened.doc,
             &res_table,
             work_alloc,
+            opts,
             effective_threads,
             results,
         );
@@ -322,14 +345,19 @@ pub fn extractUtf8(
 
         for (results) |maybe_pr| {
             if (maybe_pr) |pr| {
-                final_buf.appendSliceAssumeCapacity(pr.text);
+                if (pr.text.len > 0) {
+                    final_buf.appendSliceAssumeCapacity(pr.text);
+                }
                 stats.glyphs_extracted += pr.glyphs_extracted;
                 if (pr.needs_ocr) stats.needs_ocr_pages += 1;
             }
         }
     }
 
-    const owned_utf8 = try final_buf.toOwnedSlice(work_alloc);
+    const owned_utf8: []u8 = if (final_buf.items.len > 0) try final_buf.toOwnedSlice(work_alloc) else blk: {
+        final_buf.deinit(work_alloc);
+        break :blk &.{};
+    };
     stats.streams_decompressed_bytes = opened.stream_decoder.totalDecompressedBytes();
     stats.peak_arena_bytes = budget.peakBytes();
 
@@ -394,7 +422,7 @@ pub fn extractMarkdown(
 
         for (opened.doc.pages, 0..) |page, p| {
             scratch.reset();
-            page_items[p] = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page);
+            page_items[p] = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page, opts);
         }
     } else {
         try runParallelPageWork(
@@ -403,6 +431,7 @@ pub fn extractMarkdown(
             &opened.doc,
             &res_table,
             work_alloc,
+            opts,
             effective_threads,
             page_items,
         );
@@ -517,7 +546,7 @@ pub fn extractMarkdownText(
 
     for (opened.doc.pages) |page| {
         scratch.reset();
-        var item = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page);
+        var item = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page, opts);
         defer item.page_layout.deinit(work_alloc);
         if (item.page_layout.markdown.len > 0) {
             if (doc_md.items.len > 0) {
@@ -555,8 +584,9 @@ fn extractSinglePageJsonFragment(
     scratch: *core.PageScratch,
     out_alloc: std.mem.Allocator,
     page: core.PageMeta,
+    opts: ExtractOptions,
 ) anyerror!PageJsonFragment {
-    var res_item = try extractSinglePageLayout(doc, res_table, scratch, out_alloc, page);
+    var res_item = try extractSinglePageLayout(doc, res_table, scratch, out_alloc, page, opts);
     defer res_item.page_layout.deinit(out_alloc);
 
     var prefix: std.ArrayListUnmanaged(u8) = .empty;
@@ -566,9 +596,13 @@ fn extractSinglePageJsonFragment(
     const owned_prefix = try prefix.toOwnedSlice(out_alloc);
     errdefer out_alloc.free(owned_prefix);
 
-    // Transfer ownership of `spans` out of `PageLayout` so blocks/tables/markdown are freed immediately.
-    const owned_spans = res_item.page_layout.spans;
-    res_item.page_layout.spans = &.{};
+    // Transfer ownership of `spans` out of `PageLayout` only when spans are requested so
+    // blocks/tables/markdown (and spans under `--no-spans`) are freed immediately in the worker.
+    const owned_spans: []const core.GroundedSpan = if (opts.include_spans) blk: {
+        const s = res_item.page_layout.spans;
+        res_item.page_layout.spans = &.{};
+        break :blk s;
+    } else &.{};
 
     return .{
         .prefix_json = owned_prefix,
@@ -621,7 +655,7 @@ pub fn extractJson(
 
         for (opened.doc.pages, 0..) |page, p| {
             scratch.reset();
-            var res_item = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page);
+            var res_item = try extractSinglePageLayout(&opened.doc, &res_table, &scratch, work_alloc, page, opts);
             defer res_item.page_layout.deinit(work_alloc);
 
             const pl = &res_item.page_layout;
@@ -631,7 +665,7 @@ pub fn extractJson(
 
             const page_doc_base = advanceDocMdOffset(&doc_md_len, pl.markdown.len);
             if (p > 0) try out.append(work_alloc, ',');
-            try appendPageJson(work_alloc, &out, pl, page_doc_base);
+            try appendPageJson(work_alloc, &out, pl, page_doc_base, opts.include_spans);
 
             // On wasm32 (`BrkAllocator` power-of-2 bigpage slabs), after 32 pages jump directly
             // to the matching slab ceiling so ArrayList 1.5x growth never spills into the next
@@ -668,6 +702,7 @@ pub fn extractJson(
             &opened.doc,
             &res_table,
             work_alloc,
+            opts,
             effective_threads,
             frags,
         );
@@ -675,7 +710,7 @@ pub fn extractJson(
         var est_len: usize = out.items.len + 64;
         for (frags) |maybe_f| {
             if (maybe_f) |f| {
-                est_len += f.prefix_json.len + f.spans.len * 140 + 4;
+                est_len += f.prefix_json.len + (if (opts.include_spans) f.spans.len * 140 + 16 else 4);
             }
         }
         out.ensureTotalCapacityPrecise(work_alloc, est_len) catch {};
@@ -692,8 +727,13 @@ pub fn extractJson(
             const page_doc_base = advanceDocMdOffset(&doc_md_len, frag.md_len);
             if (p > 0) try out.append(work_alloc, ',');
             try out.appendSlice(work_alloc, frag.prefix_json);
-            try appendPageSpansJson(work_alloc, &out, frag.spans, page_doc_base);
-            try out.appendSlice(work_alloc, "]}");
+            if (opts.include_spans) {
+                try out.appendSlice(work_alloc, ",\"spans\":[");
+                try appendPageSpansJson(work_alloc, &out, frag.spans, page_doc_base);
+                try out.appendSlice(work_alloc, "]}");
+            } else {
+                try out.append(work_alloc, '}');
+            }
         }
     }
 
@@ -720,12 +760,26 @@ fn extractSinglePageLayout(
     scratch: *core.PageScratch,
     out_alloc: std.mem.Allocator,
     page: core.PageMeta,
+    opts: ExtractOptions,
 ) anyerror!SinglePageLayoutResult {
     var resolver = try PageResolver.init(doc, res_table, scratch, page);
     const vbox = text.visiblePageBox(page);
     var builder = TapeBuilder.init(scratch.allocator(), &resolver, vbox);
     try runPageIntoBuilder(doc, res_table, scratch, page, &builder);
     const tape = try builder.finish();
+    const triage = tape.computeTriage();
+    if (opts.born_digital_only and isExcludedByBornDigitalOnly(triage)) {
+        return .{
+            .page_layout = .{
+                .page = page.index,
+                .triage = triage,
+                .blocks = &.{},
+                .markdown = &.{},
+                .spans = &.{},
+            },
+            .glyphs_extracted = tape.glyphCount(),
+        };
+    }
     const page_box: [4]f32 = .{
         @floatCast(vbox.x0),
         @floatCast(vbox.y0),
@@ -830,7 +884,7 @@ fn appendPagePrefixJson(
         }
         try out.appendSlice(gpa, "]}");
     }
-    try out.appendSlice(gpa, "],\"spans\":[");
+    try out.append(gpa, ']');
 }
 
 fn appendPageSpansJson(
@@ -862,10 +916,16 @@ fn appendPageJson(
     out: *std.ArrayListUnmanaged(u8),
     pg: *const layout.PageLayout,
     page_doc_base: u64,
+    include_spans: bool,
 ) std.mem.Allocator.Error!void {
     try appendPagePrefixJson(gpa, out, pg);
-    try appendPageSpansJson(gpa, out, pg.spans, page_doc_base);
-    try out.appendSlice(gpa, "]}");
+    if (include_spans) {
+        try out.appendSlice(gpa, ",\"spans\":[");
+        try appendPageSpansJson(gpa, out, pg.spans, page_doc_base);
+        try out.appendSlice(gpa, "]}");
+    } else {
+        try out.append(gpa, '}');
+    }
 }
 
 /// Zero-dependency, `std.fmt`-free deterministic JSON serializer (keeps wasm32 small).
@@ -882,7 +942,7 @@ pub fn serializeMarkdownResultJson(
     for (res.pages, 0..) |*pg, pi| {
         if (pi > 0) try out.append(gpa, ',');
         const page_doc_base = advanceDocMdOffset(&doc_md_len, pg.markdown.len);
-        try appendPageJson(gpa, &out, pg, page_doc_base);
+        try appendPageJson(gpa, &out, pg, page_doc_base, true);
     }
 
     try out.appendSlice(gpa, "],\"needs_ocr_pages\":[");
@@ -1104,6 +1164,7 @@ fn extractSinglePage(
     scratch: *core.PageScratch,
     out_alloc: std.mem.Allocator,
     page: core.PageMeta,
+    opts: ExtractOptions,
 ) anyerror!PageResult {
     var resolver = try PageResolver.init(doc, res_table, scratch, page);
     resolver.skip_vector_forms = true;
@@ -1120,12 +1181,20 @@ fn extractSinglePage(
     }
 
     const tape = try builder.finish();
+    const triage = tape.computeTriage();
+    if (opts.born_digital_only and isExcludedByBornDigitalOnly(triage)) {
+        return .{
+            .text = &.{},
+            .glyphs_extracted = tape.glyphCount(),
+            .triage = triage,
+            .needs_ocr = triage != .born_digital,
+        };
+    }
 
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(out_alloc);
     try tape.emitText(out_alloc, &out);
 
-    const triage = tape.computeTriage();
     return .{
         .text = try out.toOwnedSlice(out_alloc),
         .glyphs_extracted = tape.glyphCount(),
@@ -2393,4 +2462,297 @@ test "Round 2 review: multi-stream /Contents preserves operands spanning stream 
     var md_full = try extractMarkdown(gpa, core.ByteSource.fromMemory(aw.written()), .{ .threads = 1 });
     defer md_full.deinit(gpa);
     try std.testing.expectEqualStrings(md_full.markdown, md_text);
+}
+
+fn buildFiveClassTriageSyntheticPdf(allocator: std.mem.Allocator) ![]u8 {
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+
+    // Page 3: >= 300 small closed subpaths -> .vector_outlined_text
+    var vec_cs: std.Io.Writer.Allocating = .init(allocator);
+    defer vec_cs.deinit();
+    for (0..310) |idx| {
+        const x = 20 + (idx % 30) * 15;
+        const y = 700 - (idx / 30) * 15;
+        try vec_cs.writer.print("{d} {d} 8 8 re f\n", .{ x, y });
+    }
+
+    const page_streams = [_][]const u8{
+        // Page 0: .born_digital
+        "BT /F1 12 Tf 72 720 Td (BornDigitalAlpha) Tj ET\n",
+        // Page 1: .garbled_encoding (12 PUA glyphs + 4 ASCII "LEAK" => 75% PUA > 30%)
+        "BT /F2 12 Tf 72 720 Td <000100010001000100010001000100010001000100010001> Tj /F1 12 Tf 200 0 Td (LEAK) Tj ET\n",
+        // Page 2: .image_only_scan (0 glyphs + large image >= 35% page coverage)
+        "q 500 0 0 700 50 50 cm /Im1 Do Q\n",
+        // Page 3: .vector_outlined_text (0 glyphs + 310 small closed subpaths)
+        vec_cs.written(),
+        // Page 4: .hybrid_partial_scan (large image >= 50% coverage + 12 valid ASCII glyphs < 50)
+        "q 550 0 0 750 20 20 cm /Im1 Do Q\nBT /F1 12 Tf 72 720 Td (HybridKeepMe) Tj ET\n",
+    };
+
+    const pua_tounicode_cmap =
+        "/CIDInit /ProcSet findresource begin\n" ++
+        "12 dict begin begincmap\n" ++
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n" ++
+        "1 beginbfchar\n<0001> <E001>\nendbfchar\n" ++
+        "endcmap end end\n";
+
+    try w.writeAll("%PDF-1.7\n");
+    try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    try w.writeAll(
+        "2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 " ++
+            "/MediaBox [0 0 612 792] /Resources << /Font << /F1 13 0 R /F2 14 0 R >> " ++
+            "/XObject << /Im1 17 0 R >> >> >> endobj\n",
+    );
+    for (0..5) |p| {
+        try w.print("{d} 0 obj << /Type /Page /Parent 2 0 R /Contents {d} 0 R >> endobj\n", .{ 3 + p, 8 + p });
+    }
+    for (page_streams, 0..) |ps, p| {
+        try w.print("{d} 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ 8 + p, ps.len, ps });
+    }
+    try w.writeAll("13 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
+    try w.writeAll("14 0 obj << /Type /Font /Subtype /Type0 /BaseFont /PuaFont /Encoding /Identity-H /ToUnicode 15 0 R /DescendantFonts [16 0 R] >> endobj\n");
+    try w.print("15 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ pua_tounicode_cmap.len, pua_tounicode_cmap });
+    try w.writeAll("16 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /PuaFont /DW 1000 >> endobj\n");
+    try w.writeAll("17 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length 1 >>\nstream\nX\nendstream\nendobj\n");
+    try w.writeAll("trailer << /Size 18 /Root 1 0 R >>\n%%EOF\n");
+
+    var list = aw.toArrayList();
+    return list.toOwnedSlice(allocator);
+}
+
+fn buildAllExcludedSyntheticPdf(allocator: std.mem.Allocator) ![]u8 {
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+
+    var vec_cs: std.Io.Writer.Allocating = .init(allocator);
+    defer vec_cs.deinit();
+    for (0..310) |idx| {
+        const x = 20 + (idx % 30) * 15;
+        const y = 700 - (idx / 30) * 15;
+        try vec_cs.writer.print("{d} {d} 8 8 re f\n", .{ x, y });
+    }
+
+    const page_streams = [_][]const u8{
+        "BT /F2 12 Tf 72 720 Td <000100010001000100010001000100010001000100010001> Tj /F1 12 Tf 200 0 Td (NOLEAK) Tj ET\n",
+        "q 500 0 0 700 50 50 cm /Im1 Do Q\n",
+        vec_cs.written(),
+    };
+
+    const pua_tounicode_cmap =
+        "/CIDInit /ProcSet findresource begin\n" ++
+        "12 dict begin begincmap\n" ++
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n" ++
+        "1 beginbfchar\n<0001> <E001>\nendbfchar\n" ++
+        "endcmap end end\n";
+
+    try w.writeAll("%PDF-1.7\n");
+    try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    try w.writeAll(
+        "2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 " ++
+            "/MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R /F2 10 0 R >> " ++
+            "/XObject << /Im1 13 0 R >> >> >> endobj\n",
+    );
+    for (0..3) |p| {
+        try w.print("{d} 0 obj << /Type /Page /Parent 2 0 R /Contents {d} 0 R >> endobj\n", .{ 3 + p, 6 + p });
+    }
+    for (page_streams, 0..) |ps, p| {
+        try w.print("{d} 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ 6 + p, ps.len, ps });
+    }
+    try w.writeAll("9 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
+    try w.writeAll("10 0 obj << /Type /Font /Subtype /Type0 /BaseFont /PuaFont /Encoding /Identity-H /ToUnicode 11 0 R /DescendantFonts [12 0 R] >> endobj\n");
+    try w.print("11 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ pua_tounicode_cmap.len, pua_tounicode_cmap });
+    try w.writeAll("12 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /PuaFont /DW 1000 >> endobj\n");
+    try w.writeAll("13 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Length 1 >>\nstream\nX\nendstream\nendobj\n");
+    try w.writeAll("trailer << /Size 14 /Root 1 0 R >>\n%%EOF\n");
+
+    var list = aw.toArrayList();
+    return list.toOwnedSlice(allocator);
+}
+
+test "v0.1.1: born_digital_only excludes garbled/scan/vector pages while keeping born_digital and hybrid_partial_scan" {
+    const gpa = std.testing.allocator;
+    const pdf = try buildFiveClassTriageSyntheticPdf(gpa);
+    defer gpa.free(pdf);
+
+    // Baseline (default) includes garbled page text ("LEAK" and U+E001 = EF 80 81).
+    var md_default = try extractMarkdown(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1 });
+    defer md_default.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 5), md_default.page_triages.len);
+    try std.testing.expectEqual(core.PageTriage.born_digital, md_default.page_triages[0]);
+    try std.testing.expectEqual(core.PageTriage.garbled_encoding, md_default.page_triages[1]);
+    try std.testing.expectEqual(core.PageTriage.image_only_scan, md_default.page_triages[2]);
+    try std.testing.expectEqual(core.PageTriage.vector_outlined_text, md_default.page_triages[3]);
+    try std.testing.expectEqual(core.PageTriage.hybrid_partial_scan, md_default.page_triages[4]);
+    try std.testing.expect(std.mem.indexOf(u8, md_default.markdown, "LEAK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, md_default.markdown, "\xEE\x80\x81") != null);
+
+    // UTF-8 with born_digital_only=true across threads=1 and threads=4.
+    var utf8_1 = try extractUtf8(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .born_digital_only = true });
+    defer utf8_1.deinit(gpa);
+    var utf8_4 = try extractUtf8(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4, .born_digital_only = true });
+    defer utf8_4.deinit(gpa);
+    try std.testing.expectEqualStrings(utf8_1.utf8, utf8_4.utf8);
+    try std.testing.expect(std.mem.indexOf(u8, utf8_1.utf8, "BornDigitalAlpha") != null);
+    try std.testing.expect(std.mem.indexOf(u8, utf8_1.utf8, "HybridKeepMe") != null);
+    try std.testing.expect(std.mem.indexOf(u8, utf8_1.utf8, "LEAK") == null);
+    try std.testing.expect(std.mem.indexOf(u8, utf8_1.utf8, "\xEE\x80\x81") == null);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, utf8_1.utf8, "\x0C"));
+
+    // Markdown + MarkdownText with born_digital_only=true across threads=1 and threads=4.
+    var m1 = try extractMarkdown(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .born_digital_only = true });
+    defer m1.deinit(gpa);
+    var m4 = try extractMarkdown(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4, .born_digital_only = true });
+    defer m4.deinit(gpa);
+    const mt = try extractMarkdownText(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .born_digital_only = true });
+    defer gpa.free(mt);
+    try std.testing.expectEqualStrings(m1.markdown, m4.markdown);
+    try std.testing.expectEqualStrings(m1.markdown, mt);
+    try std.testing.expect(std.mem.indexOf(u8, m1.markdown, "BornDigitalAlpha") != null);
+    try std.testing.expect(std.mem.indexOf(u8, m1.markdown, "HybridKeepMe") != null);
+    try std.testing.expect(std.mem.indexOf(u8, m1.markdown, "LEAK") == null);
+    try std.testing.expect(std.mem.indexOf(u8, m1.markdown, "\xEE\x80\x81") == null);
+    try std.testing.expectEqual(@as(usize, 4), m1.needs_ocr_pages.len);
+    for (m1.spans) |sp| {
+        try std.testing.expect(sp.page.toInt() == 0 or sp.page.toInt() == 4);
+        const start: usize = sp.utf8_offset;
+        const end: usize = start + sp.utf8_len;
+        try std.testing.expect(end <= m1.markdown.len);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(m1.markdown[start..end]));
+    }
+
+    // JSON with born_digital_only=true across threads=1 and threads=4 matches serializeMarkdownResultJson.
+    const j1 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .born_digital_only = true });
+    defer gpa.free(j1);
+    const j4 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4, .born_digital_only = true });
+    defer gpa.free(j4);
+    const j_from_md = try serializeMarkdownResultJson(gpa, &m1);
+    defer gpa.free(j_from_md);
+    try std.testing.expectEqualStrings(j1, j4);
+    try std.testing.expectEqualStrings(j_from_md, j1);
+    try std.testing.expect(std.mem.indexOf(u8, j1, "LEAK") == null);
+    try std.testing.expect(std.mem.indexOf(u8, j1, "\xEE\x80\x81") == null);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, gpa, j1, .{});
+    defer parsed.deinit();
+    const pages = parsed.value.object.get("pages").?.array.items;
+    try std.testing.expectEqual(@as(usize, 5), pages.len);
+    try std.testing.expectEqualStrings("garbled_encoding", pages[1].object.get("triage").?.string);
+    try std.testing.expect(pages[1].object.get("needs_ocr").?.bool);
+    try std.testing.expectEqualStrings("", pages[1].object.get("markdown").?.string);
+    try std.testing.expectEqual(@as(usize, 0), pages[1].object.get("blocks").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 0), pages[1].object.get("spans").?.array.items.len);
+    try std.testing.expectEqualStrings("hybrid_partial_scan", pages[4].object.get("triage").?.string);
+    try std.testing.expect(std.mem.indexOf(u8, pages[4].object.get("markdown").?.string, "HybridKeepMe") != null);
+
+    // Verify page 4 doc_utf8_offset slices exact text inside m1.markdown.
+    for (pages[4].object.get("spans").?.array.items) |sp_val| {
+        const sp = sp_val.object;
+        const off: usize = @intCast(sp.get("utf8_offset").?.integer);
+        const len: usize = @intCast(sp.get("utf8_len").?.integer);
+        const doc_off: usize = @intCast(sp.get("doc_utf8_offset").?.integer);
+        const pg_md = pages[4].object.get("markdown").?.string;
+        try std.testing.expectEqualStrings(pg_md[off .. off + len], m1.markdown[doc_off .. doc_off + len]);
+    }
+}
+
+test "v0.1.1: born_digital_only returns empty text/markdown cleanly when 0 valid pages remain" {
+    const gpa = std.testing.allocator;
+    const pdf = try buildAllExcludedSyntheticPdf(gpa);
+    defer gpa.free(pdf);
+
+    var utf8_1 = try extractUtf8(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .born_digital_only = true });
+    defer utf8_1.deinit(gpa);
+    var utf8_4 = try extractUtf8(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4, .born_digital_only = true });
+    defer utf8_4.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 0), utf8_1.utf8.len);
+    try std.testing.expectEqual(@as(usize, 0), utf8_4.utf8.len);
+    try std.testing.expectEqual(@as(u64, 3), utf8_1.stats.pages_processed);
+    try std.testing.expectEqual(@as(u64, 3), utf8_1.stats.needs_ocr_pages);
+
+    var m1 = try extractMarkdown(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .born_digital_only = true });
+    defer m1.deinit(gpa);
+    var m4 = try extractMarkdown(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4, .born_digital_only = true });
+    defer m4.deinit(gpa);
+    const mt = try extractMarkdownText(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .born_digital_only = true });
+    defer if (mt.len > 0) gpa.free(mt);
+    try std.testing.expectEqual(@as(usize, 0), m1.markdown.len);
+    try std.testing.expectEqual(@as(usize, 0), m4.markdown.len);
+    try std.testing.expectEqual(@as(usize, 0), mt.len);
+    try std.testing.expectEqual(@as(usize, 0), m1.spans.len);
+    try std.testing.expectEqual(@as(usize, 3), m1.needs_ocr_pages.len);
+
+    const j1 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .born_digital_only = true });
+    defer gpa.free(j1);
+    const j4 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4, .born_digital_only = true });
+    defer gpa.free(j4);
+    try std.testing.expectEqualStrings(j1, j4);
+    try std.testing.expect(std.mem.indexOf(u8, j1, "NOLEAK") == null);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, gpa, j1, .{});
+    defer parsed.deinit();
+    const pages = parsed.value.object.get("pages").?.array.items;
+    try std.testing.expectEqual(@as(usize, 3), pages.len);
+    for (pages) |pg| {
+        try std.testing.expectEqualStrings("", pg.object.get("markdown").?.string);
+        try std.testing.expect(pg.object.get("needs_ocr").?.bool);
+    }
+}
+
+test "v0.1.1: extractJson with include_spans=false omits spans deterministically across threads" {
+    const gpa = std.testing.allocator;
+    const pdf = try buildMultiPageSyntheticPdf(gpa);
+    defer gpa.free(pdf);
+
+    const full_json = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1 });
+    defer gpa.free(full_json);
+
+    const ns1 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 1, .include_spans = false });
+    defer gpa.free(ns1);
+    const ns4 = try extractJson(gpa, core.ByteSource.fromMemory(pdf), .{ .threads = 4, .include_spans = false });
+    defer gpa.free(ns4);
+    try std.testing.expectEqualStrings(ns1, ns4);
+    try std.testing.expect(ns1.len < full_json.len);
+    try std.testing.expect(std.mem.indexOf(u8, ns1, "\"spans\"") == null);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, gpa, ns1, .{});
+    defer parsed.deinit();
+    const root_obj = parsed.value.object;
+    try std.testing.expectEqual(@as(i64, 4), root_obj.get("page_count").?.integer);
+    try std.testing.expectEqual(@as(usize, 1), root_obj.get("needs_ocr_pages").?.array.items.len);
+    const pages = root_obj.get("pages").?.array.items;
+    try std.testing.expectEqual(@as(usize, 4), pages.len);
+    for (pages) |pg| {
+        try std.testing.expect(pg.object.get("triage") != null);
+        try std.testing.expect(pg.object.get("needs_ocr") != null);
+        try std.testing.expect(pg.object.get("markdown") != null);
+        try std.testing.expect(pg.object.get("blocks") != null);
+        try std.testing.expect(pg.object.get("tables") != null);
+        try std.testing.expect(pg.object.get("spans") == null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, pages[0].object.get("markdown").?.string, "Hello World") != null);
+
+    // Combining born_digital_only=true with include_spans=false is deterministic across threads
+    // and strips both garbled content and spans.
+    const triage_pdf = try buildFiveClassTriageSyntheticPdf(gpa);
+    defer gpa.free(triage_pdf);
+    const comb1 = try extractJson(gpa, core.ByteSource.fromMemory(triage_pdf), .{
+        .threads = 1,
+        .born_digital_only = true,
+        .include_spans = false,
+    });
+    defer gpa.free(comb1);
+    const comb4 = try extractJson(gpa, core.ByteSource.fromMemory(triage_pdf), .{
+        .threads = 4,
+        .born_digital_only = true,
+        .include_spans = false,
+    });
+    defer gpa.free(comb4);
+    try std.testing.expectEqualStrings(comb1, comb4);
+    try std.testing.expect(std.mem.indexOf(u8, comb1, "\"spans\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, comb1, "LEAK") == null);
+    try std.testing.expect(std.mem.indexOf(u8, comb1, "BornDigitalAlpha") != null);
+    try std.testing.expect(std.mem.indexOf(u8, comb1, "HybridKeepMe") != null);
 }

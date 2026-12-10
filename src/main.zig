@@ -2,11 +2,20 @@ const std = @import("std");
 const Io = std.Io;
 const skive = @import("skive");
 
+const ExtractReq = struct {
+    cmd: ExtractCmd,
+    path: []const u8,
+    threads: u32,
+    mem_budget_bytes: usize = 0,
+    born_digital_only: bool = false,
+    include_spans: bool = true,
+};
+
 const ParsedCli = union(enum) {
     help,
     version,
     info: []const u8,
-    extract: struct { cmd: ExtractCmd, path: []const u8, threads: u32 },
+    extract: ExtractReq,
     usage_error: []const u8,
 };
 
@@ -34,6 +43,9 @@ fn parseArgs(args: []const []const u8) ParsedCli {
 
     if (extract_cmd) |ec| {
         var threads: u32 = 1;
+        var mem_budget_bytes: usize = 0;
+        var born_digital_only = false;
+        var include_spans = true;
         var path: ?[]const u8 = null;
         var i: usize = 2;
         while (i < args.len) : (i += 1) {
@@ -49,6 +61,22 @@ fn parseArgs(args: []const []const u8) ParsedCli {
                     return .{ .usage_error = "error: --threads must be >= 1\n" };
                 }
                 threads = parsed;
+            } else if (std.mem.eql(u8, args[i], "--mem-budget")) {
+                if (i + 1 >= args.len) {
+                    return .{ .usage_error = "error: --mem-budget requires a non-negative integer\n" };
+                }
+                i += 1;
+                const parsed = std.fmt.parseInt(usize, args[i], 10) catch {
+                    return .{ .usage_error = "error: invalid --mem-budget value\n" };
+                };
+                mem_budget_bytes = parsed;
+            } else if (std.mem.eql(u8, args[i], "--born-digital-only")) {
+                born_digital_only = true;
+            } else if (std.mem.eql(u8, args[i], "--no-spans")) {
+                if (ec != .json) {
+                    return .{ .usage_error = "error: --no-spans is only supported for the json command\n" };
+                }
+                include_spans = false;
             } else if (std.mem.startsWith(u8, args[i], "-")) {
                 return .{ .usage_error = "error: unknown option\n" };
             } else if (path == null) {
@@ -58,7 +86,14 @@ fn parseArgs(args: []const []const u8) ParsedCli {
             }
         }
         const pdf_path = path orelse return .{ .usage_error = "error: missing <pdf> path\n" };
-        return .{ .extract = .{ .cmd = ec, .path = pdf_path, .threads = threads } };
+        return .{ .extract = .{
+            .cmd = ec,
+            .path = pdf_path,
+            .threads = threads,
+            .mem_budget_bytes = mem_budget_bytes,
+            .born_digital_only = born_digital_only,
+            .include_spans = include_spans,
+        } };
     }
 
     if (std.mem.startsWith(u8, cmd, "-")) {
@@ -88,7 +123,7 @@ pub fn main(init: std.process.Init) !u8 {
             return 0;
         },
         .version => {
-            try stdout.print("skive 0.1.0\n", .{});
+            try stdout.print("skive 0.1.1\n", .{});
             try stdout.flush();
             return 0;
         },
@@ -105,9 +140,9 @@ pub fn main(init: std.process.Init) !u8 {
         },
         .extract => |req| {
             switch (req.cmd) {
-                .extract => try runExtract(gpa, io, stdout, req.path, req.threads),
-                .markdown => try runMarkdown(gpa, io, stdout, req.path, req.threads),
-                .json => try runJson(gpa, io, stdout, req.path, req.threads),
+                .extract => try runExtract(gpa, io, stdout, req),
+                .markdown => try runMarkdown(gpa, io, stdout, req),
+                .json => try runJson(gpa, io, stdout, req),
             }
             try stdout.flush();
             return 0;
@@ -117,13 +152,13 @@ pub fn main(init: std.process.Init) !u8 {
 
 fn printUsage(w: *Io.Writer) !void {
     try w.print(
-        \\skive 0.1.0 - pure Zig PDF engine
+        \\skive 0.1.1 - pure Zig PDF engine
         \\
         \\Usage:
         \\  skive info <pdf>
-        \\  skive extract [--threads N] <pdf>
-        \\  skive markdown [--threads N] <pdf>
-        \\  skive json [--threads N] <pdf>
+        \\  skive extract [--threads N] [--mem-budget BYTES] [--born-digital-only] <pdf>
+        \\  skive markdown [--threads N] [--mem-budget BYTES] [--born-digital-only] <pdf>
+        \\  skive json [--threads N] [--mem-budget BYTES] [--born-digital-only] [--no-spans] <pdf>
         \\  skive --version
         \\
     , .{});
@@ -149,36 +184,43 @@ fn runInfo(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const u8)
     }
 }
 
-fn runExtract(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const u8, threads: u32) !void {
-    const bytes = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(512 * 1024 * 1024));
+fn runExtract(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, req: ExtractReq) !void {
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, req.path, gpa, .limited(512 * 1024 * 1024));
     defer gpa.free(bytes);
 
     var res = try skive.extractUtf8(gpa, skive.ByteSource.fromMemory(bytes), .{
-        .threads = @max(threads, 1),
+        .threads = @max(req.threads, 1),
+        .mem_budget_bytes = req.mem_budget_bytes,
+        .born_digital_only = req.born_digital_only,
     });
     defer res.deinit(gpa);
 
     try stdout.writeAll(res.utf8);
 }
 
-fn runMarkdown(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const u8, threads: u32) !void {
-    const bytes = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(512 * 1024 * 1024));
+fn runMarkdown(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, req: ExtractReq) !void {
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, req.path, gpa, .limited(512 * 1024 * 1024));
     defer gpa.free(bytes);
 
     var res = try skive.extractMarkdown(gpa, skive.ByteSource.fromMemory(bytes), .{
-        .threads = @max(threads, 1),
+        .threads = @max(req.threads, 1),
+        .mem_budget_bytes = req.mem_budget_bytes,
+        .born_digital_only = req.born_digital_only,
     });
     defer res.deinit(gpa);
 
     try stdout.writeAll(res.markdown);
 }
 
-fn runJson(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, path: []const u8, threads: u32) !void {
-    const bytes = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(512 * 1024 * 1024));
+fn runJson(gpa: std.mem.Allocator, io: Io, stdout: *Io.Writer, req: ExtractReq) !void {
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, req.path, gpa, .limited(512 * 1024 * 1024));
     defer gpa.free(bytes);
 
     const json = try skive.extractJson(gpa, skive.ByteSource.fromMemory(bytes), .{
-        .threads = @max(threads, 1),
+        .threads = @max(req.threads, 1),
+        .mem_budget_bytes = req.mem_budget_bytes,
+        .born_digital_only = req.born_digital_only,
+        .include_spans = req.include_spans,
     });
     defer gpa.free(json);
 
@@ -203,7 +245,68 @@ test "parseArgs reports usage errors for missing paths and invalid flags" {
         .extract => |req| {
             try std.testing.expectEqual(ExtractCmd.json, req.cmd);
             try std.testing.expectEqual(@as(u32, 4), req.threads);
+            try std.testing.expectEqual(@as(usize, 0), req.mem_budget_bytes);
+            try std.testing.expect(!req.born_digital_only);
+            try std.testing.expect(req.include_spans);
             try std.testing.expectEqualStrings("doc.pdf", req.path);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "parseArgs validates --mem-budget, --born-digital-only, and --no-spans" {
+    const missing_budget = [_][]const u8{ "skive", "extract", "--mem-budget" };
+    try std.testing.expect(parseArgs(&missing_budget) == .usage_error);
+
+    const neg_budget = [_][]const u8{ "skive", "markdown", "--mem-budget", "-1", "doc.pdf" };
+    try std.testing.expect(parseArgs(&neg_budget) == .usage_error);
+
+    const bad_budget = [_][]const u8{ "skive", "json", "--mem-budget", "64M", "doc.pdf" };
+    try std.testing.expect(parseArgs(&bad_budget) == .usage_error);
+
+    const overflow_budget = [_][]const u8{ "skive", "extract", "--mem-budget", "999999999999999999999999999999", "doc.pdf" };
+    try std.testing.expect(parseArgs(&overflow_budget) == .usage_error);
+
+    // --no-spans is only supported for `json`.
+    const no_spans_extract = [_][]const u8{ "skive", "extract", "--no-spans", "doc.pdf" };
+    try std.testing.expect(parseArgs(&no_spans_extract) == .usage_error);
+
+    const no_spans_md = [_][]const u8{ "skive", "markdown", "--no-spans", "doc.pdf" };
+    try std.testing.expect(parseArgs(&no_spans_md) == .usage_error);
+
+    // --mem-budget 0 preserves unlimited default.
+    const zero_budget = [_][]const u8{ "skive", "extract", "--mem-budget", "0", "--born-digital-only", "doc.pdf" };
+    switch (parseArgs(&zero_budget)) {
+        .extract => |req| {
+            try std.testing.expectEqual(ExtractCmd.extract, req.cmd);
+            try std.testing.expectEqual(@as(usize, 0), req.mem_budget_bytes);
+            try std.testing.expect(req.born_digital_only);
+            try std.testing.expect(req.include_spans);
+            try std.testing.expectEqualStrings("doc.pdf", req.path);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // All flags together on `json`.
+    const full_json = [_][]const u8{
+        "skive",
+        "json",
+        "--threads",
+        "2",
+        "--mem-budget",
+        "67108864",
+        "--born-digital-only",
+        "--no-spans",
+        "report.pdf",
+    };
+    switch (parseArgs(&full_json)) {
+        .extract => |req| {
+            try std.testing.expectEqual(ExtractCmd.json, req.cmd);
+            try std.testing.expectEqual(@as(u32, 2), req.threads);
+            try std.testing.expectEqual(@as(usize, 67108864), req.mem_budget_bytes);
+            try std.testing.expect(req.born_digital_only);
+            try std.testing.expect(!req.include_spans);
+            try std.testing.expectEqualStrings("report.pdf", req.path);
         },
         else => return error.TestUnexpectedResult,
     }

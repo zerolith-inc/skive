@@ -23,8 +23,8 @@ done
 
 echo "=== 1. Version & WASM size gate ==="
 VERSION_OUT="$("$SKIVE_BIN" --version)"
-if [[ "$VERSION_OUT" != "skive 0.1.0" ]]; then
-    echo "FAIL: expected 'skive 0.1.0', got '$VERSION_OUT'" >&2
+if [[ "$VERSION_OUT" != "skive 0.1.1" ]]; then
+    echo "FAIL: expected 'skive 0.1.1', got '$VERSION_OUT'" >&2
     exit 1
 fi
 echo "PASS CLI version: $VERSION_OUT"
@@ -144,6 +144,12 @@ set +e
 CLI_MISSING_RC=$?
 "$SKIVE_BIN" json "bench/corpus/sources/tabula-java/src/test/resources/technology/tabula/AnimalSounds.pdf" >/dev/full 2>/dev/null
 CLI_FULL_RC=$?
+"$SKIVE_BIN" extract --mem-budget 64 "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>/dev/null
+CLI_BUDGET_RC=$?
+"$SKIVE_BIN" extract --mem-budget -1 "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>/dev/null
+CLI_BAD_BUDGET_RC=$?
+"$SKIVE_BIN" extract --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" >/dev/null 2>/dev/null
+CLI_BAD_NOSPANS_RC=$?
 "$C_BIN" utf8 "bench/corpus/sources/pdfjs-test/test/pdfs/pr6531_2.pdf" 1 64 >/dev/null 2>/dev/null
 C_BUDGET_RC=$?
 set -e
@@ -157,11 +163,33 @@ if [[ "$CLI_FULL_RC" -eq 0 ]]; then
     echo "FAIL: expected skive json >/dev/full to exit non-zero" >&2
     exit 1
 fi
+if [[ "$CLI_BUDGET_RC" -eq 0 ]]; then
+    echo "FAIL: expected skive extract --mem-budget 64 to reject extraction" >&2
+    exit 1
+fi
+if [[ "$CLI_BAD_BUDGET_RC" -ne 2 ]]; then
+    echo "FAIL: expected skive extract --mem-budget -1 to exit 2 (got $CLI_BAD_BUDGET_RC)" >&2
+    exit 1
+fi
+if [[ "$CLI_BAD_NOSPANS_RC" -ne 2 ]]; then
+    echo "FAIL: expected skive extract --no-spans to exit 2 (got $CLI_BAD_NOSPANS_RC)" >&2
+    exit 1
+fi
 if [[ "$C_BUDGET_RC" -eq 0 ]]; then
     echo "FAIL: expected C-ABI mem_budget_bytes=64 to reject extraction" >&2
     exit 1
 fi
-echo "PASS CLI exit codes (missing_arg=$CLI_MISSING_RC, /dev/full=$CLI_FULL_RC) & C-ABI mem_budget_bytes"
+h_nospans_1="$(sha_of "$SKIVE_BIN" json --threads 1 --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf")"
+h_nospans_4="$(sha_of "$SKIVE_BIN" json --threads 4 --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf")"
+assert_eq "tracemonkey.pdf json --no-spans CLI 4t" "$h_nospans_1" "$h_nospans_4"
+if "$SKIVE_BIN" json --no-spans "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf" | grep -q '"spans"'; then
+    echo "FAIL: expected skive json --no-spans to omit spans" >&2
+    exit 1
+fi
+h_bd_1="$(sha_of "$SKIVE_BIN" markdown --threads 1 --born-digital-only "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf")"
+h_bd_4="$(sha_of "$SKIVE_BIN" markdown --threads 4 --born-digital-only "bench/corpus/sources/pdfjs-test/test/pdfs/tracemonkey.pdf")"
+assert_eq "tracemonkey.pdf markdown --born-digital-only CLI 4t" "$h_bd_1" "$h_bd_4"
+echo "PASS CLI exit codes (missing_arg=$CLI_MISSING_RC, /dev/full=$CLI_FULL_RC, budget=$CLI_BUDGET_RC, bad_budget=$CLI_BAD_BUDGET_RC, bad_nospans=$CLI_BAD_NOSPANS_RC), --no-spans, --born-digital-only & C-ABI mem_budget_bytes"
 
 echo "=== 6. WASM regression checks (pr6531_2 parity, out_ptr=0 zero-leak, large markdown) ==="
 node scripts/verify-wasm.mjs checks

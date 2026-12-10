@@ -10,8 +10,8 @@ extern "C" {
 
 #define SKIVE_VERSION_MAJOR 0u
 #define SKIVE_VERSION_MINOR 1u
-#define SKIVE_VERSION_PATCH 0u
-#define SKIVE_VERSION_STRING "0.1.0"
+#define SKIVE_VERSION_PATCH 1u
+#define SKIVE_VERSION_STRING "0.1.1"
 #define SKIVE_ABI_VERSION 1u
 
 typedef enum SkiveErrorCode {

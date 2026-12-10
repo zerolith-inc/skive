@@ -1,10 +1,10 @@
 # skive
 
-`skive` v0.1.0 is a pure Zig PDF engine under the MIT license. One codebase builds three outputs: a native CLI (`zig-out/bin/skive`), a static C-ABI library (`zig-out/lib/libskive.a` and `include/skive.h`), and a `wasm32-freestanding` module (`zig-out/bin/skive.wasm`, 253,934 bytes gzipped).
+`skive` v0.1.1 is a pure Zig PDF engine under the MIT license. One codebase builds three outputs: a native CLI (`zig-out/bin/skive`), a static C-ABI library (`zig-out/lib/libskive.a` and `include/skive.h`), and a `wasm32-freestanding` module (`zig-out/bin/skive.wasm`, 254,738 bytes gzipped).
 
 ## What v0.1 ships
 
-Version 0.1.0 covers PDF container parsing, decryption, font decoding, and structured extraction across three targets:
+Version 0.1.1 covers PDF container parsing, decryption, font decoding, and structured extraction across three targets:
 
 - **Container and decryption.** Parses PDF 1.0 through 2.0 with `header_offset` adjustment, ASCII XRef tables, XRef streams, hybrid `/XRefStm`, linear scan recovery, `/ObjStm` caching, and Standard Security Handler R2 through R6 empty-password decryption.
 - **Stream filters and fonts.** Decodes `FlateDecode` (11-bit bulk Inflate with tolerant footers), `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, `LZWDecode`, and SIMD PNG and TIFF predictors. Resolves text through `WinAnsi`, `MacRoman`, `Differences`, and Adobe Glyph List encodings, variable-length CMap and `/ToUnicode` tables (full Unicode coverage for all scripts when `/ToUnicode` is present), built-in CJK CID tables (`Adobe-Japan1` full, `Adobe-GB1` full, `Adobe-Korea1` Hangul and core, `Adobe-CNS1` core), and TrueType and CFF `cmap` and `hmtx` readers. See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for the Adobe 3-Clause BSD notices covering the CMap and Adobe Glyph List tables.
@@ -36,9 +36,16 @@ Inspect metadata, extract UTF-8 text (`\f` page delimiter), emit GFM Markdown, o
 zig-out/bin/skive --version
 zig-out/bin/skive info document.pdf
 zig-out/bin/skive extract --threads 4 document.pdf
-zig-out/bin/skive markdown --threads 4 document.pdf
-zig-out/bin/skive json --threads 4 document.pdf
+zig-out/bin/skive markdown --threads 4 --mem-budget 67108864 --born-digital-only document.pdf
+zig-out/bin/skive json --threads 4 --mem-budget 67108864 --born-digital-only --no-spans document.pdf
 ```
+
+CLI options for `extract`, `markdown`, and `json`:
+
+- `--threads N`: worker thread count (`N >= 1`, default `1`).
+- `--mem-budget BYTES`: hard extractor allocation ceiling in bytes (`0` disables the ceiling, default `0`). Exits non-zero if exceeded.
+- `--born-digital-only`: exclude pages triaged as `garbled_encoding`, `image_only_scan`, or `vector_outlined_text` from emitted UTF-8 text and Markdown (retaining `born_digital` and non-garbled `hybrid_partial_scan` pages). In `json` output, excluded pages retain their `triage` and `needs_ocr` metadata with empty `markdown`, `blocks`, `tables`, and `spans`. Exits `0` with empty text/Markdown when 0 valid pages remain.
+- `--no-spans` (`json` only): omit per-page `spans[]` bounding boxes while keeping `pages[]`, `triage`, `needs_ocr`, `markdown`, `blocks[]`, `tables[]`, and `needs_ocr_pages`.
 
 ### C-ABI
 
@@ -156,7 +163,7 @@ A `ReleaseSafe` `libskive.a` driver swept all 6,416 files in `bench/corpus/manif
 
 The verification script `bash scripts/verify-targets.sh` confirmed the following results in Node.js WebAssembly:
 
-- **Module size.** `zig-out/bin/skive.wasm` (`ReleaseSmall`) is 685,633 bytes raw and 253,934 bytes gzipped (248.0 KiB, under the 250 KiB target).
+- **Module size.** `zig-out/bin/skive.wasm` (`ReleaseSmall`) is 685,699 bytes raw and 254,738 bytes gzipped (248.8 KiB, under the 250 KiB target).
 - **Cross-target determinism.** UTF-8, Markdown, and JSON outputs match SHA-256 identically across CLI (`--threads 1` and `--threads 4`), C-ABI (`threads=1`, `threads=4`, and `skive_bench_vtable`), WASM in-memory, and WASM paged on `tracemonkey.pdf`, `pr6531_2.pdf`, `us-007.pdf`, `MultiColumn.pdf`, and `vertical.pdf`. UTF-8 and Markdown outputs also match identically on `source2e.pdf` and `soumu_r07_00zentai.pdf`.
 - **Repeated runs on `source2e.pdf` (1,617 pages, 6.6 MiB).** In-memory `skive_extract_utf8` stays at 19.42 MiB `skive_wasm_peak_bytes` and flat 32.75 MiB `memory.buffer.byteLength` (0 bytes live after every call). Streaming `skive_extract_markdown` stays at 19.04 MiB peak and 37.06 MiB linear memory.
 - **Repeated runs on `soumu_r07_00zentai.pdf` (256 pages, 39.2 MiB).** Paged `skive_extract_paged_utf8` stays at 22.28 MiB `skive_wasm_peak_bytes` and flat 40.81 MiB `memory.buffer.byteLength` (0 bytes live after every call). Paged `skive_extract_paged_markdown` stays at 24.05 MiB peak and 46.81 MiB linear memory.

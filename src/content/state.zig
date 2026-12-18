@@ -452,10 +452,7 @@ pub const MarkedContentStack = struct {
 
     pub const Frame = struct {
         has_actual_text: bool = false,
-        pending_mcid: i64 = -1,
-        had_inner_glyphs: bool = false,
         actual_text_utf8: []const u8 = &.{},
-        emitted: bool = false,
         has_glyph_geom: bool = false,
         glyph_bbox: Rect = .{},
         origin_x: f32 = 0.0,
@@ -505,28 +502,6 @@ pub const MarkedContentStack = struct {
             if (f.has_actual_text) return f;
         }
         return null;
-    }
-
-    pub fn markInnerGlyphEmitted(self: *MarkedContentStack) void {
-        for (self.frames[0..self.depth]) |*f| {
-            f.had_inner_glyphs = true;
-        }
-    }
-
-    pub fn recordGraphicOnTrackedFrames(self: *MarkedContentStack, r: Rect, is_clipped: bool) void {
-        for (self.frames[0..self.depth]) |*f| {
-            if (f.has_actual_text or f.pending_mcid >= 0) {
-                if (!f.has_graphic_bbox) {
-                    f.graphic_bbox = r;
-                    f.has_graphic_bbox = true;
-                } else {
-                    f.graphic_bbox.extendRect(r);
-                }
-                if (!is_clipped) {
-                    f.any_unclipped_graphic = true;
-                }
-            }
-        }
     }
 };
 

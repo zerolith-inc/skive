@@ -362,11 +362,10 @@ pub fn analyzePage(
     page_box: [4]f32,
     tape: *const PageTape,
 ) std.mem.Allocator.Error!PageLayout {
-    return analyzePageWithScratch(gpa, gpa, page_idx, page_box, tape, false);
+    return analyzePageWithScratch(gpa, page_idx, page_box, tape, false);
 }
 
 pub fn analyzePageWithScratch(
-    out_alloc: std.mem.Allocator,
     gpa: std.mem.Allocator,
     page_idx: core.PageIndex,
     page_box: [4]f32,
@@ -578,7 +577,7 @@ pub fn analyzePageWithScratch(
     }
 
     // 5. Materialize final PageLayout (LayoutBlocks, GFM Markdown, exact GroundedSpans).
-    return try ctx.finalizeLayout(out_alloc, markdown_only, page_idx, triage, crop_box);
+    return try ctx.finalizeLayout(markdown_only, page_idx, triage, crop_box);
 }
 
 // =============================================================================
@@ -598,12 +597,23 @@ const AnalyzerCtx = struct {
     median_fs: f32,
     crop_box: [4]f32,
 
+    extra_utf8: std.ArrayListUnmanaged(u8) = .empty,
     runs: std.ArrayListUnmanaged(TextRun) = .empty,
     tables: std.ArrayListUnmanaged(InternalTable) = .empty,
     elements: std.ArrayListUnmanaged(LayoutElement) = .empty,
     pending_blocks: std.ArrayListUnmanaged(PendingBlock) = .empty,
 
+    fn glyphSlice(self: *const AnalyzerCtx, g: GlyphItem) []const u8 {
+        const start: usize = g.utf8_offset;
+        if (start >= self.utf8_bytes.len) {
+            const rel = start - self.utf8_bytes.len;
+            return self.extra_utf8.items[rel .. rel + g.utf8_len];
+        }
+        return self.utf8_bytes[start .. start + g.utf8_len];
+    }
+
     fn deinit(self: *AnalyzerCtx) void {
+        self.extra_utf8.deinit(self.gpa);
         for (self.runs.items) |r| {
             if (r.text.len > 0) self.gpa.free(r.text);
         }
@@ -1726,7 +1736,7 @@ const AnalyzerCtx = struct {
         defer self.gpa.free(absorbed);
         @memset(absorbed, false);
 
-        const vert_snapshot = vert_idx.items[0..vert_idx.items.len];
+        const orig_vert_len = vert_idx.items.len;
 
         var i: usize = 0;
         while (i < horiz_idx.items.len) {
@@ -1766,6 +1776,7 @@ const AnalyzerCtx = struct {
                     var hx1 = first.x1;
                     var hy1 = first.y1;
                     var hfs = first.font_size;
+                    var min_glyph_idx = first.glyph_idx;
                     for (band[r_start + 1 .. r_end]) |gi| {
                         const g = items[gi];
                         hx0 = @min(hx0, g.x0);
@@ -1773,39 +1784,90 @@ const AnalyzerCtx = struct {
                         hx1 = @max(hx1, g.x1);
                         hy1 = @max(hy1, g.y1);
                         hfs = @max(hfs, g.font_size);
+                        if (g.glyph_idx < min_glyph_idx) min_glyph_idx = g.glyph_idx;
                     }
                     const run_w = hx1 - hx0;
                     if (run_w <= 2.4 * hfs) {
                         const h_cx = 0.5 * (hx0 + hx1);
-                        var matches_vert_col = false;
-                        for (vert_snapshot) |vi| {
+                        const h_cy = 0.5 * (hy0 + hy1);
+                        var above_end_y: ?f32 = null;
+                        var best_above_orig: f32 = std.math.inf(f32);
+                        var below_origin_y: ?f32 = null;
+                        var best_below_orig: f32 = -std.math.inf(f32);
+
+                        // Re-slice `vert_idx.items[0..orig_vert_len]` on every cluster so
+                        // `vert_idx.append` reallocations never dangle.
+                        for (vert_idx.items[0..orig_vert_len]) |vi| {
                             const vg = items[vi];
                             const mfs = @max(vg.font_size, hfs);
                             if (@abs(vg.origin_x - h_cx) > 0.85 * mfs) continue;
                             const above_gap = vg.end_y - hy1;
                             const below_gap = hy0 - vg.origin_y;
-                            if ((above_gap >= -0.60 * mfs and above_gap <= 1.50 * mfs) or
-                                (below_gap >= -0.60 * mfs and below_gap <= 1.50 * mfs))
-                            {
-                                matches_vert_col = true;
-                                break;
+                            if (vg.origin_y > h_cy and above_gap >= -0.90 * mfs and above_gap <= 1.50 * mfs) {
+                                if (vg.origin_y < best_above_orig) {
+                                    best_above_orig = vg.origin_y;
+                                    above_end_y = vg.end_y;
+                                }
+                            }
+                            if (vg.end_y < h_cy and vg.origin_y < hy1 and below_gap >= -0.60 * mfs and below_gap <= 1.50 * mfs) {
+                                if (vg.origin_y > best_below_orig) {
+                                    best_below_orig = vg.origin_y;
+                                    below_origin_y = vg.origin_y;
+                                }
                             }
                         }
-                        if (matches_vert_col) {
-                            const total_h = @max(hy1 - hy0, 1.0);
-                            const step_h = total_h / @as(f32, @floatFromInt(count));
-                            for (0..count) |k| {
-                                const h_pos = band_start + r_start + k;
-                                absorbed[h_pos] = true;
-                                const gi = band[r_start + k];
-                                const kf: f32 = @floatFromInt(k);
-                                self.items[gi].writing_mode = 1;
-                                self.items[gi].origin_x = h_cx;
-                                self.items[gi].end_x = h_cx;
-                                self.items[gi].origin_y = hy1 - kf * step_h;
-                                self.items[gi].end_y = hy1 - (kf + 1.0) * step_h;
-                                try vert_idx.append(self.gpa, gi);
+
+                        if (above_end_y != null or below_origin_y != null) {
+                            const slot_top: f32 = if (above_end_y) |a_end| @min(hy1, a_end) else hy1;
+                            var slot_bot: f32 = if (above_end_y != null) @min(hy0, slot_top - hfs) else hy0;
+                            if (below_origin_y) |b_orig| {
+                                if (slot_bot < b_orig) slot_bot = b_orig;
                             }
+                            if (slot_bot > slot_top - 0.5) slot_bot = slot_top - 0.5;
+
+                            const lead_gi = band[r_start];
+                            if (count > 1) {
+                                var contiguous = true;
+                                var total_utf8: usize = first.utf8_len;
+                                var expected_next: usize = @as(usize, first.utf8_offset) + first.utf8_len;
+                                for (band[r_start + 1 .. r_end]) |gi| {
+                                    const g = items[gi];
+                                    if (@as(usize, g.utf8_offset) != expected_next or expected_next >= self.utf8_bytes.len) {
+                                        contiguous = false;
+                                    }
+                                    total_utf8 += g.utf8_len;
+                                    expected_next = @as(usize, g.utf8_offset) + g.utf8_len;
+                                }
+                                if (total_utf8 <= std.math.maxInt(u16)) {
+                                    if (contiguous and @as(usize, first.utf8_offset) + total_utf8 <= self.utf8_bytes.len) {
+                                        self.items[lead_gi].utf8_len = @intCast(total_utf8);
+                                    } else {
+                                        const extra_start = self.extra_utf8.items.len;
+                                        try self.extra_utf8.ensureUnusedCapacity(self.gpa, total_utf8);
+                                        for (band[r_start..r_end]) |gi| {
+                                            self.extra_utf8.appendSliceAssumeCapacity(self.glyphSlice(items[gi]));
+                                        }
+                                        self.items[lead_gi].utf8_offset = @intCast(self.utf8_bytes.len + extra_start);
+                                        self.items[lead_gi].utf8_len = @intCast(total_utf8);
+                                    }
+                                }
+                            }
+
+                            for (0..count) |k| {
+                                absorbed[band_start + r_start + k] = true;
+                            }
+                            self.items[lead_gi].glyph_idx = min_glyph_idx;
+                            self.items[lead_gi].x0 = hx0;
+                            self.items[lead_gi].y0 = hy0;
+                            self.items[lead_gi].x1 = hx1;
+                            self.items[lead_gi].y1 = hy1;
+                            self.items[lead_gi].font_size = hfs;
+                            self.items[lead_gi].writing_mode = 1;
+                            self.items[lead_gi].origin_x = h_cx;
+                            self.items[lead_gi].end_x = h_cx;
+                            self.items[lead_gi].origin_y = slot_top;
+                            self.items[lead_gi].end_y = slot_bot;
+                            try vert_idx.append(self.gpa, lead_gi);
                         }
                     }
                 }
@@ -2110,7 +2172,7 @@ const AnalyzerCtx = struct {
 
         for (glyph_indices) |gi| {
             const g = self.items[gi];
-            const slice = self.utf8_bytes[g.utf8_offset .. g.utf8_offset + g.utf8_len];
+            const slice = self.glyphSlice(g);
             if (prev) |p| {
                 const mfs = @max(p.font_size, g.font_size);
                 if (writing_mode == 0) {
@@ -3219,13 +3281,11 @@ const AnalyzerCtx = struct {
 
     fn finalizeLayout(
         self: *AnalyzerCtx,
-        out_alloc: std.mem.Allocator,
         markdown_only: bool,
         page_idx: core.PageIndex,
         triage: core.PageTriage,
         crop_box: [4]f32,
     ) std.mem.Allocator.Error!PageLayout {
-        _ = out_alloc;
         const block_count = self.pending_blocks.items.len;
         if (block_count == 0) {
             return .{
@@ -4571,5 +4631,51 @@ test "Regression: CJK paragraph line-wrap joining, GFM backslash-pipe escaping, 
         defer pl.deinit(gpa);
         try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
         try std.testing.expectEqualStrings("令和7年", pl.markdown);
+    }
+
+    // F. Multi-digit tate-chu-yoko ("11", "15", "19", "23", trailing "25") + vert_idx reallocation safety.
+    {
+        var tb = TestTapeBuilder.init(gpa);
+        defer tb.deinit();
+        // Column 1 (right, x=300): Tm-stepped geometry matching repro_tcy_uaf2.pdf
+        try tb.addVerticalText("令", 300.0, 760.0, 10.0, stream);
+        try tb.addVerticalText("和", 300.0, 749.0, 10.0, stream);
+        try tb.addHorizontalText("11", 295.0, 738.0, 10.0, stream);
+        try tb.addVerticalText("年", 300.0, 727.0, 10.0, stream);
+        try tb.addVerticalText("月", 300.0, 716.0, 10.0, stream);
+        try tb.addVerticalText("日", 300.0, 705.0, 10.0, stream);
+        try tb.addVerticalText("作", 300.0, 694.0, 10.0, stream);
+        try tb.addHorizontalText("15", 295.0, 683.0, 10.0, stream);
+        try tb.addVerticalText("成", 300.0, 672.0, 10.0, stream);
+        try tb.addVerticalText("済", 300.0, 661.0, 10.0, stream);
+        try tb.addVerticalText("令", 300.0, 650.0, 10.0, stream);
+        try tb.addVerticalText("和", 300.0, 639.0, 10.0, stream);
+        try tb.addHorizontalText("19", 295.0, 628.0, 10.0, stream);
+        try tb.addVerticalText("年", 300.0, 617.0, 10.0, stream);
+        try tb.addVerticalText("月", 300.0, 606.0, 10.0, stream);
+        try tb.addVerticalText("日", 300.0, 595.0, 10.0, stream);
+        try tb.addVerticalText("作", 300.0, 584.0, 10.0, stream);
+        // Non-contiguous reverse-emitted horizontal glyphs ("3" then "2" at x=295)
+        try tb.addHorizontalText("3", 300.0, 573.0, 10.0, stream);
+        try tb.addHorizontalText("2", 295.0, 573.0, 10.0, stream);
+        try tb.addVerticalText("成", 300.0, 562.0, 10.0, stream);
+        try tb.addVerticalText("済", 300.0, 551.0, 10.0, stream);
+        try tb.addHorizontalText("25", 295.0, 540.0, 10.0, stream);
+
+        // Column 2 (left, x=150): 14 additional TCY clusters to force multiple vert_idx reallocations
+        var col2_y: f32 = 760.0;
+        for (0..14) |_| {
+            try tb.addVerticalText("第", 150.0, col2_y, 10.0, stream);
+            try tb.addHorizontalText("12", 145.0, col2_y - 11.0, 10.0, stream);
+            try tb.addVerticalText("条", 150.0, col2_y - 22.0, 10.0, stream);
+            col2_y -= 36.0;
+        }
+
+        const tape = tb.build();
+        var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 400, 800 }, &tape);
+        defer pl.deinit(gpa);
+        try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+        try std.testing.expect(std.mem.startsWith(u8, pl.markdown, "令和11年月日作15成済令和19年月日作23成済25"));
+        try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "第12条") != null);
     }
 }

@@ -94,16 +94,6 @@ pub const ImageBox = struct {
     pixel_height: u32 = 0,
 };
 
-pub fn normalizeRotation(rotate_deg: i16) u16 {
-    const m = @mod(@as(i32, rotate_deg), 360);
-    return switch (m) {
-        90 => 90,
-        180 => 180,
-        270 => 270,
-        else => 0,
-    };
-}
-
 /// Immutable flat arena-backed page IR produced by `PageTapeBuilder.finish()`.
 /// All slices live in `PageScratch.allocator()` and require no individual deallocation.
 pub const PageTape = struct {
@@ -391,7 +381,7 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
         }
 
         pub fn initRotated(arena: std.mem.Allocator, resolver: Resolver, raw_crop_box: state.Rect, rotate_deg: i16) Self {
-            const rot: u16 = if (raw_crop_box.isEmpty()) 0 else normalizeRotation(rotate_deg);
+            const rot: u16 = if (raw_crop_box.isEmpty()) 0 else core.normalizeRotate(rotate_deg);
             const upright_box: state.Rect = switch (rot) {
                 90, 270 => .{ .x0 = 0.0, .y0 = 0.0, .x1 = raw_crop_box.height(), .y1 = raw_crop_box.width() },
                 180 => .{ .x0 = 0.0, .y0 = 0.0, .x1 = raw_crop_box.width(), .y1 = raw_crop_box.height() },

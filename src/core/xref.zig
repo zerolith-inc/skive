@@ -1150,94 +1150,29 @@ fn indexObjStmCandidates(
             return if (n >= 0) @intCast(n) else null;
         }
 
-        fn needsFilterResolve(val: Value, depth: u8) bool {
-            if (depth >= 8) return false;
-            return switch (val) {
-                .indirect => true,
-                .array => |arr| blk: {
-                    for (arr) |item| {
-                        if (needsFilterResolve(item, depth + 1)) break :blk true;
-                    }
-                    break :blk false;
-                },
-                .dict => |d| blk: {
-                    for (d.entries) |e| {
-                        if (needsFilterResolve(e.val, depth + 1)) break :blk true;
-                    }
-                    break :blk false;
-                },
-                else => false,
-            };
+        pub fn onBudgetExceeded(_: *const @This()) std.mem.Allocator.Error!Value {
+            return .null_val;
         }
 
-        fn resolveFilterVal(
+        pub fn resolveDirect(
             self: *const @This(),
             val: Value,
-            depth: u8,
-            ancestors: [16]u32,
-            anc_len: u8,
-            step_budget: *usize,
+            _: u8,
+            chain_anc: *[16]u32,
+            chain_len: *u8,
         ) std.mem.Allocator.Error!Value {
-            if (depth >= 8 or step_budget.* == 0) return .null_val;
-            step_budget.* -= 1;
-
             var cur = val;
-            var chain_anc = ancestors;
-            var chain_len = anc_len;
             while (cur == .indirect) {
                 const target_num = cur.indirect.num;
-                for (chain_anc[0..chain_len]) |seen| {
+                for (chain_anc[0..chain_len.*]) |seen| {
                     if (seen == target_num) return .null_val;
                 }
-                if (chain_len >= chain_anc.len) return .null_val;
-                chain_anc[chain_len] = target_num;
-                chain_len += 1;
+                if (chain_len.* >= chain_anc.len) return .null_val;
+                chain_anc[chain_len.*] = target_num;
+                chain_len.* += 1;
                 cur = (try self.parseRefValue(cur.indirect)) orelse return .null_val;
             }
-            return switch (cur) {
-                .array => |arr| blk: {
-                    if (!needsFilterResolve(cur, depth)) break :blk cur;
-                    const out = try self.arena.alloc(Value, arr.len);
-                    for (arr, 0..) |item, i| {
-                        out[i] = try self.resolveFilterVal(item, depth + 1, chain_anc, chain_len, step_budget);
-                    }
-                    break :blk .{ .array = out };
-                },
-                .dict => |d| blk: {
-                    if (!needsFilterResolve(cur, depth)) break :blk cur;
-                    const out = try self.arena.alloc(DictEntry, d.entries.len);
-                    for (d.entries, 0..) |e, i| {
-                        out[i] = .{
-                            .key = e.key,
-                            .val = if (needsFilterResolve(e.val, depth + 1))
-                                try self.resolveFilterVal(e.val, depth + 1, chain_anc, chain_len, step_budget)
-                            else
-                                e.val,
-                        };
-                    }
-                    break :blk .{ .dict = .{ .entries = out } };
-                },
-                else => cur,
-            };
-        }
-
-        fn resolveFilterDict(self: *const @This(), dict: DictView) std.mem.Allocator.Error!DictView {
-            const nf = if (dict.get(.Filter)) |v| needsFilterResolve(v, 0) else false;
-            const np = if (dict.get(.DecodeParms)) |v| needsFilterResolve(v, 0) else false;
-            if (!nf and !np) return dict;
-
-            var step_budget: usize = 256;
-            const empty_anc: [16]u32 = @splat(0);
-            const copy = try self.arena.alloc(DictEntry, dict.entries.len);
-            @memcpy(copy, dict.entries);
-            for (copy) |*e| {
-                if (e.key == .Filter and nf) {
-                    e.val = try self.resolveFilterVal(e.val, 0, empty_anc, 0, &step_budget);
-                } else if (e.key == .DecodeParms and np) {
-                    e.val = try self.resolveFilterVal(e.val, 0, empty_anc, 0, &step_budget);
-                }
-            }
-            return .{ .entries = copy };
+            return cur;
         }
 
         fn resolveCallback(ctx_ptr: *anyopaque, ref: ObjRef) anyerror!?u64 {
@@ -1299,7 +1234,7 @@ fn indexObjStmCandidates(
         var decoded_owned: ?[]u8 = null;
         defer if (decoded_owned) |d| gpa.free(d);
 
-        const effective_dict = try len_resolver.resolveFilterDict(st.dict);
+        const effective_dict = try types.resolveFilterDict(len_resolver.arena, st.dict, &len_resolver);
         const data: []const u8 = if (effective_dict.contains(.Filter)) blk: {
             const decoder = opts.stream_decoder orelse continue;
             const dec = decoder.decode(decoder.ctx, gpa, effective_dict, raw_view.bytes) catch |err| switch (err) {

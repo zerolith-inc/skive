@@ -110,7 +110,7 @@ Why WASM needs `ByteSource`, `BudgetAllocator`, and 256 px bands: Cloudflare Wor
 
 ## Module layout and boundary rules
 
-Engine modules 1 through 8 must not import OS APIs, filesystem APIs, or `std.Io` instances. They accept only `ByteSource`, `std.mem.Allocator`, and in-memory `std.Io.Reader` or `std.Io.Writer` interfaces. All platform concerns stay in `src/targets/`.
+Engine modules 1 through 8 must not import OS APIs, filesystem APIs, or `std.Io` instances. They accept only `ByteSource`, `std.mem.Allocator`, and in-memory `std.Io.Reader` or `std.Io.Writer` interfaces. All platform concerns stay in `src/main.zig`, `src/c_api.zig`, and `src/wasm.zig`.
 
 1. `src/core/`: `%PDF-` `header_offset` adjustment, XRef tables and streams, hybrid `/XRefStm`, linear scan recovery, cycle-guarded graph walks (`VisitedSet`), lexer, object parser, `/ObjStm` index parser, and flat page tree builder.
 2. `src/crypto/`: Standard Security Handler R2 through R6 (RC4-40, RC4-128, AES-128, AES-256, ISO 32000-2 Algorithm 2.B), per-`(obj_num, gen_num)` key derivation, and `/Crypt` `/Identity` metadata exemptions using `std.crypto`.
@@ -143,7 +143,7 @@ Six design choices are fixed upfront because PDF semantics or arithmetic already
 | Edge case | Failure mode in naive engines | Structural solution in `skive` |
 | --- | --- | --- |
 | Incremental updates plus hybrid `/XRefStm` | Reading only ASCII `xref` drops compressed objects, or older `/Prev` overwrites newer generations | Walk `startxref` backwards through `/Prev`; in each generation register main `xref` then `/XRefStm` with first-writer-wins semantics |
-| `/ObjStm` parallel thrashing | Re-inflating a 200-object stream on every indirect reference | Cache the `(obj_num, rel_offset)` index and decompressed slice in a 4-slot mini LRU inside `PageScratch` |
+| `/ObjStm` parallel thrashing | Re-inflating a 200-object stream on every indirect reference | Cache the `(obj_num, rel_offset)` index and decompressed slice in a 24-slot / 8 MiB mini LRU inside `PageScratch` |
 | Broken `/FlateDecode` footers and `/Predictor 12` | Zig 0.16 `std.compress.flate.Decompress` enforces strict RFC 1950 Adler-32 checksums and omits PNG predictors | Wrap zlib/raw auto-detection with tolerant footer handling and chain PNG (`Up`, `Sub`, `Average`, `Paeth`) and TIFF predictors |
 | Vertical Japanese CJK and ligatures | Horizontal `y` sorting splits vertical text into single-character lines and ignores `/W2` metrics | Track CMap `/WMode 1` in `FontMetrics`, compute vertical glyph boxes from `/DW2` and `/W2`, and cluster vertical runs in layout |
 | Fake bold and off-clip hidden text | 0.2 pt shifted duplicate draws emit doubled characters, and clipped template text leaks into output | Discard glyphs outside `ClipBBox` and collapse adjacent identical codepoints with >85% box overlap and <0.15 em offset |

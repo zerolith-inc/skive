@@ -159,34 +159,9 @@ fn configureWorkerScratch(
     if (opts.mem_budget_bytes > 0 and num_workers > 1) {
         const per_worker_cap = opts.mem_budget_bytes / (num_workers * 4);
         scratch.retain_limit = @min(core.PageScratch.default_retain_limit, per_worker_cap);
+        scratch.objstm_cache.byte_limit = @min(core.ObjStmCache.max_bytes, per_worker_cap);
     }
     return scratch;
-}
-
-fn resetWorkerScratch(
-    scratch: *core.PageScratch,
-    opts: ExtractOptions,
-    num_workers: usize,
-) void {
-    scratch.reset();
-    if (opts.mem_budget_bytes > 0 and num_workers > 1) {
-        const objstm_cap = opts.mem_budget_bytes / (num_workers * 4);
-        while (scratch.objstm_cache.total_bytes > objstm_cap) {
-            var lru_idx: ?usize = null;
-            var min_t: u64 = std.math.maxInt(u64);
-            for (scratch.objstm_cache.slots, 0..) |slot, idx| {
-                if (slot.objstm_num != null and slot.last_used < min_t) {
-                    min_t = slot.last_used;
-                    lru_idx = idx;
-                }
-            }
-            const victim = lru_idx orelse break;
-            const slot = &scratch.objstm_cache.slots[victim];
-            const sb = slot.data.len + slot.entries.len * @sizeOf(core.ObjStmEntry);
-            slot.clear(scratch.backing_allocator);
-            scratch.objstm_cache.total_bytes -|= sb;
-        }
-    }
 }
 
 /// Shared lock-free parallel page execution helper used by UTF-8, Markdown, and JSON paths.
@@ -228,7 +203,7 @@ fn runParallelPageWork(
 
             var p = self.start_page;
             while (p < self.end_page) : (p += 1) {
-                resetWorkerScratch(&scratch, self.opts, self.num_workers);
+                scratch.reset();
                 const item = workFn(
                     self.doc,
                     self.res_table,
@@ -891,7 +866,7 @@ fn extractSinglePageLayoutInner(
         };
     }
     const page_box = tape.crop_box.toF32Array();
-    const pl = try layout.analyzePageWithScratch(out_alloc, out_alloc, page.index, page_box, &tape, markdown_only);
+    const pl = try layout.analyzePageWithScratch(out_alloc, page.index, page_box, &tape, markdown_only);
     return .{
         .page_layout = pl,
         .glyphs_extracted = tape.glyphCount(),
@@ -3072,5 +3047,97 @@ test "Regression: Rotate 180/-90, UseCMap stream, PageTriage image grid/pixel di
         try std.testing.expectEqual(core.PageTriage.born_digital, md.page_triages[0]);
         try std.testing.expectEqual(core.PageTriage.image_only_scan, md.page_triages[1]);
         try std.testing.expectEqual(core.PageTriage.born_digital, md.page_triages[2]);
+    }
+
+    // 4. Form XObject with non-empty /Resources (/ExtGState only, no /ProcSet) inheriting /Font from /Page
+    //    when skip_vector_forms is active (>50 page glyphs).
+    {
+        const form_cs = "/GS0 gs BT /F1 12 Tf 72 680 Td (InheritedFormTextModernPDF) Tj ET";
+        const page_cs = "BT /F1 12 Tf 72 720 Td (BodyParagraphWithMoreThanFiftyCharacters0123456789ABCDEF) Tj ET\n/Fm1 Do";
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        const w = &aw.writer;
+        try w.writeAll("%PDF-1.7\n");
+        try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        try w.writeAll("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >> endobj\n");
+        try w.writeAll("3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> /XObject << /Fm1 5 0 R >> >> /Contents 7 0 R >> endobj\n");
+        try w.writeAll("4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
+        try w.print("5 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /ExtGState << /GS0 6 0 R >> >> /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ form_cs.len, form_cs });
+        try w.writeAll("6 0 obj << /Type /ExtGState /ca 1.0 >> endobj\n");
+        try w.print("7 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ page_cs.len, page_cs });
+        try w.writeAll("trailer << /Size 8 /Root 1 0 R >>\n%%EOF\n");
+
+        const src = core.ByteSource.fromMemory(aw.written());
+        var txt = try extractUtf8(gpa, src, .{ .threads = 1 });
+        defer txt.deinit(gpa);
+        try std.testing.expect(std.mem.indexOf(u8, txt.utf8, "InheritedFormTextModernPDF") != null);
+
+        var md_res = try extractMarkdown(gpa, src, .{ .threads = 1 });
+        defer md_res.deinit(gpa);
+        try std.testing.expect(std.mem.indexOf(u8, md_res.markdown, "InheritedFormTextModernPDF") != null);
+
+        const js_res = try extractJson(gpa, src, .{ .threads = 1 });
+        defer gpa.free(js_res);
+        try std.testing.expect(std.mem.indexOf(u8, js_res, "InheritedFormTextModernPDF") != null);
+    }
+
+    // 5. Eager BDC << /MCID N >> StructElem /ActualText replacement for both PUA ligature glyphs
+    //    (/Span) and vector-only non-whitelisted tags (/H1).
+    {
+        const pua_tu =
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n" ++
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n" ++
+            "/CMapName /PuaTU def /CMapType 2 def\n" ++
+            "1 begincodespacerange <00> <FF> endcodespacerange\n" ++
+            "1 beginbfchar <01> <E001> endbfchar\n" ++
+            "endcmap CMapName currentdict /CMap defineresource pop end end\n";
+        const mcid_cs =
+            "BT /F1 12 Tf 72 720 Td (Prefix ) Tj /F2 12 Tf /Span << /MCID 0 >> BDC <01> Tj EMC /F1 12 Tf ( Suffix) Tj ET\n" ++
+            "/H1 << /MCID 1 >> BDC 72 650 100 20 re f EMC";
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        const w = &aw.writer;
+        try w.writeAll("%PDF-1.7\n");
+        try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R >> endobj\n");
+        try w.writeAll("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >> endobj\n");
+        try w.writeAll("3 0 obj << /Type /Page /Parent 2 0 R /StructParents 0 /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 11 0 R >> endobj\n");
+        try w.writeAll("4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
+        try w.writeAll("5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /CustomLiga /FirstChar 1 /LastChar 1 /Widths [600] /ToUnicode 6 0 R >> endobj\n");
+        try w.print("6 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ pua_tu.len, pua_tu });
+        try w.writeAll("7 0 obj << /Type /StructTreeRoot /K [9 0 R 10 0 R] /ParentTree 8 0 R >> endobj\n");
+        try w.writeAll("8 0 obj << /Nums [0 [9 0 R 10 0 R]] >> endobj\n");
+        try w.writeAll("9 0 obj << /Type /StructElem /S /Span /P 7 0 R /Pg 3 0 R /K 0 /ActualText (ffi) >> endobj\n");
+        try w.writeAll("10 0 obj << /Type /StructElem /S /H1 /P 7 0 R /Pg 3 0 R /K 1 /ActualText (VectorHeading) >> endobj\n");
+        try w.print("11 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ mcid_cs.len, mcid_cs });
+        try w.writeAll("trailer << /Size 12 /Root 1 0 R >>\n%%EOF\n");
+
+        const src = core.ByteSource.fromMemory(aw.written());
+        var txt = try extractUtf8(gpa, src, .{ .threads = 1 });
+        defer txt.deinit(gpa);
+        try std.testing.expect(std.mem.indexOf(u8, txt.utf8, "Prefix ffi Suffix") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt.utf8, "VectorHeading") != null);
+        try std.testing.expect(std.mem.indexOf(u8, txt.utf8, "\xEE\x80\x81") == null);
+    }
+
+    // 6. V=4 /CF /StdCF /Length 16 (128-bit AESV2) takes precedence over legacy top-level /Length 40.
+    {
+        const raw_enc_stream = [80]u8{ 0x8f, 0x8b, 0x66, 0x6d, 0xf7, 0xaa, 0x58, 0x3b, 0xf6, 0xe3, 0xc4, 0x87, 0x86, 0x37, 0x37, 0x0a, 0x56, 0xb1, 0x5b, 0xef, 0x8b, 0x1a, 0xd8, 0x8b, 0xc4, 0x1a, 0xdf, 0xbd, 0x0c, 0xfb, 0xbd, 0xdd, 0x90, 0xbb, 0x9a, 0x20, 0x57, 0x67, 0xc7, 0xdc, 0x0f, 0x13, 0x50, 0x31, 0x27, 0x21, 0x7d, 0xf6, 0x4f, 0xb5, 0x20, 0x1e, 0x05, 0x9e, 0xac, 0x65, 0x86, 0xac, 0x38, 0x53, 0x58, 0xba, 0xf7, 0xa9, 0x46, 0x0b, 0xad, 0xda, 0x36, 0xfe, 0x94, 0xa6, 0xcc, 0xcb, 0xdd, 0x3c, 0x4d, 0xb9, 0x8c, 0xe1 };
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        const w = &aw.writer;
+        try w.writeAll("%PDF-1.7\n");
+        try w.writeAll("1 0 obj << /Pages 2 0 R /Type /Catalog >> endobj\n");
+        try w.writeAll("2 0 obj << /Count 1 /Kids [ 3 0 R ] /MediaBox [ 0 0 612 792 ] /Type /Pages >> endobj\n");
+        try w.writeAll("3 0 obj << /Contents 4 0 R /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Type /Page >> endobj\n");
+        try w.writeAll("4 0 obj << /Length 80 /Filter /FlateDecode >>\nstream\n");
+        try w.writeAll(&raw_enc_stream);
+        try w.writeAll("\nendstream\nendobj\n");
+        try w.writeAll("5 0 obj << /BaseFont /Helvetica /Encoding /WinAnsiEncoding /Subtype /Type1 /Type /Font >> endobj\n");
+        try w.writeAll("6 0 obj << /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV2 /Length 16 >> >> /Filter /Standard /Length 40 /O <566fa873ee33c797cd3b904fdadf814afa34df9a38f6ed41b984e2c6da2aa6f5> /OE <> /P -4 /R 4 /StmF /StdCF /StrF /StdCF /U <04a3228ac21fe92a21c504178ad4265c0021446990b9e4114071a4d9104984c1> /UE <> /V 4 >> endobj\n");
+        try w.writeAll("trailer << /Root 1 0 R /Size 7 /ID [<75589e5a40e47681fb2b7648be429bb0><75589e5a40e47681fb2b7648be429bb0>] /Encrypt 6 0 R >>\n%%EOF\n");
+
+        var txt = try extractUtf8(gpa, core.ByteSource.fromMemory(aw.written()), .{ .threads = 1 });
+        defer txt.deinit(gpa);
+        try std.testing.expect(std.mem.indexOf(u8, txt.utf8, "HelloV4Aes128WithTopLen40") != null);
     }
 }

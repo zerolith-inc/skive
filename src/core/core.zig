@@ -50,6 +50,8 @@ pub const parseHeader = xref.parseHeader;
 pub const findStartXRef = xref.findStartXRef;
 pub const loadXRef = xref.loadXRef;
 pub const cloneValue = types.cloneValue;
+pub const normalizeRotate = types.normalizeRotate;
+pub const resolveFilterDict = types.resolveFilterDict;
 pub const parsePdfFloat = lexer.parsePdfFloat;
 
 comptime {

@@ -830,25 +830,8 @@ fn parseSlowNumber(slice: []const u8, start_i: usize, negative: bool) ?Operand {
         return .{ .real = if (negative) -val else val };
     }
 
-    var f_val: f64 = 0.0;
-    var frac_scale: f64 = 0.1;
-    var seen_dot = false;
-    var k = start_i;
-    while (k < slice.len) : (k += 1) {
-        const ch = slice[k];
-        if (ch == '.') {
-            seen_dot = true;
-            continue;
-        }
-        const digit: f64 = @floatFromInt(ch - '0');
-        if (!seen_dot) {
-            f_val = f_val * 10.0 + digit;
-        } else {
-            f_val += digit * frac_scale;
-            frac_scale *= 0.1;
-        }
-    }
-    return .{ .real = if (negative) -f_val else f_val };
+    const mag = core.parsePdfFloat(slice[start_i..]) orelse return null;
+    return .{ .real = if (negative) -mag else mag };
 }
 
 test "Tokenizer handles numbers, names, literal/hex strings, TJ arrays, BDC inline dicts, and BI..EI" {

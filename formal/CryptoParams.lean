@@ -101,6 +101,12 @@ theorem v2_v3_explicit_valid (v r bits : Nat) (cfLen : Option Nat)
   unfold resolveKeyBits isValidBits40To128
   rcases hv with rfl | rfl <;> simp [hr, hbits]
 
+/-- Theorem 2c: `V = 4, R = 4` `/CF /<Name> /Length` overrides any legacy top-level `/Length` (ISO 32000-1 Table 20). -/
+theorem v4_cf_overrides_top_length (topLen : Option Nat) (cfLen : Nat) :
+    resolveKeyBits ⟨4, 4, topLen, some cfLen⟩ = resolveV4CfBits cfLen := by
+  unfold resolveKeyBits
+  simp
+
 /-- Theorem 3a: `V = 5` (`R = 5` or `6`) always yields `256` bits regardless of any legacy top-level `/Length`. -/
 theorem v5_ignores_legacy_top_length (r : Nat) (topLen cfLen : Option Nat)
     (hr : r = 5 ∨ r = 6) (hcf : validV5CfLength cfLen = true) :
@@ -219,9 +225,11 @@ def generatedCases : List (String × CryptoInput) := [
   ("v2_r3_invalid_44_unaligned",⟨2, 3, some 44,  none⟩),
   ("v2_r3_invalid_136",         ⟨2, 3, some 136, none⟩),
   ("v2_r5_invalid_rev",         ⟨2, 5, some 128, none⟩),
-  -- V = 4, R = 4 (Crypt Filters: CF byte length 5..16 or bit length 40..128, default 128 for AESV2)
+  -- V = 4, R = 4 (Crypt Filters: CF byte length 5..16 or bit length 40..128 overrides legacy topLength)
   ("v4_r4_defaults_128",        ⟨4, 4, none,     none⟩),
   ("v4_r4_cf_bytes_16",         ⟨4, 4, none,     some 16⟩),
+  ("v4_r4_top40_cf_bytes_16",   ⟨4, 4, some 40,  some 16⟩),
+  ("v4_r4_top40_cf_bits_128",   ⟨4, 4, some 40,  some 128⟩),
   ("v4_r4_cf_bytes_5_40bit",    ⟨4, 4, none,     some 5⟩),
   ("v4_r4_cf_bits_128",         ⟨4, 4, some 128, some 128⟩),
   ("v4_r4_cf_invalid_3",        ⟨4, 4, none,     some 3⟩),

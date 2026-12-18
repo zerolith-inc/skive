@@ -565,59 +565,63 @@ pub const Document = struct {
         return out_alloc.dupe(u8, after_decrypt);
     }
 
-    const max_filter_container_depth: u8 = 8;
-    const max_filter_resolve_steps: usize = 256;
-
     fn resolveFilterDict(
         self: *const Document,
         scratch: *PageScratch,
         names: *NameTable,
         dict: DictView,
         depth: u16,
-        visited: *VisitedSet,
+        visited: *const VisitedSet,
     ) anyerror!DictView {
-        const filter_val = dict.get(.Filter);
-        const parms_val = dict.get(.DecodeParms);
+        const Ctx = struct {
+            doc: *const Document,
+            scratch: *PageScratch,
+            names: *NameTable,
+            base_depth: u16,
+            outer_visited: *const VisitedSet,
 
-        const needs_filter_resolve = if (filter_val) |v| needsResolve(v) else false;
-        const needs_parms_resolve = if (parms_val) |v| needsResolve(v) else false;
-        if (!needs_filter_resolve and !needs_parms_resolve) return dict;
-
-        var step_budget: usize = max_filter_resolve_steps;
-        const copy = try scratch.allocator().alloc(DictEntry, dict.entries.len);
-        @memcpy(copy, dict.entries);
-        for (copy) |*e| {
-            if (e.key == .Filter and needs_filter_resolve) {
-                e.val = try self.resolveFilterValue(scratch, names, e.val, depth + 1, 0, visited, &step_budget);
-            } else if (e.key == .DecodeParms and needs_parms_resolve) {
-                e.val = try self.resolveFilterValue(scratch, names, e.val, depth + 1, 0, visited, &step_budget);
+            pub fn onBudgetExceeded(_: @This()) anyerror!Value {
+                return error.MaxDepthExceeded;
             }
-        }
-        return .{ .entries = copy };
-    }
 
-    fn needsResolve(val: Value) bool {
-        return needsResolveDepth(val, 0);
-    }
-
-    fn needsResolveDepth(val: Value, container_depth: u8) bool {
-        if (container_depth >= max_filter_container_depth) return false;
-        return switch (val) {
-            .indirect => true,
-            .array => |arr| blk: {
-                for (arr) |item| {
-                    if (needsResolveDepth(item, container_depth + 1)) break :blk true;
+            pub fn resolveDirect(
+                c: @This(),
+                val: Value,
+                container_depth: u8,
+                chain_anc: *[16]u32,
+                chain_len: *u8,
+            ) anyerror!Value {
+                if (val != .indirect) return val;
+                var branch_vis = try cloneVisitedSet(c.scratch.backing_allocator, c.outer_visited);
+                defer branch_vis.deinit(c.scratch.backing_allocator);
+                for (chain_anc[0..chain_len.*]) |anc_num| {
+                    _ = try branch_vis.insert(c.scratch.backing_allocator, ObjRef.init(anc_num, 0).toKey());
                 }
-                break :blk false;
-            },
-            .dict => |d| blk: {
-                for (d.entries) |e| {
-                    if (needsResolveDepth(e.val, container_depth + 1)) break :blk true;
+                var cur = val;
+                var cur_depth = c.base_depth + 1 + container_depth;
+                while (cur == .indirect) {
+                    if (cur_depth >= c.doc.max_tree_depth) return error.MaxDepthExceeded;
+                    const ref = cur.indirect;
+                    if (!try branch_vis.insert(c.scratch.backing_allocator, ref.toKey())) {
+                        return error.CyclicReference;
+                    }
+                    if (chain_len.* < chain_anc.len) {
+                        chain_anc[chain_len.*] = ref.num;
+                        chain_len.* += 1;
+                    }
+                    cur = try c.doc.resolveObjectInternal(c.scratch, c.names, ref, cur_depth + 1, &branch_vis);
+                    cur_depth += 1;
                 }
-                break :blk false;
-            },
-            else => false,
+                return cur;
+            }
         };
+        return types.resolveFilterDict(scratch.allocator(), dict, Ctx{
+            .doc = self,
+            .scratch = scratch,
+            .names = names,
+            .base_depth = depth,
+            .outer_visited = visited,
+        });
     }
 
     fn cloneVisitedSet(allocator: std.mem.Allocator, src: *const VisitedSet) std.mem.Allocator.Error!VisitedSet {
@@ -631,67 +635,6 @@ pub const Document = struct {
         return .{
             .overflow = try src.overflow.clone(allocator),
             .spilled = true,
-        };
-    }
-
-    fn resolveFilterValue(
-        self: *const Document,
-        scratch: *PageScratch,
-        names: *NameTable,
-        val: Value,
-        doc_depth: u16,
-        container_depth: u8,
-        ancestor_visited: *const VisitedSet,
-        step_budget: *usize,
-    ) anyerror!Value {
-        if (container_depth >= max_filter_container_depth) return val;
-        if (step_budget.* == 0) return error.MaxDepthExceeded;
-        step_budget.* -= 1;
-
-        var branch_vis = try cloneVisitedSet(scratch.backing_allocator, ancestor_visited);
-        defer branch_vis.deinit(scratch.backing_allocator);
-
-        const direct = try self.resolveIndirectInternal(scratch, names, val, doc_depth, &branch_vis);
-        return switch (direct) {
-            .array => |arr| blk: {
-                if (!needsResolveDepth(direct, container_depth)) break :blk direct;
-                const out = try scratch.allocator().alloc(Value, arr.len);
-                for (arr, 0..) |item, i| {
-                    out[i] = try self.resolveFilterValue(
-                        scratch,
-                        names,
-                        item,
-                        doc_depth + 1,
-                        container_depth + 1,
-                        &branch_vis,
-                        step_budget,
-                    );
-                }
-                break :blk .{ .array = out };
-            },
-            .dict => |d| blk: {
-                if (!needsResolveDepth(direct, container_depth)) break :blk direct;
-                const out = try scratch.allocator().alloc(DictEntry, d.entries.len);
-                for (d.entries, 0..) |e, i| {
-                    out[i] = .{
-                        .key = e.key,
-                        .val = if (needsResolveDepth(e.val, container_depth + 1))
-                            try self.resolveFilterValue(
-                                scratch,
-                                names,
-                                e.val,
-                                doc_depth + 1,
-                                container_depth + 1,
-                                &branch_vis,
-                                step_budget,
-                            )
-                        else
-                            e.val,
-                    };
-                }
-                break :blk .{ .dict = .{ .entries = out } };
-            },
-            else => direct,
         };
     }
 
@@ -1106,7 +1049,7 @@ pub const Document = struct {
                 else => Value.null_val,
             };
             if (r_direct.asInt()) |rot_i64| {
-                attrs.rotate = normalizeRotate(rot_i64);
+                attrs.rotate = @intCast(types.normalizeRotate(rot_i64));
             }
         }
         if (dict.get(.Resources)) |res_val| {
@@ -1188,17 +1131,6 @@ fn valueAsPageTreeDict(val: Value) ?DictView {
             break :blk null;
         },
         else => null,
-    };
-}
-
-fn normalizeRotate(raw: i64) i16 {
-    const m = @mod(raw, 360);
-    return switch (m) {
-        0 => 0,
-        90 => 90,
-        180 => 180,
-        270 => 270,
-        else => 0,
     };
 }
 

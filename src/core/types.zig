@@ -987,6 +987,105 @@ pub const PageTriage = enum(u8) {
 };
 
 /// Flattened immutable per-page metadata produced during `Document.open`.
+/// Normalizes a PDF `/Rotate` integer to `{0, 90, 180, 270}` per ISO 32000-1 §7.7.3.3.
+pub fn normalizeRotate(raw: i64) u16 {
+    return switch (@mod(raw, 360)) {
+        90 => 90,
+        180 => 180,
+        270 => 270,
+        else => 0,
+    };
+}
+
+pub const max_filter_container_depth: u8 = 8;
+pub const max_filter_resolve_steps: usize = 256;
+
+pub fn needsFilterResolve(val: Value, container_depth: u8) bool {
+    if (container_depth >= max_filter_container_depth) return false;
+    return switch (val) {
+        .indirect => true,
+        .array => |arr| blk: {
+            for (arr) |item| {
+                if (needsFilterResolve(item, container_depth + 1)) break :blk true;
+            }
+            break :blk false;
+        },
+        .dict => |d| blk: {
+            for (d.entries) |e| {
+                if (needsFilterResolve(e.val, container_depth + 1)) break :blk true;
+            }
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+/// Shared bounded `/Filter` and `/DecodeParms` indirect-value resolver parameterized by `ctx`
+/// (`ctx.onBudgetExceeded()` and `ctx.resolveDirect(val, container_depth, chain_anc, chain_len)`).
+pub fn resolveFilterDict(
+    arena: std.mem.Allocator,
+    dict: DictView,
+    ctx: anytype,
+) !DictView {
+    const nf = if (dict.get(.Filter)) |v| needsFilterResolve(v, 0) else false;
+    const np = if (dict.get(.DecodeParms)) |v| needsFilterResolve(v, 0) else false;
+    if (!nf and !np) return dict;
+
+    var step_budget: usize = max_filter_resolve_steps;
+    const empty_anc: [16]u32 = @splat(0);
+    const copy = try arena.alloc(DictEntry, dict.entries.len);
+    @memcpy(copy, dict.entries);
+    for (copy) |*e| {
+        if ((e.key == .Filter and nf) or (e.key == .DecodeParms and np)) {
+            e.val = try resolveFilterValWith(arena, ctx, e.val, 0, empty_anc, 0, &step_budget);
+        }
+    }
+    return .{ .entries = copy };
+}
+
+fn resolveFilterValWith(
+    arena: std.mem.Allocator,
+    ctx: anytype,
+    val: Value,
+    container_depth: u8,
+    ancestors: [16]u32,
+    anc_len: u8,
+    step_budget: *usize,
+) !Value {
+    if (container_depth >= max_filter_container_depth) return val;
+    if (step_budget.* == 0) return ctx.onBudgetExceeded();
+    step_budget.* -= 1;
+
+    var chain_anc = ancestors;
+    var chain_len = anc_len;
+    const direct = try ctx.resolveDirect(val, container_depth, &chain_anc, &chain_len);
+    return switch (direct) {
+        .array => |arr| blk: {
+            if (!needsFilterResolve(direct, container_depth)) break :blk direct;
+            const out = try arena.alloc(Value, arr.len);
+            for (arr, 0..) |item, i| {
+                out[i] = try resolveFilterValWith(arena, ctx, item, container_depth + 1, chain_anc, chain_len, step_budget);
+            }
+            break :blk .{ .array = out };
+        },
+        .dict => |d| blk: {
+            if (!needsFilterResolve(direct, container_depth)) break :blk direct;
+            const out = try arena.alloc(DictEntry, d.entries.len);
+            for (d.entries, 0..) |e, i| {
+                out[i] = .{
+                    .key = e.key,
+                    .val = if (needsFilterResolve(e.val, container_depth + 1))
+                        try resolveFilterValWith(arena, ctx, e.val, container_depth + 1, chain_anc, chain_len, step_budget)
+                    else
+                        e.val,
+                };
+            }
+            break :blk .{ .dict = .{ .entries = out } };
+        },
+        else => direct,
+    };
+}
+
 pub const PageMeta = struct {
     ref: ObjRef,
     index: PageIndex,
@@ -1110,6 +1209,7 @@ pub const ObjStmCache = struct {
     pub const max_bytes: usize = 8 * 1024 * 1024;
 
     slots: [num_slots]CachedObjStm = [_]CachedObjStm{.{}} ** num_slots,
+    byte_limit: usize = max_bytes,
     total_bytes: usize = 0,
     tick: u64 = 0,
     hits: u64 = 0,
@@ -1151,8 +1251,8 @@ pub const ObjStmCache = struct {
     ) *const CachedObjStm {
         const incoming_bytes = data.len + entries.len * @sizeOf(ObjStmEntry);
 
-        // Enforce byte cap by evicting LRU slots while total_bytes + incoming_bytes > max_bytes.
-        while (self.total_bytes + incoming_bytes > max_bytes) {
+        // Enforce byte cap by evicting LRU slots while total_bytes + incoming_bytes > byte_limit.
+        while (self.total_bytes + incoming_bytes > self.byte_limit) {
             var lru_idx: ?usize = null;
             var min_t: u64 = std.math.maxInt(u64);
             for (self.slots, 0..) |slot, i| {

@@ -31,7 +31,6 @@ pub const BfSingleEntry = struct {
     /// When pool_len == 0, stores a Unicode scalar value (u21).
     /// When pool_len > 0, stores a byte offset into CMap.utf8_pool.
     payload: u32,
-    seq: u32 = 0,
     pool_len: u16,
     code_len: u8,
 };
@@ -48,7 +47,6 @@ pub const BfRangeEntry = struct {
 pub const CidSingleEntry = struct {
     code: u32,
     cid: u32,
-    seq: u32 = 0,
     code_len: u8,
 };
 
@@ -185,7 +183,7 @@ pub const CMap = struct {
             }
         }.lt);
 
-        finalizeCMapTables(&bf_single, &bf_ranges, &cid_single, &cid_ranges);
+        try finalizeCMapTables(allocator, &bf_single, &bf_ranges, &cid_single, &cid_ranges);
 
         const owned_use_name: []const u8 = if (use_cmap_raw.len > 0)
             try allocator.dupe(u8, use_cmap_raw)
@@ -276,7 +274,7 @@ pub const CMap = struct {
         cidr.appendSliceAssumeCapacity(base.cid_ranges);
         cidr.appendSliceAssumeCapacity(self.cid_ranges);
 
-        finalizeCMapTables(&bfs, &bfr, &cids, &cidr);
+        try finalizeCMapTables(allocator, &bfs, &bfr, &cids, &cidr);
 
         const new_pool = try pool.toOwnedSlice(allocator);
         errdefer allocator.free(new_pool);
@@ -447,12 +445,13 @@ fn applyBaseCMapName(name: []const u8, has_explicit_wmode: bool, writing_mode: *
 }
 
 fn finalizeCMapTables(
+    allocator: std.mem.Allocator,
     bf_single: *std.ArrayListUnmanaged(BfSingleEntry),
     bf_ranges: *std.ArrayListUnmanaged(BfRangeEntry),
     cid_single: *std.ArrayListUnmanaged(CidSingleEntry),
     cid_ranges: *std.ArrayListUnmanaged(CidRangeEntry),
-) void {
-    sortAndDedupBfSingle(bf_single);
+) std.mem.Allocator.Error!void {
+    try sortAndDedupSingle(BfSingleEntry, allocator, bf_single);
     for (bf_ranges.items, 0..) |*e, idx| e.seq = @intCast(idx);
     std.sort.heap(BfRangeEntry, bf_ranges.items, {}, struct {
         fn lt(_: void, a: BfRangeEntry, b: BfRangeEntry) bool {
@@ -473,7 +472,7 @@ fn finalizeCMapTables(
         e.max_end = cur_max;
     }
 
-    sortAndDedupCidSingle(cid_single);
+    try sortAndDedupSingle(CidSingleEntry, allocator, cid_single);
     for (cid_ranges.items, 0..) |*e, idx| e.seq = @intCast(idx);
     std.sort.heap(CidRangeEntry, cid_ranges.items, {}, struct {
         fn lt(_: void, a: CidRangeEntry, b: CidRangeEntry) bool {
@@ -568,54 +567,53 @@ fn binarySearchCidRange(entries: []const CidRangeEntry, code_len: u8, code: u32)
     return best;
 }
 
-fn sortAndDedupBfSingle(list: *std.ArrayListUnmanaged(BfSingleEntry)) void {
-    if (list.items.len <= 1) return;
-    for (list.items, 0..) |*e, idx| e.seq = @intCast(idx);
-    std.sort.heap(BfSingleEntry, list.items, {}, struct {
-        fn lt(_: void, a: BfSingleEntry, b: BfSingleEntry) bool {
-            if (a.code_len != b.code_len) return a.code_len < b.code_len;
-            if (a.code != b.code) return a.code < b.code;
-            return a.seq < b.seq;
-        }
-    }.lt);
-    // Deduplicate in-place, keeping the last entry for identical (code_len, code).
-    var write: usize = 0;
-    var read: usize = 0;
-    while (read < list.items.len) : (read += 1) {
-        if (read + 1 < list.items.len and
-            list.items[read].code_len == list.items[read + 1].code_len and
-            list.items[read].code == list.items[read + 1].code)
-        {
-            continue;
-        }
-        list.items[write] = list.items[read];
-        write += 1;
-    }
-    list.items.len = write;
-}
+fn sortAndDedupSingle(
+    comptime T: type,
+    allocator: std.mem.Allocator,
+    list: *std.ArrayListUnmanaged(T),
+) std.mem.Allocator.Error!void {
+    const items = list.items;
+    if (items.len <= 1) return;
 
-fn sortAndDedupCidSingle(list: *std.ArrayListUnmanaged(CidSingleEntry)) void {
-    if (list.items.len <= 1) return;
-    for (list.items, 0..) |*e, idx| e.seq = @intCast(idx);
-    std.sort.heap(CidSingleEntry, list.items, {}, struct {
-        fn lt(_: void, a: CidSingleEntry, b: CidSingleEntry) bool {
-            if (a.code_len != b.code_len) return a.code_len < b.code_len;
-            if (a.code != b.code) return a.code < b.code;
-            return a.seq < b.seq;
+    var strictly_sorted = true;
+    for (1..items.len) |i| {
+        const prev = items[i - 1];
+        const cur = items[i];
+        if (prev.code_len > cur.code_len or (prev.code_len == cur.code_len and prev.code >= cur.code)) {
+            strictly_sorted = false;
+            break;
+        }
+    }
+    if (strictly_sorted) return;
+
+    const order = try allocator.alloc(u32, items.len);
+    defer allocator.free(order);
+    for (order, 0..) |*o, idx| o.* = @intCast(idx);
+
+    std.sort.heap(u32, order, items, struct {
+        fn lt(its: []const T, a: u32, b: u32) bool {
+            const ea = its[a];
+            const eb = its[b];
+            if (ea.code_len != eb.code_len) return ea.code_len < eb.code_len;
+            if (ea.code != eb.code) return ea.code < eb.code;
+            return a < b;
         }
     }.lt);
+
+    const compacted = try allocator.alloc(T, items.len);
+    defer allocator.free(compacted);
     var write: usize = 0;
-    var read: usize = 0;
-    while (read < list.items.len) : (read += 1) {
-        if (read + 1 < list.items.len and
-            list.items[read].code_len == list.items[read + 1].code_len and
-            list.items[read].code == list.items[read + 1].code)
-        {
-            continue;
+    for (order, 0..) |idx, pos| {
+        if (pos + 1 < order.len) {
+            const next_e = items[order[pos + 1]];
+            if (items[idx].code_len == next_e.code_len and items[idx].code == next_e.code) {
+                continue;
+            }
         }
-        list.items[write] = list.items[read];
+        compacted[write] = items[idx];
         write += 1;
     }
+    @memcpy(list.items[0..write], compacted[0..write]);
     list.items.len = write;
 }
 

@@ -205,9 +205,7 @@ pub const CryptoAdapter = struct {
 
         var key_len_bits: u32 = 0;
         if (try resolveInt(doc, &scratch, enc_dict.get(.Length))) |l_val| {
-            if (l_val > 0 and l_val <= 256) {
-                key_len_bits = @intCast(l_val);
-            }
+            key_len_bits = if (l_val > 0 and l_val <= 256) @intCast(l_val) else 1;
         }
 
         const encrypt_metadata: bool = if (enc_dict.get(.EncryptMetadata)) |em_val| blk: {
@@ -244,8 +242,9 @@ pub const CryptoAdapter = struct {
             } else null;
 
             const default_cfm: crypto.CipherMethod = if (v == 5) .aes_v3_256 else .none;
-            stm_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StmF), default_cfm, &key_len_bits);
-            str_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StrF), default_cfm, &key_len_bits);
+            var cf_key_bits: ?u32 = null;
+            stm_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StmF), default_cfm, v, &cf_key_bits);
+            str_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StrF), default_cfm, v, &cf_key_bits);
 
             if (cf_dict) |cf| {
                 for (cf.entries) |entry| {
@@ -256,9 +255,21 @@ pub const CryptoAdapter = struct {
                         try @constCast(&doc.names).intern(kstr)
                     else
                         continue;
-                    const entry_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, .{ .name = entry.key }, default_cfm, &key_len_bits);
+                    const entry_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, .{ .name = entry.key }, default_cfm, v, &cf_key_bits);
                     cf_entries[cf_len] = .{ .name = shared_nid, .cfm = entry_cfm };
                     cf_len += 1;
+                }
+            }
+
+            // ISO 32000-1 §7.6.1 Table 20 & CryptoParams.lean (`resolveKeyBits`):
+            // When V=4, `/CF /<Name> /Length` takes precedence over any legacy top-level `/Length`.
+            if (v == 4) {
+                if (cf_key_bits) |bits| {
+                    key_len_bits = bits;
+                }
+            } else if (v == 5) {
+                if (cf_key_bits) |bits| {
+                    if (bits == 1) return error.InvalidPdf;
                 }
             }
         }
@@ -388,7 +399,8 @@ fn resolveCryptFilterCfm(
     cf_dict: ?core.DictView,
     target_val: ?core.Value,
     default_cfm: crypto.CipherMethod,
-    key_len_bits: *u32,
+    v: u32,
+    cf_key_bits: *?u32,
 ) std.mem.Allocator.Error!crypto.CipherMethod {
     const tv = target_val orelse return default_cfm;
     const direct = try resolveOrNull(doc, scratch, tv);
@@ -399,12 +411,18 @@ fn resolveCryptFilterCfm(
     const entry_val = cf.get(nid) orelse return default_cfm;
     const entry_dict = (try resolveOrNull(doc, scratch, entry_val)).asDict() orelse return default_cfm;
 
-    if (key_len_bits.* == 0) {
+    if (cf_key_bits.* == null) {
         if (try resolveInt(doc, scratch, entry_dict.get(.Length))) |cf_len| {
-            if (cf_len > 0 and cf_len <= 32) {
-                key_len_bits.* = @intCast(cf_len * 8);
-            } else if (cf_len >= 40 and cf_len <= 256) {
-                key_len_bits.* = @intCast(cf_len);
+            if (v == 4) {
+                if (cf_len >= 5 and cf_len <= 16) {
+                    cf_key_bits.* = @intCast(cf_len * 8);
+                } else if (cf_len >= 40 and cf_len <= 128 and @rem(cf_len, 8) == 0) {
+                    cf_key_bits.* = @intCast(cf_len);
+                } else {
+                    cf_key_bits.* = 1;
+                }
+            } else if (v == 5) {
+                cf_key_bits.* = if (cf_len == 32 or cf_len == 256) 256 else 1;
             }
         }
     }

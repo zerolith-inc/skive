@@ -61,24 +61,6 @@ class CheckFailure:
 # =============================================================================
 
 
-def pdf_escape_literal(s: str) -> bytes:
-    out = bytearray()
-    for ch in s.encode("latin-1"):
-        if ch == 0x5C:  # '\'
-            out += b"\\\\"
-        elif ch == 0x28:  # '('
-            out += b"\\("
-        elif ch == 0x29:  # ')'
-            out += b"\\)"
-        elif ch == 0x0A:
-            out += b"\\n"
-        elif ch == 0x0D:
-            out += b"\\r"
-        else:
-            out.append(ch)
-    return bytes(out)
-
-
 def make_stream_obj(data: bytes, extra_dict: str = "") -> bytes:
     extra = f" {extra_dict.strip()}" if extra_dict.strip() else ""
     return f"<< /Length {len(data)}{extra} >>\nstream\n".encode("ascii") + data + b"\nendstream"
@@ -619,14 +601,41 @@ def run_lean_intervals_suite(skive_bin: str, vectors_dir: Path, workdir: Path) -
                     )
                 )
 
-    # 2. <FFFE> / <FFFF> Unicode noncharacter rejection
+    # 2. Lean `noncharacterChecks` vector validation (<FFFE>/<FFFF>/surrogates vs valid scalars)
     ran += 1
+    nc_checks = spec["noncharacterChecks"]
+    bf_nc_lines: List[str] = []
+    nc_hex_stream: List[str] = []
+    expected_valid_cps: List[int] = []
+    forbidden_bmp_nonchars: List[int] = []
+    slot_idx = 0
+    for item in nc_checks:
+        cp = int(item["cp"])
+        is_valid = bool(item["valid"])
+        if cp > 0x10FFFF:
+            assert not is_valid, f"Lean marked out-of-range cp {cp:#x} valid"
+            continue
+        src_code = 0x21 + slot_idx
+        slot_idx += 1
+        nc_hex_stream.append(f"{src_code:02X}")
+        if cp <= 0xFFFF:
+            bf_nc_lines.append(f"<{src_code:02X}> <{cp:04X}>")
+        else:
+            u = cp - 0x10000
+            hi = 0xD800 | (u >> 10)
+            lo = 0xDC00 | (u & 0x3FF)
+            bf_nc_lines.append(f"<{src_code:02X}> <{hi:04X}{lo:04X}>")
+        if is_valid:
+            expected_valid_cps.append(cp)
+        elif not (0xD800 <= cp <= 0xDFFF):
+            forbidden_bmp_nonchars.append(cp)
+
     cmap_nonchar = (
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
         "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
         "/CMapName /LeanNonChar def\n/CMapType 2 def\n"
         "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
-        "3 beginbfchar\n<41> <FFFE>\n<42> <FFFF>\n<43> <0043>\nendbfchar\n"
+        f"{len(bf_nc_lines)} beginbfchar\n" + "\n".join(bf_nc_lines) + "\nendbfchar\n"
         "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
     ).encode("ascii")
     p_nc = workdir / "lean_intervals_nonchar.pdf"
@@ -635,31 +644,33 @@ def run_lean_intervals_suite(skive_bin: str, vectors_dir: Path, workdir: Path) -
             1: b"<< /Type /Catalog /Pages 2 0 R >>",
             2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>",
-            4: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 5 0 R >>",
+            4: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 33 /LastChar 90 /Widths [" + (b"600 " * 58) + b"] /ToUnicode 5 0 R >>",
             5: make_stream_obj(cmap_nonchar),
-            6: make_stream_obj(b"BT /F1 12 Tf 1 0 0 1 60 700 Tm (ABC) Tj ET"),
+            6: make_stream_obj(f"BT /F1 12 Tf 1 0 0 1 60 700 Tm <{''.join(nc_hex_stream)}> Tj ET".encode("ascii")),
         })
     )
     qerr = check_qpdf_valid(p_nc)
     if qerr:
-        failures.append(CheckFailure("Lean/Intervals", "nonchar_fffe_ffff", qerr))
+        failures.append(CheckFailure("Lean/Intervals", "nonchar_checks", qerr))
     else:
         out, serr = run_and_validate_skive_core(skive_bin, p_nc)
         if serr or out is None:
-            failures.append(CheckFailure("Lean/Intervals", "nonchar_fffe_ffff", serr or "unknown"))
+            failures.append(CheckFailure("Lean/Intervals", "nonchar_checks", serr or "unknown"))
         else:
             got = out.extract_bytes.decode("utf-8")
-            if "\ufffe" in got or "\uffff" in got:
+            bad_found = [hex(cp) for cp in forbidden_bmp_nonchars if chr(cp) in got and cp in (0xFFFE, 0xFFFF)]
+            missing_valid = [hex(cp) for cp in expected_valid_cps if chr(cp) not in got]
+            if bad_found:
                 failures.append(
                     CheckFailure(
                         "Lean/Intervals",
-                        "nonchar_fffe_ffff",
-                        f"unfiltered Unicode noncharacter <FFFE>/<FFFF> emitted in output: {got.strip()!r}",
+                        "nonchar_checks",
+                        f"unfiltered Unicode noncharacter {bad_found} emitted in output: {got.strip()!r}",
                     )
                 )
-            elif "C" not in got:
+            elif missing_valid:
                 failures.append(
-                    CheckFailure("Lean/Intervals", "nonchar_fffe_ffff", f"missing valid mapped glyph 'C': {got!r}")
+                    CheckFailure("Lean/Intervals", "nonchar_checks", f"missing valid mapped scalars {missing_valid}: {got!r}")
                 )
 
     # 3. Multi-byte variable-length 1..4B codespacerange slicing
@@ -748,7 +759,9 @@ def build_crypto_vector_pdf(case: dict, token: str, workdir: Path) -> Tuple[Path
     expected_bits = case["expectedBits"] or 40
     out_path = workdir / f"lean_crypto_{cid}.pdf"
 
-    if v == 4 and r == 4 and case["valid"] and top_len is None and cf_len is None:
+    if v == 4 and r == 4 and case["valid"] and (
+        (top_len is None and cf_len is None) or (top_len == 40 and cf_len == 16)
+    ):
         base_path = workdir / f"lean_crypto_base_{cid}.pdf"
         cs = f"BT /F1 12 Tf 72 700 Td ({token}) Tj ET".encode("ascii")
         base_path.write_bytes(
@@ -767,8 +780,12 @@ def build_crypto_vector_pdf(case: dict, token: str, workdir: Path) -> Tuple[Path
             capture_output=True,
         )
         raw = enc_tmp.read_bytes()
-        raw, _ = re.subn(rb"/Length 128", b"           ", raw, count=1)
-        raw, _ = re.subn(rb"/Length 16", b"          ", raw, count=1)
+        if top_len is None and cf_len is None:
+            raw, _ = re.subn(rb"/Length 128", b"           ", raw, count=1)
+            raw, _ = re.subn(rb"/Length 16", b"          ", raw, count=1)
+        else:
+            raw, n_rep = re.subn(rb"/Length 128", b"/Length 40 ", raw, count=1)
+            assert n_rep == 1
         out_path.write_bytes(raw)
         return out_path, False
 
@@ -1013,7 +1030,10 @@ def run_lean_grounded_span_suite(skive_bin: str, vectors_dir: Path, workdir: Pat
         "BT /F1 11 Tf 1 0 0 1 82 635 Tm (\\\\|x\\\\|) Tj ET",
         "BT /F1 11 Tf 1 0 0 1 272 635 Tm (42) Tj ET",
     ]).encode("ascii")
-    p3_cs = b"BT /F1 12 Tf 1 0 0 1 72 700 Tm (Final born-digital summary page.) Tj ET"
+    mp_pages = spec["multiPagePages"]
+    assert len(mp_pages) == 4, f"expected 4 pages in GroundedSpan.json multiPagePages, got {len(mp_pages)}"
+    # Page 3: large raster Image XObject (>=20% page area) + text -> `hybrid_partial_scan` matching Lean's multiPagePages[3]!
+    p3_cs = b"q 560 0 0 500 26 80 cm /Im0 Do Q BT /F1 12 Tf 1 0 0 1 72 700 Tm (Final hybrid page summary.) Tj ET"
 
     p_multi = workdir / "lean_gspan_multipage_borndigital.pdf"
     p_multi.write_bytes(
@@ -1024,7 +1044,7 @@ def run_lean_grounded_span_suite(skive_bin: str, vectors_dir: Path, workdir: Pat
             4: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources 7 0 R /Contents 12 0 R >>",
             5: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources 7 0 R /Contents 13 0 R >>",
             6: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources 7 0 R /Contents 14 0 R >>",
-            7: b"<< /Font << /F1 8 0 R /F3 9 0 R >> >>",
+            7: b"<< /Font << /F1 8 0 R /F3 9 0 R >> /XObject << /Im0 15 0 R >> >>",
             8: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
             9: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 10 0 R >>",
             10: make_stream_obj(pua_cmap),
@@ -1032,6 +1052,7 @@ def run_lean_grounded_span_suite(skive_bin: str, vectors_dir: Path, workdir: Pat
             12: make_stream_obj(p1_cs),
             13: make_stream_obj(p2_cs),
             14: make_stream_obj(p3_cs),
+            15: make_stream_obj(zlib.compress(b"\xff" * (64 * 64)), "/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"),
         })
     )
     qerr = check_qpdf_valid(p_multi)
@@ -1045,23 +1066,39 @@ def run_lean_grounded_span_suite(skive_bin: str, vectors_dir: Path, workdir: Pat
         elif err_bd or out_bd is None:
             failures.append(CheckFailure("Lean/GroundedSpan", "multipage_born_digital_only", err_bd or "unknown"))
         else:
-            p1_triage = out_bd.json_doc["pages"][1]["triage"]
-            if p1_triage != "garbled_encoding":
-                failures.append(
-                    CheckFailure(
-                        "Lean/GroundedSpan",
-                        "multipage_born_digital_only",
-                        f"expected page 1 triage 'garbled_encoding', got {p1_triage!r}",
+            for exp_pg in mp_pages:
+                p_idx = int(exp_pg["page"])
+                exp_triage = exp_pg["triage"]
+                exp_excl = bool(exp_pg["excludedWhenBornDigitalOnly"])
+                got_pg = out_bd.json_doc["pages"][p_idx]
+                if got_pg["triage"] != exp_triage:
+                    failures.append(
+                        CheckFailure(
+                            "Lean/GroundedSpan",
+                            "multipage_born_digital_only",
+                            f"page {p_idx} triage mismatch: expected {exp_triage!r}, got {got_pg['triage']!r}",
+                        )
                     )
-                )
-            elif "\ue001" in out_bd.markdown_bytes.decode("utf-8"):
-                failures.append(
-                    CheckFailure(
-                        "Lean/GroundedSpan",
-                        "multipage_born_digital_only",
-                        "garbled PUA glyph leaked into --born-digital-only markdown",
+                    break
+                got_excl = len(got_pg["markdown"]) == 0
+                if got_excl != exp_excl:
+                    failures.append(
+                        CheckFailure(
+                            "Lean/GroundedSpan",
+                            "multipage_born_digital_only",
+                            f"page {p_idx} excluded={got_excl} != Lean excludedWhenBornDigitalOnly={exp_excl}",
+                        )
                     )
-                )
+                    break
+            else:
+                if "\ue001" in out_bd.markdown_bytes.decode("utf-8"):
+                    failures.append(
+                        CheckFailure(
+                            "Lean/GroundedSpan",
+                            "multipage_born_digital_only",
+                            "garbled PUA glyph leaked into --born-digital-only markdown",
+                        )
+                    )
 
     return ran, failures
 

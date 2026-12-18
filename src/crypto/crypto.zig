@@ -154,6 +154,9 @@ fn validateParams(params: EncryptParams) CryptoError!u8 {
             if (params.v != 1 and params.v != 2 and params.v != 4) {
                 return error.UnsupportedEncryption;
             }
+            if (params.v == 4 and params.r != 4) {
+                return error.InvalidEncryptParams;
+            }
             // ISO 32000-1 Table 20: V=1 is unconditionally 40 bits (even when R=3);
             // omitted /Length (key_length_bits == 0) defaults to 40 bits for V=2 and 128 bits for V=4.
             const bits: u32 = if (params.v == 1)

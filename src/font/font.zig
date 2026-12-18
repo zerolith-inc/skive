@@ -336,23 +336,41 @@ pub const GlyphIterator = struct {
 
         if (m.is_cid) {
             if (m.encoding_cmap) |*enc_cm| {
+                var resolved_in_enc = false;
                 if (enc_cm.codespaces.len > 0) {
-                    step = enc_cm.nextCode(rem);
-                } else if (m.predefined_cmap) |pcmap| {
-                    const pstep = pcmap.nextStep(rem);
-                    step = .{ .code = pstep.code, .byte_len = pstep.byte_len, .matched = pstep.matched };
-                    direct_unicode = pstep.direct_unicode;
-                } else {
-                    step = enc_cm.nextCode(rem);
+                    const enc_step = enc_cm.nextCode(rem);
+                    if (enc_step.matched) {
+                        if (enc_cm.lookupCid(enc_step.byte_len, enc_step.code)) |mapped_cid| {
+                            step = enc_step;
+                            cid = mapped_cid;
+                            resolved_in_enc = true;
+                        } else if (m.predefined_cmap == null) {
+                            step = enc_step;
+                            cid = enc_step.code;
+                            resolved_in_enc = true;
+                        }
+                    }
                 }
-                if (enc_cm.lookupCid(step.byte_len, step.code)) |mapped_cid| {
-                    cid = mapped_cid;
-                } else if (m.predefined_cmap) |pcmap| {
-                    const pstep = pcmap.nextStep(rem);
-                    cid = pstep.cid;
-                    if (direct_unicode == null) direct_unicode = pstep.direct_unicode;
-                } else {
-                    cid = step.code;
+                if (!resolved_in_enc) {
+                    if (m.predefined_cmap) |pcmap| {
+                        const pstep = pcmap.nextStep(rem);
+                        if (!pstep.matched and enc_cm.codespaces.len > 0) {
+                            const enc_step = enc_cm.nextCode(rem);
+                            if (enc_step.matched) {
+                                step = enc_step;
+                                cid = enc_step.code;
+                                resolved_in_enc = true;
+                            }
+                        }
+                        if (!resolved_in_enc) {
+                            step = .{ .code = pstep.code, .byte_len = pstep.byte_len, .matched = pstep.matched };
+                            direct_unicode = pstep.direct_unicode;
+                            cid = enc_cm.lookupCid(step.byte_len, step.code) orelse pstep.cid;
+                        }
+                    } else {
+                        step = enc_cm.nextCode(rem);
+                        cid = enc_cm.lookupCid(step.byte_len, step.code) orelse step.code;
+                    }
                 }
             } else if (m.predefined_cmap) |pcmap| {
                 const pstep = pcmap.nextStep(rem);
@@ -820,4 +838,37 @@ test "Regression: CidWidths and CidVerticalMetrics lookup handles >8 inner overr
     defer cvm.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(f32, -500.0), cvm.lookup(20).?.w1y_1000);
     try std.testing.expectEqual(@as(f32, -1000.0), cvm.lookup(0x48).?.w1y_1000);
+}
+
+test "Regression: /UseCMap + narrow custom begincodespacerange preserves 1-byte and 2-byte base CMap step widths" {
+    const gaiji_cmap_src =
+        \\/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+        \\/90ms-RKSJ-H usecmap
+        \\/CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 6 >> def
+        \\/CMapName /90ms-RKSJ-H-Gaiji def /CMapType 1 def /WMode 0 def
+        \\1 begincodespacerange <F040> <F0FC> endcodespacerange
+        \\1 begincidchar <F040> 842 endcidchar
+        \\endcmap CMapName currentdict /CMap defineresource pop end end
+    ;
+    const enc_cm = try cmap.CMap.parse(std.testing.allocator, gaiji_cmap_src);
+    var fm: FontMetrics = .{
+        .is_cid = true,
+        .encoding_cmap = enc_cm,
+        .predefined_cmap = cjk.PredefinedCMap.fromName("90ms-RKSJ-H"),
+        .cid_ros = .adobe_japan1,
+    };
+    defer fm.deinit(std.testing.allocator);
+
+    var glyphs: std.ArrayListUnmanaged(DecodedGlyph) = .empty;
+    defer glyphs.deinit(std.testing.allocator);
+    // 'A' (0x41) + 'あ' (0x82A0) + 'B' (0x42) + 'い' (0x82A2) + gaiji 0xF040 (-> CID 842 'ぁ')
+    const raw = [_]u8{ 0x41, 0x82, 0xA0, 0x42, 0x82, 0xA2, 0xF0, 0x40 };
+    try fm.decodeString(&raw, std.testing.allocator, &glyphs);
+
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(std.testing.allocator);
+    for (glyphs.items) |g| {
+        try out.appendSlice(std.testing.allocator, g.utf8Slice());
+    }
+    try std.testing.expectEqualStrings("AあBいぁ", out.items);
 }

@@ -3,9 +3,7 @@ zig-out/
 .direnv/
 result
 decision.tsv
-bench/corpus/
-bench/results/
-__pycache__/
-*.pyc
 bench/corpus
 bench/results
+__pycache__/
+*.pyc

@@ -492,6 +492,17 @@ fn passesFakeBoldDeduplication(gpa: std.mem.Allocator, ref_cps: []const u21, can
                 @memset(marked[i + k .. i + 2 * k], true);
             }
         }
+        // Multi-label chart halo-stroke + fill passes within the 128-glyph ring buffer (k >= 6 only).
+        const max_window_end = @min(ref_cps.len, i + 144);
+        var kw: usize = 6;
+        while (i + 2 * kw <= max_window_end and kw <= MAX_FAKE_BOLD_RUN_SPAN) : (kw += 1) {
+            var j: usize = i + kw + 1;
+            while (j + kw <= max_window_end) : (j += 1) {
+                if (std.mem.eql(u21, ref_cps[i .. i + kw], ref_cps[j .. j + kw])) {
+                    @memset(marked[j .. j + kw], true);
+                }
+            }
+        }
     }
 
     var ref_counts: std.AutoHashMapUnmanaged(u21, u32) = .empty;

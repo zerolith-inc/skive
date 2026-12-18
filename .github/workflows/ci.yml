@@ -21,7 +21,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libutf8proc-dev
+          sudo apt-get install -y --no-install-recommends libutf8proc-dev qpdf mupdf-tools poppler-utils zstd curl ca-certificates
 
       - name: Set up Python 3
         uses: actions/setup-python@v5
@@ -97,3 +97,6 @@ jobs:
           set -e
           test "$rc" -eq 5
           grep -q "skive: -: memory budget exceeded" /tmp/ci-err.txt
+
+      - name: Run Lean 4 formal proofs and PDF differential property tests
+        run: bash scripts/verify-formal.sh

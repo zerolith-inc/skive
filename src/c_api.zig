@@ -370,8 +370,7 @@ test "C-ABI alloc exports extract utf8, markdown, and json without leaks" {
     try std.testing.expectEqual(@as(i32, 0), skive_extract_json_alloc(minimal_pdf.ptr, minimal_pdf.len, 1, 0, &js_ptr, &js_len));
     defer skive_free_buffer(js_ptr, js_len);
     const json_slice = js_ptr.?[0..js_len];
-    try std.testing.expect(std.mem.indexOf(u8, json_slice, "\"version\":\"0.1.2\"") != null or
-        std.mem.indexOf(u8, json_slice, "\"version\":\"0.1.") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json_slice, "\"version\":\"0.1.2\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json_slice, "\"Hello FFI\"") != null);
 }
 

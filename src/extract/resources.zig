@@ -159,9 +159,16 @@ fn parseDecodeParms(dict: core.DictView) filter.DecodeParms {
 
 /// Immutable `core.Decryptor` adapter backed by `src/crypto` (`DecryptContext`),
 /// supporting R2-R6 empty-password unlock, `/EncryptMetadata false`, and `/Crypt` `/Identity`.
+pub const NamedCryptFilter = struct {
+    name: core.NameId,
+    cfm: crypto.CipherMethod,
+};
+
 pub const CryptoAdapter = struct {
     ctx: crypto.DecryptContext,
     encrypt_obj_ref: ?core.ObjRef = null,
+    cf_entries: [8]NamedCryptFilter = undefined,
+    cf_len: u8 = 0,
 
     pub fn initFromDocument(doc: *const core.Document, gpa: std.mem.Allocator, password: []const u8) anyerror!?CryptoAdapter {
         const enc_entry = doc.trailer.get(.Encrypt) orelse return null;
@@ -228,6 +235,8 @@ pub const CryptoAdapter = struct {
 
         var stm_cfm: crypto.CipherMethod = .v2_rc4;
         var str_cfm: crypto.CipherMethod = .v2_rc4;
+        var cf_entries: [8]NamedCryptFilter = undefined;
+        var cf_len: u8 = 0;
         if (v == 4 or v == 5) {
             const cf_dict: ?core.DictView = if (enc_dict.get(.CF)) |cf_v| blk: {
                 const resolved_cf: core.Value = try resolveOrNull(doc, &scratch, cf_v);
@@ -237,6 +246,21 @@ pub const CryptoAdapter = struct {
             const default_cfm: crypto.CipherMethod = if (v == 5) .aes_v3_256 else .none;
             stm_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StmF), default_cfm, &key_len_bits);
             str_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, enc_dict.get(.StrF), default_cfm, &key_len_bits);
+
+            if (cf_dict) |cf| {
+                for (cf.entries) |entry| {
+                    if (cf_len >= cf_entries.len) break;
+                    const shared_nid: core.NameId = if (entry.key.isStatic())
+                        entry.key
+                    else if (scratch.local_names.resolve(entry.key)) |kstr|
+                        try @constCast(&doc.names).intern(kstr)
+                    else
+                        continue;
+                    const entry_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, .{ .name = entry.key }, default_cfm, &key_len_bits);
+                    cf_entries[cf_len] = .{ .name = shared_nid, .cfm = entry_cfm };
+                    cf_len += 1;
+                }
+            }
         }
 
         const params = crypto.EncryptParams{
@@ -258,7 +282,7 @@ pub const CryptoAdapter = struct {
         const dctx = crypto.DecryptContext.init(params, password) catch |err| switch (err) {
             error.InvalidPassword => {
                 // ISO 32000-1 §7.6.5: V4/V5 PDFs with /StmF /Identity and /StrF /Identity
-                // (e.g. /EFF-only encrypted attachments) leave document content unencrypted.
+                // (e.g. /EFF-only password-protected attachments) leave document content unencrypted.
                 if (v >= 4 and stm_cfm == .none and str_cfm == .none) return null;
                 return error.Encrypted;
             },
@@ -272,6 +296,8 @@ pub const CryptoAdapter = struct {
         return CryptoAdapter{
             .ctx = dctx,
             .encrypt_obj_ref = encrypt_obj_ref,
+            .cf_entries = cf_entries,
+            .cf_len = cf_len,
         };
     }
 
@@ -306,22 +332,32 @@ pub const CryptoAdapter = struct {
 
         if (!self.ctx.encrypt_metadata and stream_dict.getName(.Type) == .Metadata) {
             cfm_override = .none;
-        } else if (hasIdentityCryptFilter(stream_dict)) {
-            cfm_override = .none;
+        } else if (extractStreamCryptFilterName(stream_dict)) |cname| {
+            if (cname == .Identity) {
+                cfm_override = .none;
+            } else {
+                for (self.cf_entries[0..self.cf_len]) |ce| {
+                    if (ce.name == cname) {
+                        cfm_override = ce.cfm;
+                        break;
+                    }
+                }
+            }
         }
 
         return self.ctx.decryptStream(allocator, obj_ref.num, obj_ref.gen, cfm_override, raw_bytes);
     }
 };
 
-fn hasIdentityCryptFilter(dict: core.DictView) bool {
-    const f_val = dict.get(.Filter) orelse return false;
+/// Returns the `/Crypt` filter's `/Name` (`NameId.Identity` by default per ISO 32000-1 Table 14)
+/// when `/Crypt` is present in `dict`'s `/Filter`, or `null` if no `/Crypt` filter is present.
+fn extractStreamCryptFilterName(dict: core.DictView) ?core.NameId {
+    const f_val = dict.get(.Filter) orelse return null;
     switch (f_val) {
         .name => |nid| {
-            if (nid != .Crypt) return false;
-            const parms = dict.getDict(.DecodeParms) orelse return true; // Default /Name is /Identity.
-            const cname = parms.getName(.Name) orelse return true;
-            return cname == .Identity;
+            if (nid != .Crypt) return null;
+            const parms = dict.getDict(.DecodeParms) orelse return .Identity;
+            return parms.getName(.Name) orelse .Identity;
         },
         .array => |arr| {
             for (arr, 0..) |item, idx| {
@@ -329,18 +365,20 @@ fn hasIdentityCryptFilter(dict: core.DictView) bool {
                     if (dict.getArray(.DecodeParms)) |parr| {
                         if (idx < parr.len) {
                             if (parr[idx].asDict()) |pdict| {
-                                const cname = pdict.getName(.Name) orelse return true;
-                                if (cname == .Identity) return true;
-                                continue;
+                                return pdict.getName(.Name) orelse .Identity;
                             }
                         }
+                    } else if (idx == 0) {
+                        if (dict.getDict(.DecodeParms)) |pdict| {
+                            return pdict.getName(.Name) orelse .Identity;
+                        }
                     }
-                    return true;
+                    return .Identity;
                 }
             }
-            return false;
+            return null;
         },
-        else => return false,
+        else => return null,
     }
 }
 
@@ -879,10 +917,14 @@ pub fn decodeFontDict(
                         // and hmtx widths when needed.
                         const has_explicit_dw = (desc_dict.get(.DW) != null);
                         const has_predefined_unicode = (fm.predefined_cmap != null and fm.predefined_cmap.?.isUnicode());
+                        const tu_is_small_partial = if (fm.to_unicode) |*tu|
+                            (tu.bf_single.len + tu.bf_ranges.len <= 64)
+                        else
+                            true;
                         const need_tt_cmap = !has_predefined_unicode;
                         const need_tt_widths = (fm.cid_widths.ranges.len == 0 and !has_explicit_dw);
                         if (need_tt_cmap or need_tt_widths) {
-                            try loadEmbeddedTrueType(doc, scratch, out_alloc, desc_dict, &fm, need_tt_cmap, need_tt_widths, tu_missing_or_empty);
+                            try loadEmbeddedTrueType(doc, scratch, out_alloc, desc_dict, &fm, need_tt_cmap, need_tt_widths, tu_missing_or_empty or tu_is_small_partial);
                             if (fm.tt_gid_to_unicode != null or fm.tt_font != null) {
                                 if (desc_dict.get(.CIDToGIDMap)) |cgm_entry| {
                                     const cgm_val = try resolveOrNull(doc, scratch, cgm_entry);
@@ -1059,7 +1101,7 @@ pub fn decodeFontDict(
 }
 
 const max_partial_tu_type1_stream_bytes: u64 = 128 * 1024;
-const max_partial_tu_sfnt_compressed_bytes: u64 = 2 * 1024 * 1024;
+const max_partial_tu_sfnt_compressed_bytes: u64 = 64 * 1024;
 
 const ParsedCMapStream = struct {
     cmap: font.cmap.CMap,

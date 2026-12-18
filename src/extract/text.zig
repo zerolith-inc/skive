@@ -162,13 +162,17 @@ pub const PageResolver = struct {
         return self.scopes[self.scope_depth - 1];
     }
 
-    fn hasAncestorFontOrProperties(self: *const PageResolver) bool {
-        var s_idx: usize = self.scope_depth;
-        while (s_idx > 0) {
-            s_idx -= 1;
-            for (self.scopes[s_idx].dicts) |res_dict| {
-                if (res_dict.get(.Font) != null or res_dict.get(.Properties) != null) {
-                    return true;
+    fn formResMayInheritText(self: *const PageResolver, fres_dict: core.DictView) !bool {
+        if (fres_dict.entries.len == 0) return true;
+        if (fres_dict.get(.ProcSet)) |ps_entry| {
+            const ps_val = try resolveIndirectNonFatal(self.doc, self.scratch, ps_entry);
+            if (ps_val.asArray()) |arr| {
+                for (arr) |item| {
+                    if (item.asName()) |nid| {
+                        if (self.scratch.local_names.resolve(nid)) |nm| {
+                            if (std.mem.eql(u8, nm, "Text")) return true;
+                        }
+                    }
                 }
             }
         }
@@ -551,11 +555,10 @@ pub const PageResolver = struct {
                 // ancestor scope provides `/Font` or `/Properties` (and no `/StructParents` applies).
                 if (self.skip_vector_forms and
                     form_sp == null and
-                    (try self.ensurePageStructParents()) == null and
-                    !self.hasAncestorFontOrProperties() and
                     fres_dict.get(.Font) == null and
                     fres_dict.get(.XObject) == null and
-                    fres_dict.get(.Properties) == null)
+                    fres_dict.get(.Properties) == null and
+                    !(try self.formResMayInheritText(fres_dict)))
                 {
                     self.skipped_vector_forms = true;
                     if (obj_key != 0 and self.xobj_cache.count() < max_form_cache_entries) {

@@ -388,12 +388,14 @@ pub fn Executor(comptime Sink: type) type {
                                 }
                             }
                             if (!frame.has_actual_text and @hasDecl(Sink, "lookupMcidActualText")) {
-                                if (found_mcid) |mcid| {
-                                    if (mcid >= 0) {
-                                        if (self.sink.lookupMcidActualText(mcid)) |raw_at| {
-                                            frame.has_actual_text = true;
-                                            frame.actual_text_utf8 = try decodePdfTextString(self.allocator, raw_at);
-                                        }
+                                const tag_name = ops[ops.len - 2].asName() orelse "";
+                                const may_have_struct_actual_text = std.mem.eql(u8, tag_name, "Span") or
+                                    std.mem.eql(u8, tag_name, "Figure") or
+                                    std.mem.eql(u8, tag_name, "Formula") or
+                                    std.mem.eql(u8, tag_name, "PlacedPDF");
+                                if (may_have_struct_actual_text) {
+                                    if (found_mcid) |mcid| {
+                                        if (mcid >= 0) frame.pending_mcid = mcid;
                                     }
                                 }
                             }
@@ -522,20 +524,17 @@ pub fn Executor(comptime Sink: type) type {
 
         fn recordActualTextGraphicRect(self: *Self, r: Rect) void {
             if (r.isEmpty()) return;
-            if (self.mc.activeActualText()) |af| {
-                if (!af.has_graphic_bbox) {
-                    af.graphic_bbox = r;
-                    af.has_graphic_bbox = true;
-                } else {
-                    af.graphic_bbox.extendRect(r);
-                }
-                if (!self.states.current.clip.isClipped(r)) {
-                    af.any_unclipped_graphic = true;
-                }
-            }
+            self.mc.recordGraphicOnTrackedFrames(r, self.states.current.clip.isClipped(r));
         }
 
-        fn emitActualTextFrame(self: *Self, frame: MarkedContentStack.Frame) anyerror!void {
+        fn emitActualTextFrame(self: *Self, frame_in: MarkedContentStack.Frame) anyerror!void {
+            var frame = frame_in;
+            if (!frame.has_actual_text and !frame.had_inner_glyphs and frame.pending_mcid >= 0 and @hasDecl(Sink, "lookupMcidActualText")) {
+                if (self.sink.lookupMcidActualText(frame.pending_mcid)) |raw_at| {
+                    frame.has_actual_text = true;
+                    frame.actual_text_utf8 = try decodePdfTextString(self.allocator, raw_at);
+                }
+            }
             if (!frame.has_actual_text or frame.emitted or frame.actual_text_utf8.len == 0) return;
 
             if (frame.has_glyph_geom) {
@@ -730,6 +729,7 @@ pub fn Executor(comptime Sink: type) type {
             const gs = &self.states.current;
             const actual_frame = self.mc.activeActualText();
 
+            self.mc.markInnerGlyphEmitted();
             var it = fm.iterateGlyphs(raw_bytes);
             while (it.next()) |g| {
                 const trm = self.tm.renderingMatrix(gs);

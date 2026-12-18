@@ -1089,7 +1089,7 @@ pub const ObjStmEntry = struct {
     rel_offset: u32,
 };
 
-/// Decoded `/ObjStm` slot stored inside `PageScratch`'s 4-slot mini-LRU cache.
+/// Decoded `/ObjStm` slot stored inside `PageScratch`'s 24-slot / 8 MiB mini-LRU cache.
 pub const CachedObjStm = struct {
     objstm_num: ?ObjNum = null,
     first: u32 = 0,
@@ -1202,7 +1202,7 @@ pub const ObjStmCache = struct {
 };
 
 /// Worker-owned per-page scratch state.
-/// Reset between pages with `retain_with_limit = 4 MiB` while keeping the 4-slot `/ObjStm` mini-LRU warm.
+/// Reset between pages with `retain_with_limit = 4 MiB` while keeping the 24-slot / 8 MiB `/ObjStm` mini-LRU warm.
 pub const PageScratch = struct {
     pub const default_retain_limit: usize = 4 * 1024 * 1024;
 
@@ -1236,7 +1236,7 @@ pub const PageScratch = struct {
     }
 
     /// Resets per-page arena memory (retaining up to `retain_limit` = 4 MiB) and clears local names.
-    /// Keeps the 4-slot `/ObjStm` mini-LRU warm across pages processed by the same worker.
+    /// Keeps the 24-slot / 8 MiB `/ObjStm` mini-LRU warm across pages processed by the same worker.
     pub fn reset(self: *PageScratch) void {
         _ = self.arena.reset(.{ .retain_with_limit = self.retain_limit });
         self.local_names.clearRetainingCapacity();

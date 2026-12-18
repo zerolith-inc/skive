@@ -112,11 +112,13 @@ pub fn parseCompressedObject(
         // Structural invariant: `/ObjStm` stream was already decrypted as a whole.
         .decryptor = null,
         .current_obj_ref = null,
+        // Copy string slices into `scratch_arena` so `ObjStmCache` eviction never leaves dangling slices.
+        .copy_strings = true,
     };
     return parser_mod.parseValue(&lex, &pctx);
 }
 
-/// Looks up `objstm_num` in `scratch.objstm_cache` (4-slot mini-LRU), loading and indexing it on miss.
+/// Looks up `objstm_num` in `scratch.objstm_cache` (24-slot / 8 MiB mini-LRU), loading and indexing it on miss.
 pub fn getOrLoad(
     scratch: *PageScratch,
     objstm_num: ObjNum,
@@ -151,7 +153,7 @@ pub fn getOrLoad(
 // Unit tests
 // =============================================================================
 
-test "ObjStm parses header, resolves by index and fallback by obj_num, and uses 4-slot LRU" {
+test "ObjStm parses header, resolves by index and fallback by obj_num, and uses 24-slot / 8 MiB LRU" {
     const Loader = struct {
         loads: usize = 0,
 
@@ -210,4 +212,43 @@ test "ObjStm parses header, resolves by index and fallback by obj_num, and uses 
     // Loading ObjStm 1 again is a miss and reloads it.
     _ = try getOrLoad(&scratch, ObjNum.fromInt(1), &loader, Loader.load);
     try std.testing.expectEqual(@as(usize, cap + 2), loader.loads);
+}
+
+test "parseCompressedObject copies literal strings into scratch arena so ObjStmCache eviction does not UAF" {
+    const Loader = struct {
+        fn load(_: *anyopaque, backing: std.mem.Allocator, objstm_num: ObjNum) anyerror!LoadedObjStm {
+            const n = objstm_num.toInt();
+            const body = if (n == 1)
+                "<< /V (REAL_WIDGET_VALUE_12345) /Empty () >>"
+            else
+                "<< /Pad (XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX) >>";
+            const header = try std.fmt.allocPrint(backing, "{d} 0 ", .{n * 100});
+            defer backing.free(header);
+            const full = try backing.alloc(u8, header.len + body.len);
+            @memcpy(full[0..header.len], header);
+            @memcpy(full[header.len..], body);
+            return .{
+                .data = full,
+                .n = 1,
+                .first = @intCast(header.len),
+            };
+        }
+    };
+
+    var dummy: u8 = 0;
+    var scratch = PageScratch.init(std.testing.allocator, null);
+    defer scratch.deinit();
+
+    const stm1 = try getOrLoad(&scratch, ObjNum.fromInt(1), &dummy, Loader.load);
+    const parsed = try parseCompressedObject(stm1, 0, ObjNum.fromInt(100), scratch.allocator(), &scratch.local_names);
+
+    // Evict ObjStm 1 from the 24-slot LRU cache, freeing its backing buffer.
+    for (2..types.ObjStmCache.num_slots + 3) |i| {
+        _ = try getOrLoad(&scratch, ObjNum.fromInt(@intCast(i)), &dummy, Loader.load);
+    }
+    try std.testing.expect(scratch.objstm_cache.lookup(ObjNum.fromInt(1)) == null);
+
+    const dict = parsed.asDict().?;
+    const v_id = scratch.local_names.lookup("V").?;
+    try std.testing.expectEqualStrings("REAL_WIDGET_VALUE_12345", dict.getString(v_id).?.bytes);
 }

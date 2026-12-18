@@ -154,8 +154,12 @@ fn validateParams(params: EncryptParams) CryptoError!u8 {
             if (params.v != 1 and params.v != 2 and params.v != 4) {
                 return error.UnsupportedEncryption;
             }
-            const bits: u32 = if (params.key_length_bits == 0)
-                (if (params.r == 2) @as(u32, 40) else @as(u32, 128))
+            // ISO 32000-1 Table 20: V=1 is unconditionally 40 bits (even when R=3);
+            // omitted /Length (key_length_bits == 0) defaults to 40 bits for V=2 and 128 bits for V=4.
+            const bits: u32 = if (params.v == 1)
+                40
+            else if (params.key_length_bits == 0)
+                (if (params.v == 4) @as(u32, 128) else @as(u32, 40))
             else
                 params.key_length_bits;
 
@@ -172,10 +176,8 @@ fn validateParams(params: EncryptParams) CryptoError!u8 {
             if (params.v != 5) {
                 return error.UnsupportedEncryption;
             }
-            const bits: u32 = if (params.key_length_bits == 0) 256 else params.key_length_bits;
-            if (bits != 256) {
-                return error.InvalidEncryptParams;
-            }
+            // ISO 32000-2 Table 20: V=5 (R=5/R=6, AES-256) unconditionally uses 256-bit keys;
+            // ignore any stale top-level /Length != 256 left by PDF writers.
             if (params.u.len < 48 or params.ue.len < 32) {
                 return error.InvalidEncryptParams;
             }
@@ -977,4 +979,76 @@ test "Invalid or unsupported EncryptParams return clean errors" {
         .u = &([_]u8{0} ** 32),
         .ue = &([_]u8{0} ** 16),
     }, ""));
+}
+
+test "ISO 32000-1/2 Table 20 key lengths: V=1 R=3 40-bit, V=2 R=3 default 40-bit, and R=5/6 ignoring stale top-level Length" {
+    const r3_40_o = hexComptime("50f9e8134ae59c50015f92c4c6765e93e655d728c5ea024a614b8ea765a58c78");
+    const r3_40_u = hexComptime("86cba49a62f83f712b2798676457bfdc00000000000000000000000000000000");
+
+    const ctx_v1_omitted = try DecryptContext.init(.{
+        .v = 1,
+        .r = 3,
+        .key_length_bits = 0,
+        .p = -3904,
+        .o = &r3_40_o,
+        .u = &r3_40_u,
+        .file_id = &test_file_id,
+    }, "");
+    try std.testing.expectEqual(@as(u8, 5), ctx_v1_omitted.key_len);
+
+    const ctx_v1_len128 = try DecryptContext.init(.{
+        .v = 1,
+        .r = 3,
+        .key_length_bits = 128,
+        .p = -3904,
+        .o = &r3_40_o,
+        .u = &r3_40_u,
+        .file_id = &test_file_id,
+    }, "");
+    try std.testing.expectEqual(@as(u8, 5), ctx_v1_len128.key_len);
+
+    const ctx_v2_omitted = try DecryptContext.init(.{
+        .v = 2,
+        .r = 3,
+        .key_length_bits = 0,
+        .p = -3904,
+        .o = &r3_40_o,
+        .u = &r3_40_u,
+        .file_id = &test_file_id,
+    }, "");
+    try std.testing.expectEqual(@as(u8, 5), ctx_v2_omitted.key_len);
+
+    const r4_o = hexComptime("068fddd5fb7a69a69d62550d830234a18e35fee3640508c87e4008b175b52456");
+    const r4_u = hexComptime("4e981c7965b9cddbabf3af168ce75d360021446990b9e4114071a4d9104984c1");
+    const ctx_v4_omitted = try DecryptContext.init(.{
+        .v = 4,
+        .r = 4,
+        .key_length_bits = 0,
+        .p = -4,
+        .o = &r4_o,
+        .u = &r4_u,
+        .file_id = &test_file_id,
+        .stm_cfm = .aes_v2_128,
+        .str_cfm = .aes_v2_128,
+    }, "");
+    try std.testing.expectEqual(@as(u8, 16), ctx_v4_omitted.key_len);
+
+    const r6_o = hexComptime("e99e8d677067c017b1ca42c7ad79644ba0476e798d0ed53ef77c6065eb07ce956cfd5b47c55ab6ffb1bd6705f1fe746e");
+    const r6_u = hexComptime("dbd7ca470b7ebb090a03aac72828cd1723b650da1877046fb8ea6f99c7d2c8aec1d481547c2894de3f9e2e9286288295");
+    const r6_oe = hexComptime("b1a1242de7cf01902f56c214e0ca121e1bf4d6b31dc65ea0ea8d3707218af701");
+    const r6_ue = hexComptime("1137ca9b7a610110ef1586cb96f02bd6f9e67e4828af70ee1da1d36e65fac726");
+    const ctx_r6_stale_len = try DecryptContext.init(.{
+        .v = 5,
+        .r = 6,
+        .key_length_bits = 128,
+        .p = -4,
+        .o = &r6_o,
+        .u = &r6_u,
+        .oe = &r6_oe,
+        .ue = &r6_ue,
+        .file_id = &test_file_id,
+        .stm_cfm = .aes_v3_256,
+        .str_cfm = .aes_v3_256,
+    }, "");
+    try std.testing.expectEqual(@as(u8, 32), ctx_r6_stale_len.key_len);
 }

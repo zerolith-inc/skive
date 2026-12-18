@@ -230,7 +230,177 @@ pub const Lexer = struct {
     }
 };
 
-/// Parses a PDF integer or real token (`.5`, `-.5`, `+1`, `12.`, overflow fallback to `f64`).
+const pow10_exact = [23]f64{
+    1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+    1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+};
+
+/// Self-contained decimal and scientific-notation `f64` parser for PDF numbers.
+/// Eliminates `std.fmt.parseFloat` and its 10.4 KiB `POWERS5` lookup table from WASM builds.
+pub fn parsePdfFloat(raw: []const u8) ?f64 {
+    if (raw.len == 0) return null;
+
+    var i: usize = 0;
+    var negative = false;
+    if (raw[i] == '+') {
+        i += 1;
+    } else if (raw[i] == '-') {
+        negative = true;
+        i += 1;
+    }
+    if (i >= raw.len) return null;
+
+    var saw_digit = false;
+    var seen_dot = false;
+    var mantissa: u64 = 0;
+    var sig_digits: u32 = 0;
+    var dec_exp: i32 = 0;
+    var leading_frac_zeros: i32 = 0;
+    var round_digit: u8 = 0;
+    var sticky_nonzero = false;
+
+    while (i < raw.len) : (i += 1) {
+        const c = raw[i];
+        if (c >= '0' and c <= '9') {
+            saw_digit = true;
+            const d: u8 = c - '0';
+            if (mantissa == 0 and d == 0) {
+                if (seen_dot and leading_frac_zeros < 10_000) {
+                    leading_frac_zeros += 1;
+                }
+                continue;
+            }
+            if (mantissa == 0 and leading_frac_zeros > 0) {
+                dec_exp = -leading_frac_zeros;
+            }
+            if (sig_digits < 19) {
+                mantissa = mantissa * 10 + d;
+                sig_digits += 1;
+                if (seen_dot) {
+                    dec_exp -= 1;
+                }
+            } else {
+                if (sig_digits == 19) {
+                    round_digit = d;
+                    sig_digits = 20;
+                } else if (d != 0) {
+                    sticky_nonzero = true;
+                }
+                if (!seen_dot and dec_exp < 10_000) {
+                    dec_exp += 1;
+                }
+            }
+        } else if (c == '.' and !seen_dot) {
+            seen_dot = true;
+        } else if ((c == 'e' or c == 'E') and saw_digit) {
+            i += 1;
+            if (i >= raw.len) return null;
+            var exp_neg = false;
+            if (raw[i] == '+') {
+                i += 1;
+            } else if (raw[i] == '-') {
+                exp_neg = true;
+                i += 1;
+            }
+            if (i >= raw.len) return null;
+            var exp_acc: i32 = 0;
+            var saw_exp_digit = false;
+            while (i < raw.len) : (i += 1) {
+                const ec = raw[i];
+                if (ec < '0' or ec > '9') return null;
+                saw_exp_digit = true;
+                if (exp_acc < 10_000) {
+                    exp_acc = exp_acc * 10 + @as(i32, ec - '0');
+                }
+            }
+            if (!saw_exp_digit) return null;
+            if (exp_neg) {
+                dec_exp -|= exp_acc;
+            } else {
+                dec_exp +|= exp_acc;
+            }
+            break;
+        } else {
+            return null;
+        }
+    }
+
+    if (!saw_digit) return null;
+    if (mantissa == 0) return if (negative) -0.0 else 0.0;
+
+    if (round_digit > 5 or (round_digit == 5 and (sticky_nonzero or (mantissa & 1) == 1))) {
+        mantissa += 1;
+        if (mantissa == 10_000_000_000_000_000_000) {
+            mantissa = 1_000_000_000_000_000_000;
+            dec_exp +|= 1;
+        }
+    }
+
+    if (dec_exp > 308) {
+        return if (negative) -std.math.inf(f64) else std.math.inf(f64);
+    }
+    if (dec_exp < -343) {
+        return if (negative) -0.0 else 0.0;
+    }
+
+    var val: f64 = @floatFromInt(mantissa);
+    var exp = dec_exp;
+    if (exp > 0) {
+        if (exp >= 256) {
+            val *= 1e256;
+            exp -= 256;
+        }
+        if (exp >= 128) {
+            val *= 1e128;
+            exp -= 128;
+        }
+        if (exp >= 64) {
+            val *= 1e64;
+            exp -= 64;
+        }
+        if (exp >= 32) {
+            val *= 1e32;
+            exp -= 32;
+        }
+        if (exp >= 22) {
+            val *= 1e22;
+            exp -= 22;
+        }
+        if (exp > 0) {
+            val *= pow10_exact[@intCast(exp)];
+        }
+    } else if (exp < 0) {
+        var nexp: u32 = @intCast(-exp);
+        if (nexp >= 256) {
+            val /= 1e256;
+            nexp -= 256;
+        }
+        if (nexp >= 128) {
+            val /= 1e128;
+            nexp -= 128;
+        }
+        if (nexp >= 64) {
+            val /= 1e64;
+            nexp -= 64;
+        }
+        if (nexp >= 32) {
+            val /= 1e32;
+            nexp -= 32;
+        }
+        if (nexp >= 22) {
+            val /= 1e22;
+            nexp -= 22;
+        }
+        if (nexp > 0) {
+            val /= pow10_exact[nexp];
+        }
+    }
+
+    return if (negative) -val else val;
+}
+
+/// Parses a PDF integer or real token (`.5`, `-.5`, `+1`, `12.`, `1e-5`, overflow fallback to `f64`).
 pub fn parsePdfNumber(slice: []const u8) ?Token {
     if (slice.len == 0) return null;
 
@@ -245,7 +415,6 @@ pub fn parsePdfNumber(slice: []const u8) ?Token {
     if (i >= slice.len) return null;
 
     var has_digits = false;
-    var has_dot = false;
     var int_acc: u64 = 0;
     var int_overflow = false;
 
@@ -253,7 +422,7 @@ pub fn parsePdfNumber(slice: []const u8) ?Token {
         const c = slice[i];
         if (c >= '0' and c <= '9') {
             has_digits = true;
-            if (!has_dot and !int_overflow) {
+            if (!int_overflow) {
                 const d: u64 = c - '0';
                 const mul_res = @mulWithOverflow(int_acc, 10);
                 if (mul_res[1] != 0) {
@@ -267,8 +436,9 @@ pub fn parsePdfNumber(slice: []const u8) ?Token {
                     }
                 }
             }
-        } else if (c == '.' and !has_dot) {
-            has_dot = true;
+        } else if (c == '.' or ((c == 'e' or c == 'E') and has_digits)) {
+            const val = parsePdfFloat(slice) orelse return null;
+            return .{ .real = val };
         } else {
             return null;
         }
@@ -276,7 +446,7 @@ pub fn parsePdfNumber(slice: []const u8) ?Token {
 
     if (!has_digits) return null;
 
-    if (!has_dot and !int_overflow) {
+    if (!int_overflow) {
         if (negative) {
             if (int_acc == (@as(u64, std.math.maxInt(i64)) + 1)) {
                 return .{ .int = std.math.minInt(i64) };
@@ -291,9 +461,7 @@ pub fn parsePdfNumber(slice: []const u8) ?Token {
         }
     }
 
-    // Real number or integer overflow fallback to f64.
-    const val = std.fmt.parseFloat(f64, slice) catch return null;
-    if (std.math.isNan(val)) return null;
+    const val = parsePdfFloat(slice) orelse return null;
     return .{ .real = val };
 }
 
@@ -482,4 +650,50 @@ test "Lexer zero-copy fast paths for plain names and literal strings" {
     const raw_lit = "plain ascii (nested)";
     const lit_out = try unescapeLiteralString(std.testing.allocator, raw_lit);
     try std.testing.expectEqual(raw_lit.ptr, lit_out.ptr);
+}
+
+test "parsePdfFloat and parsePdfNumber handle decimals, >18 digits, scientific notation, overflow, and invalid inputs" {
+    try std.testing.expectEqual(@as(?f64, 0.0), parsePdfFloat("0.0"));
+    try std.testing.expectEqual(@as(?f64, 0.0), parsePdfFloat("+000.000"));
+    try std.testing.expectEqual(@as(?f64, -0.0), parsePdfFloat("-0.0"));
+    try std.testing.expect(std.math.signbit(parsePdfFloat("-0.0").?));
+    try std.testing.expectEqual(@as(?f64, 0.5), parsePdfFloat(".5"));
+    try std.testing.expectEqual(@as(?f64, -0.5), parsePdfFloat("-.5"));
+    try std.testing.expectEqual(@as(?f64, 123.0), parsePdfFloat("123."));
+    try std.testing.expectEqual(@as(?f64, 1e-5), parsePdfFloat("1e-5"));
+    try std.testing.expectEqual(@as(?f64, 1.25e+4), parsePdfFloat("+1.25E+4"));
+    try std.testing.expectApproxEqRel(
+        @as(f64, -0.0001234567890123456789),
+        parsePdfFloat("-0.0001234567890123456789").?,
+        1e-15,
+    );
+    try std.testing.expectApproxEqRel(
+        @as(f64, 1234567890123456789012345.0),
+        parsePdfFloat("1234567890123456789012345").?,
+        1e-15,
+    );
+    try std.testing.expectApproxEqRel(
+        @as(f64, 1.7976931348623157e308),
+        parsePdfFloat("1.7976931348623157e308").?,
+        1e-15,
+    );
+    try std.testing.expect(std.math.isPositiveInf(parsePdfFloat("1e400").?));
+    try std.testing.expect(std.math.isNegativeInf(parsePdfFloat("-1e999999999999999999999").?));
+    try std.testing.expectEqual(@as(?f64, 0.0), parsePdfFloat("1e-400"));
+
+    // Invalid inputs must return null.
+    for ([_][]const u8{
+        "",    ".",   "+",   "-",        "+.",   "-.",     "1.2.3",  "1e",     "1e+", "1e-", "e5", ".e5",
+        "nan", "NaN", "inf", "Infinity", "0x10", "123abc", "00000n", "12e3.4",
+    }) |bad| {
+        try std.testing.expectEqual(@as(?f64, null), parsePdfFloat(bad));
+    }
+
+    const tok = parsePdfNumber("1e-5") orelse return error.TestUnexpectedResult;
+    switch (tok) {
+        .real => |v| try std.testing.expectApproxEqAbs(@as(f64, 1e-5), v, 1e-18),
+        else => return error.TestUnexpectedResult,
+    }
+    try std.testing.expectEqual(Token{ .int = std.math.minInt(i64) }, parsePdfNumber("-9223372036854775808").?);
+    try std.testing.expectEqual(@as(?Token, null), parsePdfNumber("00000n"));
 }

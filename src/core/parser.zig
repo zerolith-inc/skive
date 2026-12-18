@@ -116,8 +116,8 @@ fn parseValueFromToken(
         },
         .literal_string => |raw| {
             const unescaped = try lexer_mod.unescapeLiteralString(ctx.allocator, raw);
-            const owned = if (ctx.copy_strings and unescaped.ptr == raw.ptr and unescaped.len > 0)
-                try ctx.allocator.dupe(u8, unescaped)
+            const owned: []const u8 = if (ctx.copy_strings and unescaped.ptr == raw.ptr)
+                (if (unescaped.len == 0) "" else try ctx.allocator.dupe(u8, unescaped))
             else
                 unescaped;
             const final_bytes = try maybeDecryptString(ctx, owned);
@@ -297,7 +297,7 @@ pub fn parseIndirectObject(lexer: *Lexer, ctx: *ParseContext) ParseError!ParsedI
                         if (ctx.truncated_window and lexer.pos >= lexer.input.len) return error.UnexpectedEof;
                         const stream_rel_start = lexer.pos;
                         const stream_abs_start = ctx.base_offset + stream_rel_start;
-                        const stream_len = resolveStreamLength(lexer, ctx, val.dict, stream_rel_start, stream_abs_start);
+                        const stream_len = try resolveStreamLength(lexer, ctx, val.dict, stream_rel_start, stream_abs_start);
                         return .{
                             .ref = ref,
                             .value = .{
@@ -336,7 +336,7 @@ fn resolveStreamLength(
     dict: DictView,
     stream_rel_start: usize,
     stream_abs_start: u64,
-) u64 {
+) ParseError!u64 {
     var candidate_len: ?u64 = null;
     if (dict.get(.Length)) |len_val| {
         switch (len_val) {
@@ -347,7 +347,10 @@ fn resolveStreamLength(
                 if (ctx.length_resolver) |resolver| {
                     if (resolver.resolve(resolver.ctx, len_ref)) |maybe_len| {
                         candidate_len = maybe_len;
-                    } else |_| {}
+                    } else |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => {},
+                    }
                 }
             },
             else => {},

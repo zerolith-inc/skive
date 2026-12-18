@@ -69,15 +69,11 @@ pub fn parseHeader(source: ByteSource) anyerror!HeaderInfo {
         return info;
     }
 
-    // Pass 2: lenient `PDF-` without leading `%` (e.g. `\nPDF-1.5`, `%/LRPDF-1.3`, `%/OCPropertiesPDF-1.4`).
-    if (findHeaderWithPrefix(slice, "PDF-", &saw_pdf_prefix)) |info| {
-        return info;
-    }
-
-    // Pass 3: no header in first 1024 bytes — scan up to 64 KiB for a delayed `%PDF-` or
-    // PDF structural markers (`N G obj`, `xref`, `trailer <<`) so headerless PDFs recover
-    // cleanly while truly non-PDF garbage still fails with MissingHeader / InvalidVersion.
+    // Pass 2: scan up to 64 KiB for a delayed `%PDF-` (e.g. PJL / print-job wrappers > 1024 bytes
+    // whose comments may mention `PDF-2.0` before the real `%PDF-` header) while recording any
+    // structural markers (`N G obj`, `xref`, `trailer <<`) for headerless recovery.
     const scan_limit: u64 = @min(source.len(), max_fallback_header_scan_bytes);
+    var saw_structural_marker = false;
     var chunk_buf: [8192 + 64]u8 = undefined;
     var file_pos: u64 = 0;
     var carry: usize = 0;
@@ -95,17 +91,27 @@ pub fn parseHeader(source: ByteSource) anyerror!HeaderInfo {
                 .header_offset = win_base + info.header_offset,
             };
         }
-        if (hasPdfStructuralMarker(win)) {
-            return .{
-                .version = .{ .major = 1, .minor = 4 },
-                .header_offset = 0,
-            };
+        saw_pdf_prefix = saw_pdf_prefix or dummy_prefix;
+        if (!saw_structural_marker and hasPdfStructuralMarker(win)) {
+            saw_structural_marker = true;
         }
 
         file_pos += n;
         const keep = @min(64, win.len);
         std.mem.copyForwards(u8, chunk_buf[0..keep], win[win.len - keep .. win.len]);
         carry = keep;
+    }
+
+    // Pass 3: lenient `PDF-` without leading `%` in first 1024 bytes (e.g. `\nPDF-1.5`, `%/LRPDF-1.3`).
+    if (findHeaderWithPrefix(slice, "PDF-", &saw_pdf_prefix)) |info| {
+        return info;
+    }
+
+    if (saw_structural_marker) {
+        return .{
+            .version = .{ .major = 1, .minor = 4 },
+            .header_offset = 0,
+        };
     }
 
     return if (saw_pdf_prefix) error.InvalidVersion else error.MissingHeader;
@@ -342,6 +348,7 @@ fn tryLoadStandardXRef(
             source,
             xref_base,
             abs_off,
+            @intCast(chain_depth),
             &entries,
             &visited,
             opts,
@@ -443,6 +450,7 @@ fn parseXRefSection(
     source: ByteSource,
     xref_base: u64,
     abs_off: u64,
+    section_gen: u32,
     entries: *std.ArrayListUnmanaged(XRefEntry),
     visited: *VisitedSet,
     opts: XRefOptions,
@@ -468,6 +476,7 @@ fn parseXRefSection(
                     source,
                     xref_base,
                     abs_off,
+                    section_gen,
                     &lex,
                     entries,
                     opts.max_objects,
@@ -504,6 +513,7 @@ fn parseXRefSection(
                                         names,
                                         source,
                                         s_abs,
+                                        section_gen,
                                         &stm_lex,
                                         entries,
                                         opts,
@@ -526,6 +536,7 @@ fn parseXRefSection(
                     names,
                     source,
                     abs_off,
+                    null,
                     &lex,
                     entries,
                     opts,
@@ -543,6 +554,7 @@ fn parseAsciiXRefTable(
     source: ByteSource,
     xref_base: u64,
     abs_off: u64,
+    section_gen: u32,
     lex: *Lexer,
     entries: *std.ArrayListUnmanaged(XRefEntry),
     max_objects: u32,
@@ -642,7 +654,7 @@ fn parseAsciiXRefTable(
                             if (!entries.items[obj_idx].isPopulated()) {
                                 entries.items[obj_idx] = .{
                                     .payload_a = @intCast(entry_off_i64),
-                                    .payload_b = 0,
+                                    .payload_b = if (flag_char == 'n') 0 else section_gen,
                                     .gen = gen_u16,
                                     .kind = if (flag_char == 'n') .in_file else .free,
                                     ._flags = XRefEntry.flag_populated,
@@ -751,6 +763,7 @@ fn parseXRefStreamObject(
     names: *NameTable,
     source: ByteSource,
     abs_off: u64,
+    hybrid_section_gen: ?u32,
     lex: *Lexer,
     entries: *std.ArrayListUnmanaged(XRefEntry),
     opts: XRefOptions,
@@ -825,7 +838,12 @@ fn parseXRefStreamObject(
             pos += stride;
 
             const obj_idx = first_obj + i;
-            if (!entries.items[obj_idx].isPopulated()) {
+            const cur = entries.items[obj_idx];
+            // ISO 32000-1 §7.5.8.4: in a hybrid-reference section, objects hidden as `f` (free) in the
+            // same section's ASCII xref table are populated by that section's `/XRefStm`.
+            const can_write = !cur.isPopulated() or
+                (hybrid_section_gen != null and cur.kind == .free and cur.payload_b == hybrid_section_gen.? and (entry_type == 1 or entry_type == 2));
+            if (can_write) {
                 switch (entry_type) {
                     0 => {
                         entries.items[obj_idx] = .{
@@ -1099,32 +1117,132 @@ fn indexObjStmCandidates(
         arena: std.mem.Allocator,
         names: *NameTable,
 
-        fn resolveInt(self: *const @This(), val: Value) ?u64 {
-            switch (val) {
-                .int => |n| return if (n >= 0) @intCast(n) else null,
-                .indirect => |ref| {
-                    if (ref.num >= self.entries.len) return null;
-                    const e = self.entries[ref.num];
-                    if (e.kind != .in_file) return null;
-                    const v = readSectionWindow(self.arena, self.source, e.payload_a, 256) catch return null;
-                    var lex = Lexer.init(v.bytes);
-                    var pctx = parser_mod.ParseContext{
-                        .allocator = self.arena,
-                        .names = self.names,
-                        .base_offset = e.payload_a,
-                        .source = self.source,
-                    };
-                    const parsed = parser_mod.parseIndirectObject(&lex, &pctx) catch return null;
-                    const n = parsed.value.asInt() orelse return null;
-                    return if (n >= 0) @intCast(n) else null;
-                },
+        fn parseRefValue(self: *const @This(), ref: ObjRef) std.mem.Allocator.Error!?Value {
+            if (ref.num >= self.entries.len) return null;
+            const e = self.entries[ref.num];
+            if (e.kind != .in_file) return null;
+            const v = readSectionWindow(self.arena, self.source, e.payload_a, 4096) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
                 else => return null,
+            };
+            var lex = Lexer.init(v.bytes);
+            var pctx = parser_mod.ParseContext{
+                .allocator = self.arena,
+                .names = self.names,
+                .base_offset = e.payload_a,
+                .source = self.source,
+            };
+            const parsed = parser_mod.parseIndirectObject(&lex, &pctx) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return null,
+            };
+            return parsed.value;
+        }
+
+        fn resolveInt(self: *const @This(), val: Value) std.mem.Allocator.Error!?u64 {
+            var cur = val;
+            var hops: u8 = 0;
+            while (cur == .indirect) : (hops += 1) {
+                if (hops >= 8) return null;
+                cur = (try self.parseRefValue(cur.indirect)) orelse return null;
             }
+            const n = cur.asInt() orelse return null;
+            return if (n >= 0) @intCast(n) else null;
+        }
+
+        fn needsFilterResolve(val: Value, depth: u8) bool {
+            if (depth >= 8) return false;
+            return switch (val) {
+                .indirect => true,
+                .array => |arr| blk: {
+                    for (arr) |item| {
+                        if (needsFilterResolve(item, depth + 1)) break :blk true;
+                    }
+                    break :blk false;
+                },
+                .dict => |d| blk: {
+                    for (d.entries) |e| {
+                        if (needsFilterResolve(e.val, depth + 1)) break :blk true;
+                    }
+                    break :blk false;
+                },
+                else => false,
+            };
+        }
+
+        fn resolveFilterVal(
+            self: *const @This(),
+            val: Value,
+            depth: u8,
+            ancestors: [16]u32,
+            anc_len: u8,
+            step_budget: *usize,
+        ) std.mem.Allocator.Error!Value {
+            if (depth >= 8 or step_budget.* == 0) return .null_val;
+            step_budget.* -= 1;
+
+            var cur = val;
+            var chain_anc = ancestors;
+            var chain_len = anc_len;
+            while (cur == .indirect) {
+                const target_num = cur.indirect.num;
+                for (chain_anc[0..chain_len]) |seen| {
+                    if (seen == target_num) return .null_val;
+                }
+                if (chain_len >= chain_anc.len) return .null_val;
+                chain_anc[chain_len] = target_num;
+                chain_len += 1;
+                cur = (try self.parseRefValue(cur.indirect)) orelse return .null_val;
+            }
+            return switch (cur) {
+                .array => |arr| blk: {
+                    if (!needsFilterResolve(cur, depth)) break :blk cur;
+                    const out = try self.arena.alloc(Value, arr.len);
+                    for (arr, 0..) |item, i| {
+                        out[i] = try self.resolveFilterVal(item, depth + 1, chain_anc, chain_len, step_budget);
+                    }
+                    break :blk .{ .array = out };
+                },
+                .dict => |d| blk: {
+                    if (!needsFilterResolve(cur, depth)) break :blk cur;
+                    const out = try self.arena.alloc(DictEntry, d.entries.len);
+                    for (d.entries, 0..) |e, i| {
+                        out[i] = .{
+                            .key = e.key,
+                            .val = if (needsFilterResolve(e.val, depth + 1))
+                                try self.resolveFilterVal(e.val, depth + 1, chain_anc, chain_len, step_budget)
+                            else
+                                e.val,
+                        };
+                    }
+                    break :blk .{ .dict = .{ .entries = out } };
+                },
+                else => cur,
+            };
+        }
+
+        fn resolveFilterDict(self: *const @This(), dict: DictView) std.mem.Allocator.Error!DictView {
+            const nf = if (dict.get(.Filter)) |v| needsFilterResolve(v, 0) else false;
+            const np = if (dict.get(.DecodeParms)) |v| needsFilterResolve(v, 0) else false;
+            if (!nf and !np) return dict;
+
+            var step_budget: usize = 256;
+            const empty_anc: [16]u32 = @splat(0);
+            const copy = try self.arena.alloc(DictEntry, dict.entries.len);
+            @memcpy(copy, dict.entries);
+            for (copy) |*e| {
+                if (e.key == .Filter and nf) {
+                    e.val = try self.resolveFilterVal(e.val, 0, empty_anc, 0, &step_budget);
+                } else if (e.key == .DecodeParms and np) {
+                    e.val = try self.resolveFilterVal(e.val, 0, empty_anc, 0, &step_budget);
+                }
+            }
+            return .{ .entries = copy };
         }
 
         fn resolveCallback(ctx_ptr: *anyopaque, ref: ObjRef) anyerror!?u64 {
             const self: *const @This() = @ptrCast(@alignCast(ctx_ptr));
-            return self.resolveInt(.{ .indirect = ref });
+            return try self.resolveInt(.{ .indirect = ref });
         }
     };
 
@@ -1165,8 +1283,8 @@ fn indexObjStmCandidates(
         const st = parsed.value.asStream() orelse continue;
         if (st.dict.getName(.Type) != .ObjStm and !(st.dict.contains(.First) and st.dict.contains(.N))) continue;
 
-        const n_u64 = len_resolver.resolveInt(st.dict.get(.N) orelse continue) orelse continue;
-        const first_u64 = len_resolver.resolveInt(st.dict.get(.First) orelse continue) orelse continue;
+        const n_u64 = (try len_resolver.resolveInt(st.dict.get(.N) orelse continue)) orelse continue;
+        const first_u64 = (try len_resolver.resolveInt(st.dict.get(.First) orelse continue)) orelse continue;
         const n_objects = std.math.cast(u32, n_u64) orelse continue;
         const first_offset = std.math.cast(u32, first_u64) orelse continue;
         if (n_objects == 0 or n_objects > opts.max_objects) continue;
@@ -1181,9 +1299,10 @@ fn indexObjStmCandidates(
         var decoded_owned: ?[]u8 = null;
         defer if (decoded_owned) |d| gpa.free(d);
 
-        const data: []const u8 = if (st.dict.contains(.Filter)) blk: {
+        const effective_dict = try len_resolver.resolveFilterDict(st.dict);
+        const data: []const u8 = if (effective_dict.contains(.Filter)) blk: {
             const decoder = opts.stream_decoder orelse continue;
-            const dec = decoder.decode(decoder.ctx, gpa, st.dict, raw_view.bytes) catch |err| switch (err) {
+            const dec = decoder.decode(decoder.ctx, gpa, effective_dict, raw_view.bytes) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => continue,
             };
@@ -1225,7 +1344,10 @@ fn indexObjStmCandidates(
                                 catalog_ref.* = ObjRef.init(obj_num, 0);
                             }
                         }
-                    } else |_| {}
+                    } else |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => {},
+                    }
                 }
             }
         }
@@ -1273,7 +1395,10 @@ fn scanBufferForObjects(
                     }
                     pos = tlex.pos;
                     continue;
-                } else |_| {}
+                } else |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => {},
+                }
             }
         }
 
@@ -1375,7 +1500,10 @@ fn scanBufferForObjects(
                                 }
                             }
                             continue;
-                        } else |_| {}
+                        } else |err| switch (err) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            else => {},
+                        }
                     }
                     pos = m.after_obj;
                     continue;
@@ -2048,4 +2176,123 @@ test "rebuildXRefLinearScan ignores NUL-prefixed object headers inside binary ga
     try std.testing.expect(xr.reconstructed);
     const real_off5 = std.mem.indexOf(u8, pdf, "\n5 0 obj").? + 1;
     try std.testing.expectEqual(@as(u64, real_off5), xr.entries[5].payload_a);
+}
+
+test "rebuildXRefLinearScan propagates OutOfMemory and resolves indirect Filter and DecodeParms on ObjStm" {
+    var linear_buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer linear_buf.deinit(std.testing.allocator);
+    try linear_buf.appendSlice(std.testing.allocator, "%PDF-1.7\n");
+    for (1..25) |idx| {
+        try linear_buf.print(std.testing.allocator, "{d} 0 obj\n<< /DummyKey (aaaaaaaaaaaaaaaaaaaa) /Arr [1 2 3 4] >>\nendobj\n", .{idx});
+    }
+    try linear_buf.appendSlice(std.testing.allocator, "25 0 obj\n<< /Type /Catalog /Pages 26 0 R >>\nendobj\n%%EOF\n");
+
+    const linear_src = ByteSource.fromMemory(linear_buf.items);
+    const h = try parseHeader(linear_src);
+
+    var succeeded = false;
+    var fi: usize = 0;
+    while (fi < 300) : (fi += 1) {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fi });
+        const falloc = failing.allocator();
+        var doc_arena = std.heap.ArenaAllocator.init(falloc);
+        defer doc_arena.deinit();
+        var names = NameTable.init(falloc);
+        defer names.deinit();
+
+        const xr = loadXRef(falloc, doc_arena.allocator(), &names, linear_src, h, .{}) catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        defer falloc.free(xr.entries);
+        try std.testing.expect(ObjRef.eql(ObjRef.init(25, 0), xr.trailer.getRef(.Root).?));
+        succeeded = true;
+        break;
+    }
+    try std.testing.expect(succeeded);
+
+    const MockObjStmDecoder = struct {
+        saw_flate: bool = false,
+        saw_pred: i64 = 0,
+        saw_cols: i64 = 0,
+        fn decode(ctx_ptr: *anyopaque, allocator: std.mem.Allocator, dict: DictView, raw: []const u8) anyerror![]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx_ptr));
+            self.saw_flate = (dict.getName(.Filter) == .FlateDecode);
+            if (dict.getDict(.DecodeParms)) |pd| {
+                self.saw_pred = pd.getInt(.Predictor) orelse -1;
+                self.saw_cols = pd.getInt(.Columns) orelse -1;
+            }
+            return allocator.dupe(u8, raw);
+        }
+    };
+    const objstm_pdf =
+        "%PDF-1.6\n" ++
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" ++
+        "6 0 obj /FlateDecode endobj\n" ++
+        "7 0 obj 12 endobj\n" ++
+        "8 0 obj 5 endobj\n" ++
+        "10 0 obj\n<< /Type /ObjStm /Filter 6 0 R /DecodeParms << /Predictor 7 0 R /Columns 8 0 R >> /N 1 /First 4 /Length 43 >>\nstream\n" ++
+        "2 0 << /Type /Pages /Kids [] /Count 0 >>\nendstream\nendobj\n%%EOF\n";
+    var mdec = MockObjStmDecoder{};
+    var arena2 = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena2.deinit();
+    var names2 = NameTable.init(std.testing.allocator);
+    defer names2.deinit();
+    const src2 = ByteSource.fromMemory(objstm_pdf);
+    const h2 = try parseHeader(src2);
+    const xr2 = try loadXRef(std.testing.allocator, arena2.allocator(), &names2, src2, h2, .{
+        .stream_decoder = .{ .ctx = &mdec, .decode = MockObjStmDecoder.decode },
+    });
+    defer std.testing.allocator.free(xr2.entries);
+    try std.testing.expect(mdec.saw_flate);
+    try std.testing.expectEqual(@as(i64, 12), mdec.saw_pred);
+    try std.testing.expectEqual(@as(i64, 5), mdec.saw_cols);
+    try std.testing.expectEqual(XRefEntry.Kind.compressed, xr2.entries[2].kind);
+}
+
+test "loadXRef populates hybrid /XRefStm entries marked free in same ASCII xref and prefers real %PDF- past 1024 bytes" {
+    const alloc = std.testing.allocator;
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(alloc);
+    try buf.appendSlice(alloc, "%PDF-1.6\n");
+    const off1 = buf.items.len;
+    try buf.appendSlice(alloc, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    const off2 = buf.items.len;
+    try buf.appendSlice(alloc, "2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+    const stm_off = buf.items.len;
+    const stm_bytes = [_]u8{
+        2, 0, 10, 0,
+        2, 0, 10, 1,
+    };
+    try buf.print(alloc, "5 0 obj\n<< /Type /XRef /Size 6 /W [1 2 1] /Index [3 2] /Length {d} >>\nstream\n", .{stm_bytes.len});
+    try buf.appendSlice(alloc, &stm_bytes);
+    try buf.appendSlice(alloc, "\nendstream\nendobj\n");
+    const xref_off = buf.items.len;
+    try buf.appendSlice(alloc, "xref\n0 6\n0000000003 65535 f \n");
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{off1});
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{off2});
+    try buf.appendSlice(alloc, "0000000004 65535 f \n0000000000 65535 f \n");
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{stm_off});
+    try buf.print(alloc, "trailer\n<< /Size 6 /Root 1 0 R /XRefStm {d} >>\nstartxref\n{d}\n%%EOF\n", .{ stm_off, xref_off });
+
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var names = NameTable.init(alloc);
+    defer names.deinit();
+    const src = ByteSource.fromMemory(buf.items);
+    const h = try parseHeader(src);
+    const xr = try loadXRef(alloc, arena.allocator(), &names, src, h, .{});
+    defer alloc.free(xr.entries);
+    try std.testing.expectEqual(XRefEntry.Kind.compressed, xr.entries[3].kind);
+    try std.testing.expectEqual(XRefEntry.Kind.compressed, xr.entries[4].kind);
+
+    var wrap: std.ArrayListUnmanaged(u8) = .empty;
+    defer wrap.deinit(alloc);
+    try wrap.appendSlice(alloc, "# Wrapper targeting PDF-2.0 processor\n");
+    try wrap.appendNTimes(alloc, 'x', 1200);
+    const expected_hdr_off = wrap.items.len;
+    try wrap.appendSlice(alloc, "%PDF-2.0\n1 0 obj << /Type /Catalog >> endobj\n");
+    const wh = try parseHeader(ByteSource.fromMemory(wrap.items));
+    try std.testing.expectEqual(@as(u64, expected_hdr_off), wh.header_offset);
+    try std.testing.expectEqual(@as(u8, 2), wh.version.major);
 }

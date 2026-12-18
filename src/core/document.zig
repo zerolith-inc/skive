@@ -403,7 +403,10 @@ pub const Document = struct {
                     .{ .indirect = len_ref },
                     lctx.depth + 1,
                     lctx.visited,
-                ) catch return null;
+                ) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return null,
+                };
                 const n = v.asInt() orelse return null;
                 return if (n >= 0) @intCast(n) else null;
             }
@@ -516,11 +519,15 @@ pub const Document = struct {
         visited: *VisitedSet,
         decode_via_backing: bool,
     ) anyerror![]u8 {
+        // Step 1: Resolve indirect `/Filter` and `/DecodeParms` (including indirect fields inside
+        // `/DecodeParms` dicts) BEFORE `decrypt_stream` so `/Crypt` filters are visible during decryption.
+        const effective_dict = try self.resolveFilterDict(scratch, names, stream.dict, depth, visited);
+
         const raw_len = std.math.cast(usize, stream.data_len) orelse return error.OutOfMemory;
         const raw_view = try self.source.sliceAt(scratch.backing_allocator, stream.data_offset, raw_len);
         defer raw_view.deinit(scratch.backing_allocator);
 
-        // Step 1: Decrypt raw stream bytes once (if encrypted and not the `/Encrypt` object itself).
+        // Step 2: Decrypt raw stream bytes once (if encrypted and not the `/Encrypt` object itself).
         var decrypted_temp: ?[]u8 = null;
         defer if (decrypted_temp) |d| scratch.backing_allocator.free(d);
 
@@ -533,7 +540,7 @@ pub const Document = struct {
                             dec.ctx,
                             scratch.backing_allocator,
                             ref,
-                            stream.dict,
+                            effective_dict,
                             raw_view.bytes,
                         );
                         decrypted_temp = dec_bytes;
@@ -543,9 +550,6 @@ pub const Document = struct {
             }
             break :blk raw_view.bytes;
         };
-
-        // Step 2: Resolve indirect `/Filter` or `/DecodeParms` if necessary.
-        const effective_dict = try self.resolveFilterDict(scratch, names, stream.dict, depth, visited);
 
         // Step 3: Decode via injected `StreamDecoder` if `/Filter` is present, else copy into `out_alloc`.
         if (effective_dict.contains(.Filter)) {
@@ -560,6 +564,9 @@ pub const Document = struct {
 
         return out_alloc.dupe(u8, after_decrypt);
     }
+
+    const max_filter_container_depth: u8 = 8;
+    const max_filter_resolve_steps: usize = 256;
 
     fn resolveFilterDict(
         self: *const Document,
@@ -576,24 +583,36 @@ pub const Document = struct {
         const needs_parms_resolve = if (parms_val) |v| needsResolve(v) else false;
         if (!needs_filter_resolve and !needs_parms_resolve) return dict;
 
+        var step_budget: usize = max_filter_resolve_steps;
         const copy = try scratch.allocator().alloc(DictEntry, dict.entries.len);
         @memcpy(copy, dict.entries);
         for (copy) |*e| {
             if (e.key == .Filter and needs_filter_resolve) {
-                e.val = try self.resolveValueShallowArray(scratch, names, e.val, depth + 1, visited);
+                e.val = try self.resolveFilterValue(scratch, names, e.val, depth + 1, 0, visited, &step_budget);
             } else if (e.key == .DecodeParms and needs_parms_resolve) {
-                e.val = try self.resolveValueShallowArray(scratch, names, e.val, depth + 1, visited);
+                e.val = try self.resolveFilterValue(scratch, names, e.val, depth + 1, 0, visited, &step_budget);
             }
         }
         return .{ .entries = copy };
     }
 
     fn needsResolve(val: Value) bool {
+        return needsResolveDepth(val, 0);
+    }
+
+    fn needsResolveDepth(val: Value, container_depth: u8) bool {
+        if (container_depth >= max_filter_container_depth) return false;
         return switch (val) {
             .indirect => true,
             .array => |arr| blk: {
                 for (arr) |item| {
-                    if (item == .indirect) break :blk true;
+                    if (needsResolveDepth(item, container_depth + 1)) break :blk true;
+                }
+                break :blk false;
+            },
+            .dict => |d| blk: {
+                for (d.entries) |e| {
+                    if (needsResolveDepth(e.val, container_depth + 1)) break :blk true;
                 }
                 break :blk false;
             },
@@ -601,23 +620,79 @@ pub const Document = struct {
         };
     }
 
-    fn resolveValueShallowArray(
+    fn cloneVisitedSet(allocator: std.mem.Allocator, src: *const VisitedSet) std.mem.Allocator.Error!VisitedSet {
+        if (!src.spilled) {
+            return .{
+                .inline_buf = src.inline_buf,
+                .inline_len = src.inline_len,
+                .spilled = false,
+            };
+        }
+        return .{
+            .overflow = try src.overflow.clone(allocator),
+            .spilled = true,
+        };
+    }
+
+    fn resolveFilterValue(
         self: *const Document,
         scratch: *PageScratch,
         names: *NameTable,
         val: Value,
-        depth: u16,
-        visited: *VisitedSet,
+        doc_depth: u16,
+        container_depth: u8,
+        ancestor_visited: *const VisitedSet,
+        step_budget: *usize,
     ) anyerror!Value {
-        const direct = try self.resolveIndirectInternal(scratch, names, val, depth, visited);
-        if (direct == .array) {
-            const out = try scratch.allocator().alloc(Value, direct.array.len);
-            for (direct.array, 0..) |item, i| {
-                out[i] = try self.resolveIndirectInternal(scratch, names, item, depth + 1, visited);
-            }
-            return .{ .array = out };
-        }
-        return direct;
+        if (container_depth >= max_filter_container_depth) return val;
+        if (step_budget.* == 0) return error.MaxDepthExceeded;
+        step_budget.* -= 1;
+
+        var branch_vis = try cloneVisitedSet(scratch.backing_allocator, ancestor_visited);
+        defer branch_vis.deinit(scratch.backing_allocator);
+
+        const direct = try self.resolveIndirectInternal(scratch, names, val, doc_depth, &branch_vis);
+        return switch (direct) {
+            .array => |arr| blk: {
+                if (!needsResolveDepth(direct, container_depth)) break :blk direct;
+                const out = try scratch.allocator().alloc(Value, arr.len);
+                for (arr, 0..) |item, i| {
+                    out[i] = try self.resolveFilterValue(
+                        scratch,
+                        names,
+                        item,
+                        doc_depth + 1,
+                        container_depth + 1,
+                        &branch_vis,
+                        step_budget,
+                    );
+                }
+                break :blk .{ .array = out };
+            },
+            .dict => |d| blk: {
+                if (!needsResolveDepth(direct, container_depth)) break :blk direct;
+                const out = try scratch.allocator().alloc(DictEntry, d.entries.len);
+                for (d.entries, 0..) |e, i| {
+                    out[i] = .{
+                        .key = e.key,
+                        .val = if (needsResolveDepth(e.val, container_depth + 1))
+                            try self.resolveFilterValue(
+                                scratch,
+                                names,
+                                e.val,
+                                doc_depth + 1,
+                                container_depth + 1,
+                                &branch_vis,
+                                step_budget,
+                            )
+                        else
+                            e.val,
+                    };
+                }
+                break :blk .{ .dict = .{ .entries = out } };
+            },
+            else => direct,
+        };
     }
 
     /// Flattens `/Root -> /Pages -> /Kids -> /Page` iteratively with resilient cycle/depth guards,
@@ -1026,7 +1101,10 @@ pub const Document = struct {
         if (dict.get(.Rotate)) |rot_val| {
             var rv_vis: VisitedSet = .{};
             defer rv_vis.deinit(self.gpa);
-            const r_direct = self.resolveIndirectInternal(scratch, &self.names, rot_val, 0, &rv_vis) catch .null_val;
+            const r_direct = self.resolveIndirectInternal(scratch, &self.names, rot_val, 0, &rv_vis) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => Value.null_val,
+            };
             if (r_direct.asInt()) |rot_i64| {
                 attrs.rotate = normalizeRotate(rot_i64);
             }
@@ -1078,7 +1156,10 @@ pub const Document = struct {
     fn parseRect(self: *Document, scratch: *PageScratch, val: Value) anyerror!?[4]f64 {
         var vis: VisitedSet = .{};
         defer vis.deinit(self.gpa);
-        const direct = self.resolveIndirectInternal(scratch, &self.names, val, 0, &vis) catch return null;
+        const direct = self.resolveIndirectInternal(scratch, &self.names, val, 0, &vis) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
         const arr = direct.asArray() orelse return null;
         if (arr.len < 4) return null;
 
@@ -1086,7 +1167,10 @@ pub const Document = struct {
         for (0..4) |i| {
             var item_vis: VisitedSet = .{};
             defer item_vis.deinit(self.gpa);
-            const item = self.resolveIndirectInternal(scratch, &self.names, arr[i], 0, &item_vis) catch return null;
+            const item = self.resolveIndirectInternal(scratch, &self.names, arr[i], 0, &item_vis) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return null,
+            };
             rect[i] = item.asNumber() orelse return null;
         }
         return rect;
@@ -1307,7 +1391,7 @@ test "Document resolves compressed /ObjStm objects without double decryption" {
     try std.testing.expectEqual(@as(usize, 1), crypto.stream_decrypt_calls);
     try std.testing.expectEqual(@as(usize, 0), crypto.string_decrypt_calls);
 
-    // Second lookup hits PageScratch's 4-slot ObjStm LRU cache: still only 1 stream decryption!
+    // Second lookup hits PageScratch's 24-slot / 8 MiB ObjStm LRU cache: still only 1 stream decryption!
     const obj3_again = try doc.resolveObject(&scratch, ObjRef.init(3, 0));
     try std.testing.expectEqualStrings("secret", obj3_again.asString().?.bytes);
     try std.testing.expectEqual(@as(usize, 1), crypto.stream_decrypt_calls);
@@ -1830,4 +1914,220 @@ test "Document.resolveObject over paged ByteSource grows window across string an
     const st6 = obj6.asStream() orelse return error.TestUnexpectedResult;
     const decoded6 = try doc.decodeStream(&scratch, st6);
     try std.testing.expectEqualStrings("BT (Split!) Tj ET", decoded6);
+}
+
+test "Document.open propagates OutOfMemory from indirect CropBox, MediaBox, Rotate, and stream Length" {
+    const SpikeDecoder = struct {
+        fn decode(_: *anyopaque, allocator: std.mem.Allocator, _: DictView, raw: []const u8) anyerror![]u8 {
+            // Simulate 64 KiB Flate decompression buffer spike that trips BudgetAllocator
+            // while leaving small post-error allocations within budget!
+            const spike = try allocator.alloc(u8, 64 * 1024);
+            defer allocator.free(spike);
+            spike[0] = 1;
+            return allocator.dupe(u8, raw);
+        }
+    };
+
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(std.testing.allocator);
+    const gpa = std.testing.allocator;
+
+    var offs: [25]usize = @splat(0);
+    try buf.appendSlice(gpa, "%PDF-1.7\n");
+    offs[1] = buf.items.len;
+    try buf.appendSlice(gpa, "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    offs[2] = buf.items.len;
+    try buf.appendSlice(gpa, "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >> endobj\n");
+    offs[3] = buf.items.len;
+    try buf.appendSlice(gpa, "3 0 obj << /Type /Page /Parent 2 0 R /CropBox 12 0 R /Rotate 13 0 R /Contents 4 0 R >> endobj\n");
+    // Stream 4 contains "endstream" inside its 15-byte payload so swallowing OOM on indirect /Length 14 0 R
+    // falls back to forward scan and truncates the stream to 3 bytes ("abc") instead of failing with OutOfMemory!
+    offs[4] = buf.items.len;
+    try buf.appendSlice(gpa, "4 0 obj\n<< /Length 14 0 R >>\nstream\nabcendstreamxyz\nendstream\nendobj\n");
+
+    const stm20 = "12 0 [50 60 300 400]";
+    offs[20] = buf.items.len;
+    try buf.print(gpa, "20 0 obj\n<< /Type /ObjStm /Filter /FlateDecode /N 1 /First 5 /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ stm20.len, stm20 });
+
+    const stm21 = "13 0 90";
+    offs[21] = buf.items.len;
+    try buf.print(gpa, "21 0 obj\n<< /Type /ObjStm /Filter /FlateDecode /N 1 /First 5 /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ stm21.len, stm21 });
+
+    const stm22 = "14 0 15";
+    offs[22] = buf.items.len;
+    try buf.print(gpa, "22 0 obj\n<< /Type /ObjStm /Filter /FlateDecode /N 1 /First 5 /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ stm22.len, stm22 });
+
+    const xref_off = buf.items.len;
+    var xbytes: [24 * 5]u8 = @splat(0);
+    for ([_]usize{ 1, 2, 3, 4, 20, 21, 22 }) |id| {
+        const p = id * 5;
+        xbytes[p] = 1;
+        std.mem.writeInt(u32, xbytes[p + 1 ..][0..4], @intCast(offs[id]), .big);
+    }
+    for ([_][2]u32{ .{ 12, 20 }, .{ 13, 21 }, .{ 14, 22 } }) |pair| {
+        const p = pair[0] * 5;
+        xbytes[p] = 2;
+        std.mem.writeInt(u32, xbytes[p + 1 ..][0..4], pair[1], .big);
+    }
+    try buf.print(gpa, "23 0 obj\n<< /Type /XRef /Size 24 /Root 1 0 R /W [1 4 0] /Length {d} >>\nstream\n", .{xbytes.len});
+    try buf.appendSlice(gpa, &xbytes);
+    try buf.appendSlice(gpa, "\nendstream\nendobj\n");
+    try buf.print(gpa, "startxref\n{d}\n%%EOF\n", .{xref_off});
+
+    var dummy_ctx: u8 = 0;
+    const sdec = StreamDecoder{ .ctx = &dummy_ctx, .decode = SpikeDecoder.decode };
+
+    // 32 KiB budget: enough for Document.open container + small metadata, NOT enough for 64 KiB ObjStm decode spike!
+    // Must fail with error.OutOfMemory, NEVER succeed with fallback CropBox [0,0,612,792] or Rotate 0!
+    var tight_budget = types.BudgetAllocator.init(gpa, 32 * 1024);
+    try std.testing.expectError(
+        error.OutOfMemory,
+        Document.open(tight_budget.allocator(), ByteSource.fromMemory(buf.items), .{ .stream_decoder = sdec }),
+    );
+
+    // Open with generous budget, then resolve stream 4 under tight budget so indirect /Length 14 0 R hits OOM:
+    // Must return error.OutOfMemory rather than silently falling back to truncated scan length 3!
+    var doc = try Document.open(gpa, ByteSource.fromMemory(buf.items), .{ .stream_decoder = sdec });
+    defer doc.close();
+    const p0 = doc.pageMeta(PageIndex.fromInt(0)).?;
+    try std.testing.expectEqual([4]f64{ 50, 60, 300, 400 }, p0.crop_box);
+    try std.testing.expectEqual(@as(i16, 90), p0.rotate);
+
+    var len_budget = types.BudgetAllocator.init(gpa, 16 * 1024);
+    var scratch = doc.createScratch(len_budget.allocator());
+    defer scratch.deinit();
+    try std.testing.expectError(error.OutOfMemory, doc.resolveIndirect(&scratch, p0.contents.?));
+}
+
+test "Document.decodeStream resolves indirect Filter, DecodeParms, and nested DecodeParms fields before decrypt_stream" {
+    const MockHandlers = struct {
+        saw_resolved_crypt_filter: bool = false,
+        saw_resolved_stdcf_parms: bool = false,
+        saw_predictor: i64 = 0,
+        saw_columns: i64 = 0,
+
+        fn decryptString(_: *anyopaque, allocator: std.mem.Allocator, _: ObjRef, raw: []const u8) anyerror![]u8 {
+            return allocator.dupe(u8, raw);
+        }
+
+        fn decryptStream(ctx_ptr: *anyopaque, allocator: std.mem.Allocator, ref: ObjRef, dict: DictView, raw: []const u8) anyerror![]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx_ptr));
+            if (ref.num == 5) {
+                if (dict.getArray(.Filter)) |farr| {
+                    if (farr.len == 2 and farr[0].asName() == .Crypt and farr[1].asName() == .FlateDecode) {
+                        self.saw_resolved_crypt_filter = true;
+                        return allocator.dupe(u8, raw);
+                    }
+                }
+                const bad = try allocator.dupe(u8, raw);
+                for (bad) |*b| b.* ^= 0xFF;
+                return bad;
+            }
+            if (ref.num == 6) {
+                if (dict.getArray(.DecodeParms)) |parr| {
+                    if (parr.len >= 1) {
+                        if (parr[0].asDict()) |pdict| {
+                            if (pdict.getName(.Name) == .StdCF) {
+                                self.saw_resolved_stdcf_parms = true;
+                                const out = try allocator.dupe(u8, raw);
+                                for (out) |*b| b.* ^= 0x55;
+                                return out;
+                            }
+                        }
+                    }
+                }
+                return allocator.dupe(u8, raw);
+            }
+            return allocator.dupe(u8, raw);
+        }
+
+        fn decodeStream(ctx_ptr: *anyopaque, allocator: std.mem.Allocator, dict: DictView, raw: []const u8) anyerror![]u8 {
+            const self: *@This() = @ptrCast(@alignCast(ctx_ptr));
+            if (dict.getDict(.DecodeParms)) |pdict| {
+                self.saw_predictor = pdict.getInt(.Predictor) orelse -1;
+                self.saw_columns = pdict.getInt(.Columns) orelse -1;
+            } else if (dict.getArray(.DecodeParms)) |parr| {
+                if (parr.len == 2 and parr[0].asDict() != null and parr[1].asDict() != null) {
+                    self.saw_predictor = parr[0].asDict().?.getInt(.Predictor) orelse -1;
+                    self.saw_columns = parr[1].asDict().?.getInt(.Columns) orelse -1;
+                }
+            }
+            return allocator.dupe(u8, raw);
+        }
+    };
+
+    const pdf =
+        "%PDF-1.7\n" ++
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" ++
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" ++
+        "3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n" ++
+        "5 0 obj\n<< /Filter 10 0 R /DecodeParms [<< /Name /Identity >> null] /Length 5 >>\nstream\nPLAIN\nendstream\nendobj\n" ++
+        "6 0 obj\n<< /Filter [/Crypt /FlateDecode] /DecodeParms [11 0 R null] /Length 5 >>\nstream\n\x06\x01\x11\x16\x13\nendstream\nendobj\n" ++
+        "7 0 obj\n<< /Filter /FlateDecode /DecodeParms << /Predictor 13 0 R /Columns 14 0 R >> /Length 4 >>\nstream\nPRED\nendstream\nendobj\n" ++
+        "8 0 obj\n<< /Filter [/FlateDecode /FlateDecode] /DecodeParms [15 0 R 15 0 R] /Length 3 >>\nstream\nDAG\nendstream\nendobj\n" ++
+        "10 0 obj [/Crypt /FlateDecode] endobj\n" ++
+        "11 0 obj << /Name 12 0 R >> endobj\n" ++
+        "12 0 obj /StdCF endobj\n" ++
+        "13 0 obj 12 endobj\n" ++
+        "14 0 obj 4 endobj\n" ++
+        "15 0 obj << /Predictor 13 0 R /Columns 14 0 R >> endobj\n" ++
+        "trailer << /Size 16 /Root 1 0 R >>\n%%EOF\n";
+
+    var handlers = MockHandlers{};
+    var doc = try Document.open(std.testing.allocator, ByteSource.fromMemory(pdf), .{
+        .decryptor = .{
+            .ctx = &handlers,
+            .decrypt_string = MockHandlers.decryptString,
+            .decrypt_stream = MockHandlers.decryptStream,
+        },
+        .stream_decoder = .{
+            .ctx = &handlers,
+            .decode = MockHandlers.decodeStream,
+        },
+    });
+    defer doc.close();
+
+    var scratch = doc.createScratch(std.testing.allocator);
+    defer scratch.deinit();
+
+    const s5 = (try doc.resolveObject(&scratch, ObjRef.init(5, 0))).asStream().?;
+    const d5 = try doc.decodeStream(&scratch, s5);
+    try std.testing.expect(handlers.saw_resolved_crypt_filter);
+    try std.testing.expectEqualStrings("PLAIN", d5);
+
+    const s6 = (try doc.resolveObject(&scratch, ObjRef.init(6, 0))).asStream().?;
+    const d6 = try doc.decodeStream(&scratch, s6);
+    try std.testing.expect(handlers.saw_resolved_stdcf_parms);
+    try std.testing.expectEqualStrings("STDCF", d6);
+
+    const s7 = (try doc.resolveObject(&scratch, ObjRef.init(7, 0))).asStream().?;
+    _ = try doc.decodeStream(&scratch, s7);
+    try std.testing.expectEqual(@as(i64, 12), handlers.saw_predictor);
+    try std.testing.expectEqual(@as(i64, 4), handlers.saw_columns);
+
+    handlers.saw_predictor = 0;
+    handlers.saw_columns = 0;
+    const s8 = (try doc.resolveObject(&scratch, ObjRef.init(8, 0))).asStream().?;
+    const d8 = try doc.decodeStream(&scratch, s8);
+    try std.testing.expectEqualStrings("DAG", d8);
+    try std.testing.expectEqual(@as(i64, 12), handlers.saw_predictor);
+    try std.testing.expectEqual(@as(i64, 4), handlers.saw_columns);
+
+    // Cyclic indirect reference inside DecodeParms must fail cleanly with error.CyclicReference.
+    const cyc_pdf =
+        "%PDF-1.7\n" ++
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" ++
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" ++
+        "3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n" ++
+        "5 0 obj\n<< /Filter /FlateDecode /DecodeParms 6 0 R /Length 3 >>\nstream\nABC\nendstream\nendobj\n" ++
+        "6 0 obj << /Predictor 6 0 R >> endobj\n" ++
+        "trailer << /Size 7 /Root 1 0 R >>\n%%EOF\n";
+    var cyc_doc = try Document.open(std.testing.allocator, ByteSource.fromMemory(cyc_pdf), .{
+        .stream_decoder = .{ .ctx = &handlers, .decode = MockHandlers.decodeStream },
+    });
+    defer cyc_doc.close();
+    var cyc_scratch = cyc_doc.createScratch(std.testing.allocator);
+    defer cyc_scratch.deinit();
+    const cyc_st = (try cyc_doc.resolveObject(&cyc_scratch, ObjRef.init(5, 0))).asStream().?;
+    try std.testing.expectError(error.CyclicReference, cyc_doc.decodeStream(&cyc_scratch, cyc_st));
 }

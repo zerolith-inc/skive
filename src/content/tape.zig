@@ -90,7 +90,19 @@ pub const RuleSeg = struct {
 pub const ImageBox = struct {
     bbox: [4]f32,
     xobj_ref: ?core.ObjRef = null,
+    pixel_width: u32 = 0,
+    pixel_height: u32 = 0,
 };
+
+pub fn normalizeRotation(rotate_deg: i16) u16 {
+    const m = @mod(@as(i32, rotate_deg), 360);
+    return switch (m) {
+        90 => 90,
+        180 => 180,
+        270 => 270,
+        else => 0,
+    };
+}
 
 /// Immutable flat arena-backed page IR produced by `PageTapeBuilder.finish()`.
 /// All slices live in `PageScratch.allocator()` and require no individual deallocation.
@@ -200,38 +212,115 @@ pub const PageTape = struct {
         try out_buf.append(gpa, 0x0C);
     }
 
-    /// Computes five-class `core.PageTriage` directly from recorded tape primitives,
-    /// matching `ExtractSink.finishPage()` thresholds.
+    /// Computes five-class `core.PageTriage` directly from recorded tape primitives
+    /// using a zero-allocation 16x16 bitmask union grid (`[4]u64`) over `crop_box`.
     pub fn computeTriage(self: *const PageTape) core.PageTriage {
-        var image_area_sum: f64 = 0.0;
+        const page_box = if (!self.crop_box.isEmpty())
+            self.crop_box
+        else
+            state.Rect{ .x0 = 0.0, .y0 = 0.0, .x1 = 612.0, .y1 = 792.0 };
+
+        var img_mask: [4]u64 = .{ 0, 0, 0, 0 };
+        var hi_res_mask: [4]u64 = .{ 0, 0, 0, 0 };
+        var img_union_y0: f64 = std.math.inf(f64);
+        var img_union_y1: f64 = -std.math.inf(f64);
+
         for (self.images) |img| {
+            const has_dims = (img.pixel_width > 0 or img.pixel_height > 0);
+            // Ignore tiny < 8x8 pixel decorative / gradient / spacer images.
+            if (has_dims and (img.pixel_width < 8 or img.pixel_height < 8)) continue;
+
             const img_rect = state.Rect{
-                .x0 = img.bbox[0],
-                .y0 = img.bbox[1],
-                .x1 = img.bbox[2],
-                .y1 = img.bbox[3],
+                .x0 = @min(img.bbox[0], img.bbox[2]),
+                .y0 = @min(img.bbox[1], img.bbox[3]),
+                .x1 = @max(img.bbox[0], img.bbox[2]),
+                .y1 = @max(img.bbox[1], img.bbox[3]),
             };
-            const clamped = if (!self.crop_box.isEmpty()) img_rect.intersect(self.crop_box) else img_rect;
-            if (!clamped.isEmpty()) {
-                image_area_sum += clamped.area();
+            const clamped = img_rect.intersect(page_box);
+            if (clamped.isEmpty()) continue;
+
+            if (clamped.y0 < img_union_y0) img_union_y0 = clamped.y0;
+            if (clamped.y1 > img_union_y1) img_union_y1 = clamped.y1;
+
+            const m = rectToGridMask(page_box, clamped);
+            for (0..4) |w| img_mask[w] |= m[w];
+            if (has_dims and img.pixel_width >= 64 and img.pixel_height >= 64) {
+                for (0..4) |w| hi_res_mask[w] |= m[w];
             }
         }
 
-        const page_area = if (!self.crop_box.isEmpty()) self.crop_box.area() else (612.0 * 792.0);
-        const img_cov: f64 = if (page_area > 1.0) @min(image_area_sum / page_area, 1.0) else 0.0;
+        const img_cells = popCount256(img_mask);
+        const hi_res_cells = popCount256(hi_res_mask);
+        const img_cov: f64 = @as(f64, @floatFromInt(img_cells)) / 256.0;
+        const hi_res_cov: f64 = @as(f64, @floatFromInt(hi_res_cells)) / 256.0;
 
         if (self.non_ws_glyph_count == 0) {
-            if (img_cov >= 0.35) return .image_only_scan;
+            if (img_cov >= 0.35 or hi_res_cov >= 0.15) return .image_only_scan;
             if (self.closed_subpath_count >= 300) return .vector_outlined_text;
             return .born_digital;
         }
-        if (self.non_ws_glyph_count >= 10) {
-            const bad_ratio = @as(f64, @floatFromInt(self.unmapped_or_pua_count)) /
-                @as(f64, @floatFromInt(self.non_ws_glyph_count));
-            if (bad_ratio > 0.30) return .garbled_encoding;
+
+        const bad_ratio = @as(f64, @floatFromInt(self.unmapped_or_pua_count)) /
+            @as(f64, @floatFromInt(self.non_ws_glyph_count));
+        if (bad_ratio > 0.30) return .garbled_encoding;
+
+        if (self.non_ws_glyph_count < 20 and
+            self.closed_subpath_count >= 300 and
+            self.closed_subpath_count >= self.non_ws_glyph_count * 25)
+        {
+            return .vector_outlined_text;
         }
+
         if (img_cov >= 0.50 and self.non_ws_glyph_count < 50) {
-            return .hybrid_partial_scan;
+            var text_mask: [4]u64 = .{ 0, 0, 0, 0 };
+            var text_in_img_y0: f64 = std.math.inf(f64);
+            var text_in_img_y1: f64 = -std.math.inf(f64);
+            for (self.glyphs) |q| {
+                if ((q.flags & GlyphFlags.bit_whitespace) != 0) continue;
+                const fs: f64 = if (q.font_size > 0.5) q.font_size else 12.0;
+                const pad_x = 0.35 * fs;
+                const pad_y = 0.15 * fs;
+                const gr = state.Rect{
+                    .x0 = @as(f64, @min(q.bbox[0], q.bbox[2])) - pad_x,
+                    .y0 = @as(f64, @min(q.bbox[1], q.bbox[3])) - pad_y,
+                    .x1 = @as(f64, @max(q.bbox[0], q.bbox[2])) + pad_x,
+                    .y1 = @as(f64, @max(q.bbox[1], q.bbox[3])) + pad_y,
+                };
+                const gm = rectToGridMask(page_box, gr);
+                var overlaps_img = false;
+                for (0..4) |w| {
+                    text_mask[w] |= gm[w];
+                    if ((gm[w] & img_mask[w]) != 0) overlaps_img = true;
+                }
+                if (overlaps_img) {
+                    const gy0: f64 = @min(q.bbox[1], q.bbox[3]);
+                    const gy1: f64 = @max(q.bbox[1], q.bbox[3]);
+                    if (gy0 < text_in_img_y0) text_in_img_y0 = gy0;
+                    if (gy1 > text_in_img_y1) text_in_img_y1 = gy1;
+                }
+            }
+            var uncovered_mask: [4]u64 = undefined;
+            var overlaid_mask: [4]u64 = undefined;
+            for (0..4) |w| {
+                uncovered_mask[w] = img_mask[w] & ~text_mask[w];
+                overlaid_mask[w] = img_mask[w] & text_mask[w];
+            }
+            const uncovered_cov = @as(f64, @floatFromInt(popCount256(uncovered_mask))) / 256.0;
+            const overlaid_ratio = if (img_cells > 0)
+                @as(f64, @floatFromInt(popCount256(overlaid_mask))) / @as(f64, @floatFromInt(img_cells))
+            else
+                0.0;
+            const img_h = @max(img_union_y1 - img_union_y0, 1.0);
+            const text_span_ratio = if (text_in_img_y1 > text_in_img_y0)
+                (text_in_img_y1 - text_in_img_y0) / img_h
+            else
+                0.0;
+
+            const is_wallpaper_with_body_text = (overlaid_ratio >= 0.20) or
+                (text_span_ratio >= 0.30 and (overlaid_ratio >= 0.08 or self.non_ws_glyph_count >= 24));
+            if (uncovered_cov >= 0.45 and !is_wallpaper_with_body_text) {
+                return .hybrid_partial_scan;
+            }
         }
         return .born_digital;
     }
@@ -257,13 +346,15 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
     return struct {
         const Self = @This();
 
-        pub const recent_ring_size: usize = 16;
+        pub const recent_ring_size: usize = 128;
         pub const max_stream_stack: usize = 24;
         const initial_utf8_cap: usize = 512;
 
         arena: std.mem.Allocator,
         resolver: Resolver,
+        raw_crop_box: state.Rect,
         crop_box: state.Rect,
+        rotate_deg: u16 = 0,
 
         // Flat arena-backed chunked collectors (zero realloc copies during execution;
         // single-chunk pages return zero-copy in `finish()`, multi-chunk pages flatten once).
@@ -278,6 +369,7 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
         stream_stack_depth: usize = 0,
         pending_form_ref: ?core.ObjRef = null,
         pending_image_ref: ?core.ObjRef = null,
+        pending_image_dims: [2]u32 = .{ 0, 0 },
 
         // Compact index + L1-hot SoA coordinate ring referencing recent non-ws glyphs
         // in `self.glyphs` for SIMD-accelerated zero-copy pseudo-bold duplicate detection.
@@ -295,10 +387,52 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
         closed_subpath_count: u32 = 0,
 
         pub fn init(arena: std.mem.Allocator, resolver: Resolver, crop_box: state.Rect) Self {
+            return initRotated(arena, resolver, crop_box, 0);
+        }
+
+        pub fn initRotated(arena: std.mem.Allocator, resolver: Resolver, raw_crop_box: state.Rect, rotate_deg: i16) Self {
+            const rot: u16 = if (raw_crop_box.isEmpty()) 0 else normalizeRotation(rotate_deg);
+            const upright_box: state.Rect = switch (rot) {
+                90, 270 => .{ .x0 = 0.0, .y0 = 0.0, .x1 = raw_crop_box.height(), .y1 = raw_crop_box.width() },
+                180 => .{ .x0 = 0.0, .y0 = 0.0, .x1 = raw_crop_box.width(), .y1 = raw_crop_box.height() },
+                else => raw_crop_box,
+            };
             return .{
                 .arena = arena,
                 .resolver = resolver,
-                .crop_box = crop_box,
+                .raw_crop_box = raw_crop_box,
+                .crop_box = upright_box,
+                .rotate_deg = rot,
+            };
+        }
+
+        inline fn transformPoint(self: *const Self, x: f32, y: f32) [2]f32 {
+            return switch (self.rotate_deg) {
+                90 => .{
+                    y - @as(f32, @floatCast(self.raw_crop_box.y0)),
+                    @as(f32, @floatCast(self.raw_crop_box.x1)) - x,
+                },
+                180 => .{
+                    @as(f32, @floatCast(self.raw_crop_box.x1)) - x,
+                    @as(f32, @floatCast(self.raw_crop_box.y1)) - y,
+                },
+                270 => .{
+                    @as(f32, @floatCast(self.raw_crop_box.y1)) - y,
+                    x - @as(f32, @floatCast(self.raw_crop_box.x0)),
+                },
+                else => .{ x, y },
+            };
+        }
+
+        inline fn transformBbox(self: *const Self, b: [4]f32) [4]f32 {
+            if (self.rotate_deg == 0) return b;
+            const p0 = self.transformPoint(b[0], b[1]);
+            const p1 = self.transformPoint(b[2], b[3]);
+            return .{
+                @min(p0[0], p1[0]),
+                @min(p0[1], p1[1]),
+                @max(p0[0], p1[0]),
+                @max(p0[1], p1[1]),
             };
         }
 
@@ -331,8 +465,18 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
             return self.resolver.lookupPropertyActualText(prop_name);
         }
 
+        pub fn lookupMcidActualText(self: *Self, mcid: i64) ?[]const u8 {
+            if (!has_resolver) return null;
+            const ResolverChild = comptime resolverTargetType(Resolver);
+            if (@hasDecl(ResolverChild, "lookupMcidActualText")) {
+                return self.resolver.lookupMcidActualText(mcid);
+            }
+            return null;
+        }
+
         pub fn resolveXObject(self: *Self, name: []const u8) anyerror!content.XObjectKind {
             self.pending_image_ref = null;
+            self.pending_image_dims = .{ 0, 0 };
             self.pending_form_ref = null;
             if (!has_resolver) return .none;
 
@@ -343,6 +487,9 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
                     const ResolverChild = comptime resolverTargetType(Resolver);
                     if (@hasDecl(ResolverChild, "lastImageObjRef")) {
                         self.pending_image_ref = self.resolver.lastImageObjRef();
+                    }
+                    if (@hasDecl(ResolverChild, "lastImageDims")) {
+                        self.pending_image_dims = self.resolver.lastImageDims();
                     }
                 },
                 .form => |form| {
@@ -378,13 +525,24 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
             }
         }
 
-        pub fn onGlyph(self: *Self, ev: content.GlyphEvent) anyerror!void {
+        pub fn onGlyph(self: *Self, ev_in: content.GlyphEvent) anyerror!void {
             try self.checkResolverOom();
             // 1. Skip clipped, off-visible-box, empty, or NUL glyphs (matching ExtractSink).
-            if (ev.clipped) return;
-            if (!self.crop_box.isEmpty() and isGlyphOutsideVisibleBox(self.crop_box, ev.bbox)) return;
-            if (ev.utf8.len == 0) return;
-            if (ev.utf8.len == 1 and ev.utf8[0] == 0) return;
+            if (ev_in.clipped) return;
+            if (!self.raw_crop_box.isEmpty() and isGlyphOutsideVisibleBox(self.raw_crop_box, ev_in.bbox)) return;
+            if (ev_in.utf8.len == 0) return;
+            if (ev_in.utf8.len == 1 and ev_in.utf8[0] == 0) return;
+
+            var ev = ev_in;
+            if (self.rotate_deg != 0) {
+                const orig = self.transformPoint(ev_in.origin_x, ev_in.origin_y);
+                const endp = self.transformPoint(ev_in.end_x, ev_in.end_y);
+                ev.bbox = self.transformBbox(ev_in.bbox);
+                ev.origin_x = orig[0];
+                ev.origin_y = orig[1];
+                ev.end_x = endp[0];
+                ev.end_y = endp[1];
+            }
 
             const is_ws = isAllAsciiOrUnicodeSpace(ev.utf8);
 
@@ -402,6 +560,7 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
             self.utf8_bytes.appendSliceAssumeCapacity(ev.utf8[0..take_len]);
 
             const is_pua = !is_ws and isPrivateUseArea(ev.utf8);
+            const is_bad = !is_ws and (ev.unmapped or is_pua or isGarbledControlOrNonChar(ev.utf8));
             const flags = GlyphFlags{
                 .unmapped = ev.unmapped,
                 .stroked = isStrokedRenderMode(ev.render_mode),
@@ -432,7 +591,7 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
                 if (ev.unmapped) {
                     self.unmapped_glyph_count +|= 1;
                 }
-                if (ev.unmapped or is_pua) {
+                if (is_bad) {
                     self.unmapped_or_pua_count +|= 1;
                 }
                 if (take_len <= 16) {
@@ -448,26 +607,61 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
         }
 
         pub fn onRule(self: *Self, seg: state.RuleSeg) anyerror!void {
-            const thickness: f32 = if (seg.is_horizontal)
-                @abs(seg.y1 - seg.y0)
+            if (self.rotate_deg == 0) {
+                const thickness: f32 = if (seg.is_horizontal)
+                    @abs(seg.y1 - seg.y0)
+                else
+                    @abs(seg.x1 - seg.x0);
+                try self.rules.append(self.arena, .{
+                    .x0 = seg.x0,
+                    .y0 = seg.y0,
+                    .x1 = seg.x1,
+                    .y1 = seg.y1,
+                    .thickness = thickness,
+                    .is_horizontal = seg.is_horizontal,
+                });
+                return;
+            }
+
+            const p0 = self.transformPoint(seg.x0, seg.y0);
+            const p1 = self.transformPoint(seg.x1, seg.y1);
+            const is_horiz = if (self.rotate_deg == 90 or self.rotate_deg == 270)
+                !seg.is_horizontal
             else
-                @abs(seg.x1 - seg.x0);
-            try self.rules.append(self.arena, .{
-                .x0 = seg.x0,
-                .y0 = seg.y0,
-                .x1 = seg.x1,
-                .y1 = seg.y1,
-                .thickness = thickness,
-                .is_horizontal = seg.is_horizontal,
-            });
+                seg.is_horizontal;
+            if (is_horiz) {
+                try self.rules.append(self.arena, .{
+                    .x0 = @min(p0[0], p1[0]),
+                    .y0 = p0[1],
+                    .x1 = @max(p0[0], p1[0]),
+                    .y1 = p1[1],
+                    .thickness = @abs(p1[1] - p0[1]),
+                    .is_horizontal = true,
+                });
+            } else {
+                try self.rules.append(self.arena, .{
+                    .x0 = p0[0],
+                    .y0 = @min(p0[1], p1[1]),
+                    .x1 = p1[0],
+                    .y1 = @max(p0[1], p1[1]),
+                    .thickness = @abs(p1[0] - p0[0]),
+                    .is_horizontal = false,
+                });
+            }
         }
 
         pub fn onImage(self: *Self, box: state.ImageBox) anyerror!void {
             const ref = self.pending_image_ref;
+            const dims = self.pending_image_dims;
             self.pending_image_ref = null;
+            self.pending_image_dims = .{ 0, 0 };
+            const pw = if (box.pixel_width > 0) box.pixel_width else dims[0];
+            const ph = if (box.pixel_height > 0) box.pixel_height else dims[1];
             try self.images.append(self.arena, .{
-                .bbox = box.bbox,
+                .bbox = self.transformBbox(box.bbox),
                 .xobj_ref = ref,
+                .pixel_width = pw,
+                .pixel_height = ph,
             });
         }
 
@@ -496,32 +690,33 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
             const fs: f32 = if (ev.font_size > 0.1) ev.font_size else 12.0;
             const max_disp: f32 = 0.15 * fs;
 
-            const Vec = @Vector(recent_ring_size, f32);
-            const vx: Vec = self.recent_x;
-            const vy: Vec = self.recent_y;
+            const lane_len = 16;
+            const Vec = @Vector(lane_len, f32);
             const ex: Vec = @splat(ev.origin_x);
             const ey: Vec = @splat(ev.origin_y);
             const md: Vec = @splat(max_disp);
-
-            const close_x = @abs(ex - vx) < md;
-            const close_y = @abs(ey - vy) < md;
-            var mask: u16 = @bitCast(close_x & close_y);
-            if (mask == 0) return false;
-
             const utf8_pool = self.utf8_bytes.items;
-            while (mask != 0) {
-                const i: usize = @ctz(mask);
-                mask &= mask - 1;
-                if (i >= self.recent_len) continue;
-                const prev = self.glyphs.at(self.recent_indices[i]);
-                if (prev.utf8_len != ev.utf8.len) continue;
-                if (!std.mem.eql(u8, prev.utf8Slice(utf8_pool), ev.utf8)) continue;
 
-                const dx = @abs(ev.origin_x - prev.origin_x);
-                const dy = @abs(ev.origin_y - prev.origin_y);
-                const overlap = bboxOverlapRatio(prev.bbox, ev.bbox);
-                if (overlap >= 0.85 or (dx < 0.06 * fs and dy < 0.06 * fs)) {
-                    return true;
+            var base: usize = 0;
+            while (base < self.recent_len) : (base += lane_len) {
+                const vx: Vec = self.recent_x[base..][0..lane_len].*;
+                const vy: Vec = self.recent_y[base..][0..lane_len].*;
+                var mask: u16 = @bitCast((@abs(ex - vx) < md) & (@abs(ey - vy) < md));
+                while (mask != 0) {
+                    const bit: usize = @ctz(mask);
+                    mask &= mask - 1;
+                    const i = base + bit;
+                    if (i >= self.recent_len) break;
+                    const prev = self.glyphs.at(self.recent_indices[i]);
+                    if (prev.utf8_len != ev.utf8.len) continue;
+                    if (!std.mem.eql(u8, prev.utf8Slice(utf8_pool), ev.utf8)) continue;
+
+                    const dx = @abs(ev.origin_x - prev.origin_x);
+                    const dy = @abs(ev.origin_y - prev.origin_y);
+                    const overlap = bboxOverlapRatio(prev.bbox, ev.bbox);
+                    if (overlap >= 0.85 or (dx < 0.06 * fs and dy < 0.06 * fs)) {
+                        return true;
+                    }
                 }
             }
             return false;
@@ -663,12 +858,66 @@ fn isAllAsciiOrUnicodeSpace(utf8: []const u8) bool {
     return true;
 }
 
+fn popCount256(mask: [4]u64) u32 {
+    var sum: u32 = 0;
+    for (mask) |w| sum += @popCount(w);
+    return sum;
+}
+
+fn rectToGridMask(page_box: state.Rect, r: state.Rect) [4]u64 {
+    var out: [4]u64 = .{ 0, 0, 0, 0 };
+    const pw = page_box.width();
+    const ph = page_box.height();
+    if (pw <= 1e-6 or ph <= 1e-6) return out;
+    const clamped = r.intersect(page_box);
+    if (clamped.isEmpty()) return out;
+
+    const fx0 = std.math.clamp((clamped.x0 - page_box.x0) / pw * 16.0, 0.0, 16.0);
+    const fx1 = std.math.clamp((clamped.x1 - page_box.x0) / pw * 16.0, 0.0, 16.0);
+    const fy0 = std.math.clamp((clamped.y0 - page_box.y0) / ph * 16.0, 0.0, 16.0);
+    const fy1 = std.math.clamp((clamped.y1 - page_box.y0) / ph * 16.0, 0.0, 16.0);
+
+    const cx0: usize = @min(@as(usize, @intFromFloat(@floor(fx0))), 15);
+    const cx1: usize = @min(@as(usize, @intFromFloat(@ceil(fx1))), 16);
+    const cy0: usize = @min(@as(usize, @intFromFloat(@floor(fy0))), 15);
+    const cy1: usize = @min(@as(usize, @intFromFloat(@ceil(fy1))), 16);
+
+    var row = cy0;
+    while (row < cy1) : (row += 1) {
+        const cell_y0 = @as(f64, @floatFromInt(row));
+        const cell_y1 = cell_y0 + 1.0;
+        if (@min(fy1, cell_y1) - @max(fy0, cell_y0) < 0.35) continue;
+        var col = cx0;
+        while (col < cx1) : (col += 1) {
+            const cell_x0 = @as(f64, @floatFromInt(col));
+            const cell_x1 = cell_x0 + 1.0;
+            if (@min(fx1, cell_x1) - @max(fx0, cell_x0) < 0.35) continue;
+            const bit_idx = row * 16 + col;
+            out[bit_idx >> 6] |= (@as(u64, 1) << @as(u6, @intCast(bit_idx & 63)));
+        }
+    }
+    return out;
+}
+
 fn isPrivateUseArea(utf8: []const u8) bool {
     if (utf8.len == 0 or utf8[0] < 0x80) return false;
     const len = std.unicode.utf8ByteSequenceLength(utf8[0]) catch return false;
     if (len > utf8.len) return false;
     const cp = std.unicode.utf8Decode(utf8[0..len]) catch return false;
     return (cp >= 0xE000 and cp <= 0xF8FF) or (cp >= 0xF0000 and cp <= 0x10FFFD) or cp == 0xFFFD;
+}
+
+fn isGarbledControlOrNonChar(utf8: []const u8) bool {
+    var i: usize = 0;
+    while (i < utf8.len) {
+        const len = std.unicode.utf8ByteSequenceLength(utf8[i]) catch return true;
+        if (i + len > utf8.len) return true;
+        const cp = std.unicode.utf8Decode(utf8[i .. i + len]) catch return true;
+        if (cp < 0x20 or (cp >= 0x7F and cp <= 0x9F)) return true;
+        if (cp == 0xFFFD or (cp & 0xFFFE) == 0xFFFE or (cp >= 0xFDD0 and cp <= 0xFDEF)) return true;
+        i += len;
+    }
+    return false;
 }
 
 // =============================================================================
@@ -1074,4 +1323,54 @@ test "PageTape multi-chunk flattening preserves exact order and zero leaks above
     defer out.deinit(std.testing.allocator);
     try t.emitTextBody(std.testing.allocator, &out);
     try std.testing.expectEqualStrings(&expected, out.items);
+}
+
+test "Regression: PageTapeBuilder deduplicates >16-char fake-bold lines and triages <10 garbled glyphs and vector outlines" {
+    var scratch = core.PageScratch.init(std.testing.allocator, null);
+    defer scratch.deinit();
+
+    var b = StandaloneTapeBuilder.init(scratch.allocator(), {}, .{ .x0 = 0, .y0 = 0, .x1 = 612, .y1 = 792 });
+    const heading = "Chapter2SoumuMinistryDigitalStrategy40Ch";
+    for (0..2) |pass| {
+        const dx: f32 = if (pass == 1) 0.2 else 0.0;
+        for (heading, 0..) |ch, idx| {
+            const x: f32 = 72.0 + @as(f32, @floatFromInt(idx)) * 7.0 + dx;
+            const buf = [1]u8{ch};
+            try b.onGlyph(.{
+                .utf8 = &buf,
+                .code = ch,
+                .cid = ch,
+                .bbox = .{ x, 700.0, x + 6.5, 712.0 },
+                .origin_x = x,
+                .origin_y = 700.0,
+                .end_x = x + 7.0,
+                .end_y = 700.0,
+                .font_size = 12.0,
+                .space_width = 3.0,
+                .writing_mode = .horizontal,
+                .unmapped = false,
+                .render_mode = 0,
+                .clipped = false,
+            });
+        }
+    }
+    const tape = try b.finish();
+    try std.testing.expectEqual(heading.len, tape.glyphs.len);
+
+    // <10 garbled non-ws glyphs (e.g. 4 unmapped glyphs) must classify as .garbled_encoding.
+    const t_garbled = PageTape{
+        .crop_box = .{ .x0 = 0, .y0 = 0, .x1 = 612, .y1 = 792 },
+        .non_ws_glyph_count = 4,
+        .unmapped_glyph_count = 4,
+        .unmapped_or_pua_count = 4,
+    };
+    try std.testing.expectEqual(core.PageTriage.garbled_encoding, t_garbled.computeTriage());
+
+    // >= 300 closed subpaths with a tiny 3-char label must classify as .vector_outlined_text.
+    const t_vec = PageTape{
+        .crop_box = .{ .x0 = 0, .y0 = 0, .x1 = 612, .y1 = 792 },
+        .closed_subpath_count = 350,
+        .non_ws_glyph_count = 3,
+    };
+    try std.testing.expectEqual(core.PageTriage.vector_outlined_text, t_vec.computeTriage());
 }

@@ -218,6 +218,12 @@ pub fn Executor(comptime Sink: type) type {
                     },
                 }
             }
+
+            if (self.xobject_depth == 0) {
+                while (self.mc.pop()) |frame| {
+                    try self.emitActualTextFrame(frame);
+                }
+            }
         }
 
         fn dispatchOp(self: *Self, op_str: []const u8, ops: []const Operand, tok: *Tokenizer) anyerror!void {
@@ -369,6 +375,7 @@ pub fn Executor(comptime Sink: type) type {
                     if (ops.len >= 2) {
                         const prop_op = ops[ops.len - 1];
                         if (prop_op.asDict()) |pairs| {
+                            var found_mcid: ?i64 = null;
                             for (pairs) |pair| {
                                 if (std.mem.eql(u8, pair.key, "ActualText")) {
                                     if (pair.val.asString()) |raw_at| {
@@ -376,6 +383,18 @@ pub fn Executor(comptime Sink: type) type {
                                         frame.actual_text_utf8 = try decodePdfTextString(self.allocator, raw_at);
                                     }
                                     break;
+                                } else if (std.mem.eql(u8, pair.key, "MCID")) {
+                                    found_mcid = pair.val.asInt();
+                                }
+                            }
+                            if (!frame.has_actual_text and @hasDecl(Sink, "lookupMcidActualText")) {
+                                if (found_mcid) |mcid| {
+                                    if (mcid >= 0) {
+                                        if (self.sink.lookupMcidActualText(mcid)) |raw_at| {
+                                            frame.has_actual_text = true;
+                                            frame.actual_text_utf8 = try decodePdfTextString(self.allocator, raw_at);
+                                        }
+                                    }
                                 }
                             }
                         } else if (prop_op.asName()) |prop_name| {
@@ -389,37 +408,7 @@ pub fn Executor(comptime Sink: type) type {
                 },
                 packOp("EMC") => {
                     if (self.mc.pop()) |frame| {
-                        // If an ActualText marked-content block wrapped non-text graphics (e.g. vector outlines)
-                        // and was never emitted during a text operator, emit it at EMC if non-empty.
-                        if (frame.has_actual_text and !frame.emitted and frame.actual_text_utf8.len > 0) {
-                            const gs = &self.states.current;
-                            const trm = if (self.tm.in_text) self.tm.renderingMatrix(gs) else gs.ctm;
-                            const origin = trm.transformPoint(0.0, 0.0);
-                            const fs: f64 = if (gs.font_size != 0.0) @abs(trm.scaleY()) else 12.0;
-                            const glyph_rect = Rect{
-                                .x0 = origin[0],
-                                .y0 = origin[1],
-                                .x1 = origin[0] + fs * 0.5,
-                                .y1 = origin[1] + fs,
-                            };
-                            try self.sink.onGlyph(.{
-                                .utf8 = frame.actual_text_utf8,
-                                .code = 0,
-                                .cid = 0,
-                                .bbox = glyph_rect.toF32Array(),
-                                .origin_x = @floatCast(origin[0]),
-                                .origin_y = @floatCast(origin[1]),
-                                .end_x = @floatCast(origin[0] + fs * 0.5),
-                                .end_y = @floatCast(origin[1]),
-                                .font_size = @floatCast(fs),
-                                .space_width = @floatCast(fs * 0.25),
-                                .writing_mode = .horizontal,
-                                .unmapped = false,
-                                .render_mode = gs.render_mode,
-                                .clipped = gs.clip.isClipped(glyph_rect),
-                                .is_actual_text = true,
-                            });
-                        }
+                        try self.emitActualTextFrame(frame);
                     }
                 },
 
@@ -434,7 +423,7 @@ pub fn Executor(comptime Sink: type) type {
 
                 // Inline image skipping + ImageBox recording
                 packOp("BI") => {
-                    try tok.skipInlineImage();
+                    const dims = try tok.skipInlineImageWithDims();
                     const img_rect = self.states.current.ctm.transformRect(.{
                         .x0 = 0.0,
                         .y0 = 0.0,
@@ -442,7 +431,12 @@ pub fn Executor(comptime Sink: type) type {
                         .y1 = 1.0,
                     });
                     if (!img_rect.isEmpty()) {
-                        try self.sink.onImage(.{ .bbox = img_rect.toF32Array() });
+                        self.recordActualTextGraphicRect(img_rect);
+                        try self.sink.onImage(.{
+                            .bbox = img_rect.toF32Array(),
+                            .pixel_width = dims[0],
+                            .pixel_height = dims[1],
+                        });
                     }
                 },
 
@@ -509,26 +503,127 @@ pub fn Executor(comptime Sink: type) type {
                 },
 
                 // Path-painting operators
-                packOp("S"), packOp("f"), packOp("F"), packOp("f*"), packOp("B"), packOp("B*") => {
-                    try self.finishPath(true, false);
+                packOp("S"), packOp("B"), packOp("B*") => {
+                    try self.finishPath(true, true, false);
+                },
+                packOp("f"), packOp("F"), packOp("f*") => {
+                    try self.finishPath(true, false, false);
                 },
                 packOp("s"), packOp("b"), packOp("b*") => {
-                    try self.finishPath(true, true);
+                    try self.finishPath(true, true, true);
                 },
                 packOp("n") => {
-                    try self.finishPath(false, false);
+                    try self.finishPath(false, false, false);
                 },
 
                 else => {},
             }
         }
 
-        fn finishPath(self: *Self, painted: bool, close_first: bool) anyerror!void {
+        fn recordActualTextGraphicRect(self: *Self, r: Rect) void {
+            if (r.isEmpty()) return;
+            if (self.mc.activeActualText()) |af| {
+                if (!af.has_graphic_bbox) {
+                    af.graphic_bbox = r;
+                    af.has_graphic_bbox = true;
+                } else {
+                    af.graphic_bbox.extendRect(r);
+                }
+                if (!self.states.current.clip.isClipped(r)) {
+                    af.any_unclipped_graphic = true;
+                }
+            }
+        }
+
+        fn emitActualTextFrame(self: *Self, frame: MarkedContentStack.Frame) anyerror!void {
+            if (!frame.has_actual_text or frame.emitted or frame.actual_text_utf8.len == 0) return;
+
+            if (frame.has_glyph_geom) {
+                try self.sink.onGlyph(.{
+                    .utf8 = frame.actual_text_utf8,
+                    .code = frame.code,
+                    .cid = frame.cid,
+                    .bbox = frame.glyph_bbox.toF32Array(),
+                    .origin_x = frame.origin_x,
+                    .origin_y = frame.origin_y,
+                    .end_x = frame.end_x,
+                    .end_y = frame.end_y,
+                    .font_size = frame.font_size,
+                    .space_width = frame.space_width,
+                    .writing_mode = if (frame.writing_mode == 1) .vertical else .horizontal,
+                    .unmapped = false,
+                    .render_mode = frame.render_mode,
+                    .clipped = !frame.any_unclipped_glyph,
+                    .is_actual_text = true,
+                });
+                return;
+            }
+
+            if (frame.has_graphic_bbox) {
+                const r = frame.graphic_bbox;
+                const h = @max(r.height(), 1.0);
+                const fs: f32 = @floatCast(std.math.clamp(h * 0.75, 8.0, 12.0));
+                try self.sink.onGlyph(.{
+                    .utf8 = frame.actual_text_utf8,
+                    .code = 0,
+                    .cid = 0,
+                    .bbox = r.toF32Array(),
+                    .origin_x = @floatCast(r.x0),
+                    .origin_y = @floatCast(r.y0),
+                    .end_x = @floatCast(r.x1),
+                    .end_y = @floatCast(r.y0),
+                    .font_size = fs,
+                    .space_width = fs * 0.25,
+                    .writing_mode = .horizontal,
+                    .unmapped = false,
+                    .render_mode = self.states.current.render_mode,
+                    .clipped = !frame.any_unclipped_graphic,
+                    .is_actual_text = true,
+                });
+                return;
+            }
+
+            const gs = &self.states.current;
+            const trm = if (self.tm.in_text) self.tm.renderingMatrix(gs) else gs.ctm;
+            const origin = trm.transformPoint(0.0, 0.0);
+            const fs: f64 = if (gs.font_size != 0.0) @abs(trm.scaleY()) else 12.0;
+            const glyph_rect = Rect{
+                .x0 = origin[0],
+                .y0 = origin[1],
+                .x1 = origin[0] + fs * 0.5,
+                .y1 = origin[1] + fs,
+            };
+            try self.sink.onGlyph(.{
+                .utf8 = frame.actual_text_utf8,
+                .code = 0,
+                .cid = 0,
+                .bbox = glyph_rect.toF32Array(),
+                .origin_x = @floatCast(origin[0]),
+                .origin_y = @floatCast(origin[1]),
+                .end_x = @floatCast(origin[0] + fs * 0.5),
+                .end_y = @floatCast(origin[1]),
+                .font_size = @floatCast(fs),
+                .space_width = @floatCast(fs * 0.25),
+                .writing_mode = .horizontal,
+                .unmapped = false,
+                .render_mode = gs.render_mode,
+                .clipped = gs.clip.isClipped(glyph_rect),
+                .is_actual_text = true,
+            });
+        }
+
+        fn finishPath(self: *Self, painted: bool, is_stroked: bool, close_first: bool) anyerror!void {
             if (close_first) {
                 self.path.closeSubpath();
+            } else if (painted and !is_stroked and self.path.has_subpath) {
+                self.path.markWideSubpathStrokeOnly();
             }
             if (painted) {
+                if (self.path.has_points) {
+                    self.recordActualTextGraphicRect(self.path.path_bbox);
+                }
                 for (self.path.rules()) |seg| {
+                    if (!is_stroked and seg.stroke_only) continue;
                     try self.sink.onRule(seg);
                 }
                 if (self.path.small_closed_subpaths > 0) {
@@ -553,6 +648,7 @@ pub fn Executor(comptime Sink: type) type {
                         .y1 = 1.0,
                     });
                     if (!img_rect.isEmpty()) {
+                        self.recordActualTextGraphicRect(img_rect);
                         try self.sink.onImage(.{ .bbox = img_rect.toF32Array() });
                     }
                 },
@@ -675,28 +771,31 @@ pub fn Executor(comptime Sink: type) type {
                 const clipped = gs.clip.isClipped(glyph_rect);
 
                 if (actual_frame) |af| {
-                    if (!af.emitted) {
-                        af.emitted = true;
-                        if (af.actual_text_utf8.len > 0) {
-                            try self.sink.onGlyph(.{
-                                .utf8 = af.actual_text_utf8,
-                                .code = g.code,
-                                .cid = g.cid,
-                                .bbox = glyph_rect.toF32Array(),
-                                .origin_x = @floatCast(origin[0]),
-                                .origin_y = @floatCast(origin[1]),
-                                .end_x = @floatCast(end_pt[0]),
-                                .end_y = @floatCast(end_pt[1]),
-                                .font_size = @floatCast(effective_fs),
-                                .space_width = @floatCast(space_w_page),
-                                .writing_mode = fm.writing_mode,
-                                .unmapped = false,
-                                .render_mode = gs.render_mode,
-                                .clipped = clipped,
-                                .is_actual_text = true,
-                            });
+                    if (!af.has_glyph_geom) {
+                        af.has_glyph_geom = true;
+                        af.glyph_bbox = glyph_rect;
+                        af.origin_x = @floatCast(origin[0]);
+                        af.origin_y = @floatCast(origin[1]);
+                        af.end_x = @floatCast(end_pt[0]);
+                        af.end_y = @floatCast(end_pt[1]);
+                        af.font_size = @floatCast(effective_fs);
+                        af.space_width = @floatCast(space_w_page);
+                        af.writing_mode = @intFromEnum(fm.writing_mode);
+                        af.code = g.code;
+                        af.cid = g.cid;
+                        af.render_mode = gs.render_mode;
+                    } else {
+                        af.glyph_bbox.extendRect(glyph_rect);
+                        af.end_x = @floatCast(end_pt[0]);
+                        af.end_y = @floatCast(end_pt[1]);
+                        if (@as(f32, @floatCast(effective_fs)) > af.font_size) {
+                            af.font_size = @floatCast(effective_fs);
+                        }
+                        if (@as(f32, @floatCast(space_w_page)) > af.space_width) {
+                            af.space_width = @floatCast(space_w_page);
                         }
                     }
+                    if (!clipped) af.any_unclipped_glyph = true;
                     continue;
                 }
 
@@ -897,4 +996,37 @@ test "Executor handles ClipBBox culling, Form XObject recursion with cycle guard
     try std.testing.expectApproxEqAbs(@as(f32, 210.0), sink.images.items[0].bbox[2], 0.01);
     try std.testing.expect(sink.rules.items.len >= 1);
     try std.testing.expect(sink.rules.items[0].is_horizontal);
+}
+
+test "Regression: fill-only wide rects do not emit fake rules and vector BDC ActualText uses enclosed bbox" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var sink = TestSink{ .allocator = std.testing.allocator };
+    defer sink.deinit();
+
+    var exec = Executor(TestSink).init(arena.allocator(), &sink);
+    defer exec.deinit();
+
+    // 1. Wide fill-only rect (bar chart bar) -> 0 rules
+    // 2. Thin fill-only rect (table rule) -> 1 horizontal rule
+    // 3. Wide stroked rect -> 4 border rules
+    // 4. Clipped vector-outlined BDC /ActualText outside BT..ET -> uses enclosed path bbox [100,700..220,720], NOT clipped out!
+    const stream =
+        \\10 500 80 40 re f
+        \\10 600 80 1 re f
+        \\10 300 80 40 re S
+        \\q 50 650 500 120 re W n
+        \\/Span << /ActualText (OutlinedLogoText) >> BDC
+        \\100 700 120 20 re f
+        \\EMC
+        \\Q
+    ;
+    try exec.execute(stream);
+
+    try std.testing.expectEqual(@as(usize, 5), sink.rules.items.len);
+    try std.testing.expectEqualStrings("OutlinedLogoText", sink.glyphs.items);
+    try std.testing.expectEqual(@as(usize, 0), sink.clipped_count);
+    try std.testing.expectApproxEqAbs(@as(f32, 100.0), sink.glyph_positions.items[0][0], 0.5);
+    try std.testing.expectApproxEqAbs(@as(f32, 700.0), sink.glyph_positions.items[0][1], 0.5);
 }

@@ -986,7 +986,6 @@ pub const PageTriage = enum(u8) {
     hybrid_partial_scan, // Born-digital text mixed with large scanned image regions; needs_ocr = true
 };
 
-/// Flattened immutable per-page metadata produced during `Document.open`.
 /// Normalizes a PDF `/Rotate` integer to `{0, 90, 180, 270}` per ISO 32000-1 §7.7.3.3.
 pub fn normalizeRotate(raw: i64) u16 {
     return switch (@mod(raw, 360)) {
@@ -1032,7 +1031,7 @@ pub fn resolveFilterDict(
     if (!nf and !np) return dict;
 
     var step_budget: usize = max_filter_resolve_steps;
-    const empty_anc: [16]u32 = @splat(0);
+    const empty_anc: [32]u64 = @splat(0);
     const copy = try arena.alloc(DictEntry, dict.entries.len);
     @memcpy(copy, dict.entries);
     for (copy) |*e| {
@@ -1048,7 +1047,7 @@ fn resolveFilterValWith(
     ctx: anytype,
     val: Value,
     container_depth: u8,
-    ancestors: [16]u32,
+    ancestors: [32]u64,
     anc_len: u8,
     step_budget: *usize,
 ) !Value {
@@ -1086,6 +1085,7 @@ fn resolveFilterValWith(
     };
 }
 
+/// Flattened immutable per-page metadata produced during `Document.open`.
 pub const PageMeta = struct {
     ref: ObjRef,
     index: PageIndex,

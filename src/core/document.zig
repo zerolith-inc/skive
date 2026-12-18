@@ -588,27 +588,27 @@ pub const Document = struct {
                 c: @This(),
                 val: Value,
                 container_depth: u8,
-                chain_anc: *[16]u32,
+                chain_anc: *[32]u64,
                 chain_len: *u8,
             ) anyerror!Value {
                 if (val != .indirect) return val;
                 var branch_vis = try cloneVisitedSet(c.scratch.backing_allocator, c.outer_visited);
                 defer branch_vis.deinit(c.scratch.backing_allocator);
-                for (chain_anc[0..chain_len.*]) |anc_num| {
-                    _ = try branch_vis.insert(c.scratch.backing_allocator, ObjRef.init(anc_num, 0).toKey());
+                for (chain_anc[0..chain_len.*]) |anc_key| {
+                    _ = try branch_vis.insert(c.scratch.backing_allocator, anc_key);
                 }
                 var cur = val;
                 var cur_depth = c.base_depth + 1 + container_depth;
                 while (cur == .indirect) {
                     if (cur_depth >= c.doc.max_tree_depth) return error.MaxDepthExceeded;
                     const ref = cur.indirect;
-                    if (!try branch_vis.insert(c.scratch.backing_allocator, ref.toKey())) {
+                    const key = ref.toKey();
+                    if (!try branch_vis.insert(c.scratch.backing_allocator, key)) {
                         return error.CyclicReference;
                     }
-                    if (chain_len.* < chain_anc.len) {
-                        chain_anc[chain_len.*] = ref.num;
-                        chain_len.* += 1;
-                    }
+                    if (chain_len.* >= chain_anc.len) return error.MaxDepthExceeded;
+                    chain_anc[chain_len.*] = key;
+                    chain_len.* += 1;
                     cur = try c.doc.resolveObjectInternal(c.scratch, c.names, ref, cur_depth + 1, &branch_vis);
                     cur_depth += 1;
                 }

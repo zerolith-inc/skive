@@ -221,14 +221,24 @@ pub const CMap = struct {
         if (base.is_identity) {
             self.is_identity = true;
         }
-        if ((self.codespaces.len == 0 or self.codespaces.ptr == (&identity_codespaces).ptr) and base.codespaces.len > 0) {
-            if (self.codespaces.len > 0 and self.codespaces.ptr != (&identity_codespaces).ptr) {
+        if (base.codespaces.len > 0) {
+            if (self.codespaces.len == 0 or self.codespaces.ptr == (&identity_codespaces).ptr) {
+                if (base.codespaces.ptr == (&identity_codespaces).ptr) {
+                    self.codespaces = &identity_codespaces;
+                } else {
+                    self.codespaces = try allocator.dupe(CodeSpaceRange, base.codespaces);
+                }
+            } else if (base.codespaces.ptr != (&identity_codespaces).ptr) {
+                const merged = try allocator.alloc(CodeSpaceRange, base.codespaces.len + self.codespaces.len);
+                @memcpy(merged[0..base.codespaces.len], base.codespaces);
+                @memcpy(merged[base.codespaces.len..], self.codespaces);
+                std.sort.insertion(CodeSpaceRange, merged, {}, struct {
+                    fn lt(_: void, a: CodeSpaceRange, b: CodeSpaceRange) bool {
+                        return a.byte_len < b.byte_len;
+                    }
+                }.lt);
                 allocator.free(self.codespaces);
-            }
-            if (base.codespaces.ptr == (&identity_codespaces).ptr) {
-                self.codespaces = &identity_codespaces;
-            } else {
-                self.codespaces = try allocator.dupe(CodeSpaceRange, base.codespaces);
+                self.codespaces = merged;
             }
         } else if (self.codespaces.len == 0 and self.is_identity) {
             self.codespaces = &identity_codespaces;
@@ -1351,4 +1361,41 @@ test "Regression: CMap supports usecmap, >8 inner range overrides, 32-bit full-s
     var cm32 = try CMap.parse(std.testing.allocator, full32_src);
     defer cm32.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("fi", cm32.lookupUnicode(4, 0, &scratch).?);
+}
+
+test "CMap.inheritBase merges base codespaces with child extension codespaces" {
+    const gpa = std.testing.allocator;
+    const base_data =
+        \\1 begincodespacerange
+        \\<00> <80>
+        \\<8140> <9FFC>
+        \\endcodespacerange
+        \\2 beginbfchar
+        \\<41> <0041>
+        \\<829F> <3041>
+        \\endbfchar
+    ;
+    const child_data =
+        \\1 begincodespacerange
+        \\<F040> <F0FC>
+        \\endcodespacerange
+        \\1 beginbfchar
+        \\<F040> <3043>
+        \\endbfchar
+    ;
+    var base = try CMap.parse(gpa, base_data);
+    defer base.deinit(gpa);
+    var child = try CMap.parse(gpa, child_data);
+    defer child.deinit(gpa);
+    try child.inheritBase(gpa, &base);
+
+    const s1 = child.nextCode(&.{ 0x41, 0x82, 0x9F, 0xF0, 0x40 });
+    try std.testing.expect(s1.matched);
+    try std.testing.expectEqual(@as(u8, 1), s1.byte_len);
+    const s2 = child.nextCode(&.{ 0x82, 0x9F, 0xF0, 0x40 });
+    try std.testing.expect(s2.matched);
+    try std.testing.expectEqual(@as(u8, 2), s2.byte_len);
+    const s3 = child.nextCode(&.{ 0xF0, 0x40 });
+    try std.testing.expect(s3.matched);
+    try std.testing.expectEqual(@as(u8, 2), s3.byte_len);
 }

@@ -1158,17 +1158,17 @@ fn indexObjStmCandidates(
             self: *const @This(),
             val: Value,
             _: u8,
-            chain_anc: *[16]u32,
+            chain_anc: *[32]u64,
             chain_len: *u8,
         ) std.mem.Allocator.Error!Value {
             var cur = val;
             while (cur == .indirect) {
-                const target_num = cur.indirect.num;
+                const target_key = cur.indirect.toKey();
                 for (chain_anc[0..chain_len.*]) |seen| {
-                    if (seen == target_num) return .null_val;
+                    if (seen == target_key) return .null_val;
                 }
                 if (chain_len.* >= chain_anc.len) return .null_val;
-                chain_anc[chain_len.*] = target_num;
+                chain_anc[chain_len.*] = target_key;
                 chain_len.* += 1;
                 cur = (try self.parseRefValue(cur.indirect)) orelse return .null_val;
             }

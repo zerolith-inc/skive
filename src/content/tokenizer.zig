@@ -616,16 +616,40 @@ pub const Tokenizer = struct {
 
     /// Skips an inline image block after `BI` (`BI ... ID <binary> EI`).
     pub fn skipInlineImage(self: *Tokenizer) std.mem.Allocator.Error!void {
+        _ = try self.skipInlineImageWithDims();
+    }
+
+    /// Skips an inline image block after `BI` and returns parsed `[width, height]` pixel dims (`0` if omitted).
+    pub fn skipInlineImageWithDims(self: *Tokenizer) std.mem.Allocator.Error![2]u32 {
+        var dims: [2]u32 = .{ 0, 0 };
+        var pending_dim: enum { none, w, h } = .none;
         // Scan inline dictionary entries until `ID` operator.
         while (true) {
             const tok = try self.next();
             switch (tok) {
-                .eof => return,
+                .eof => return dims,
                 .operator => |op| {
                     if (std.mem.eql(u8, op, "ID")) break;
-                    if (std.mem.eql(u8, op, "EI")) return;
+                    if (std.mem.eql(u8, op, "EI")) return dims;
+                    pending_dim = .none;
                 },
-                .operand => {},
+                .operand => |op| {
+                    if (pending_dim != .none) {
+                        if (op.asInt()) |iv| {
+                            if (iv > 0) {
+                                const uv: u32 = @intCast(@min(iv, std.math.maxInt(u32)));
+                                if (pending_dim == .w) dims[0] = uv else dims[1] = uv;
+                            }
+                        }
+                        pending_dim = .none;
+                    } else if (op.asName()) |nm| {
+                        if (std.mem.eql(u8, nm, "W") or std.mem.eql(u8, nm, "Width")) {
+                            pending_dim = .w;
+                        } else if (std.mem.eql(u8, nm, "H") or std.mem.eql(u8, nm, "Height")) {
+                            pending_dim = .h;
+                        }
+                    }
+                },
             }
         }
 
@@ -652,13 +676,14 @@ pub const Tokenizer = struct {
                     if (first_candidate == null) first_candidate = after;
                     if (looksLikePdfContentAfter(data[after..])) {
                         self.pos = after;
-                        return;
+                        return dims;
                     }
                 }
             }
         }
 
         self.pos = first_candidate orelse data.len;
+        return dims;
     }
 };
 
@@ -805,9 +830,25 @@ fn parseSlowNumber(slice: []const u8, start_i: usize, negative: bool) ?Operand {
         return .{ .real = if (negative) -val else val };
     }
 
-    const parsed = std.fmt.parseFloat(f64, slice) catch return null;
-    if (std.math.isNan(parsed)) return null;
-    return .{ .real = parsed };
+    var f_val: f64 = 0.0;
+    var frac_scale: f64 = 0.1;
+    var seen_dot = false;
+    var k = start_i;
+    while (k < slice.len) : (k += 1) {
+        const ch = slice[k];
+        if (ch == '.') {
+            seen_dot = true;
+            continue;
+        }
+        const digit: f64 = @floatFromInt(ch - '0');
+        if (!seen_dot) {
+            f_val = f_val * 10.0 + digit;
+        } else {
+            f_val += digit * frac_scale;
+            frac_scale *= 0.1;
+        }
+    }
+    return .{ .real = if (negative) -f_val else f_val };
 }
 
 test "Tokenizer handles numbers, names, literal/hex strings, TJ arrays, BDC inline dicts, and BI..EI" {

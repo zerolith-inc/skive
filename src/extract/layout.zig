@@ -89,6 +89,7 @@ const GlyphItem = struct {
     utf8_len: u16,
     writing_mode: u8,
     rotated: bool,
+    ws_before: bool = false,
     source_stream: core.ObjRef,
 };
 
@@ -261,6 +262,39 @@ fn isCjkSliceEnd(s: []const u8) bool {
     return isCjkCodepoint(cp);
 }
 
+fn containsCjk(s: []const u8) bool {
+    var i: usize = 0;
+    while (i < s.len) {
+        const n = std.unicode.utf8ByteSequenceLength(s[i]) catch {
+            i += 1;
+            continue;
+        };
+        if (i + n > s.len) break;
+        if (std.unicode.utf8Decode(s[i .. i + n])) |cp| {
+            if (isCjkCodepoint(cp)) return true;
+        } else |_| {}
+        i += n;
+    }
+    return false;
+}
+
+fn startsWithCjkOpeningBracket(s: []const u8) bool {
+    const cp = firstCodepoint(s) orelse return false;
+    return switch (cp) {
+        '(', '[', '{', 0xFF08, 0x300C, 0x300E, 0x3010, 0x3014, 0x3008, 0x300A => true,
+        else => false,
+    };
+}
+
+fn endsWithCjkSentenceStop(s: []const u8) bool {
+    const trimmed = std.mem.trimEnd(u8, s, " \t\r\n");
+    const cp = lastCodepoint(trimmed) orelse return false;
+    return switch (cp) {
+        '.', '!', '?', 0x3002, 0xFF0E, 0xFF01, 0xFF1F, 0x300D, 0x300F, 0xFF09 => true,
+        else => false,
+    };
+}
+
 /// Compact in-place O(N log N) heapsort to avoid duplicating Zig's heavy block-sort
 /// across 15+ comparators in wasm32 ReleaseSmall builds.
 fn compactSort(comptime T: type, slice: []T, ctx: anytype, comptime lessThan: fn (@TypeOf(ctx), T, T) bool) void {
@@ -328,6 +362,17 @@ pub fn analyzePage(
     page_box: [4]f32,
     tape: *const PageTape,
 ) std.mem.Allocator.Error!PageLayout {
+    return analyzePageWithScratch(gpa, gpa, page_idx, page_box, tape, false);
+}
+
+pub fn analyzePageWithScratch(
+    out_alloc: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    page_idx: core.PageIndex,
+    page_box: [4]f32,
+    tape: *const PageTape,
+    markdown_only: bool,
+) std.mem.Allocator.Error!PageLayout {
     const triage = tape.computeTriage();
     const crop_box = resolveCropBox(page_box, tape);
 
@@ -341,7 +386,8 @@ pub fn analyzePage(
         };
     }
 
-    // 1. Collect valid non-whitespace glyphs and compute body median font size.
+    // 1. Collect valid non-whitespace glyphs and compute body median font size,
+    //    recording explicit whitespace glyphs (`ws_before`) along horizontal baselines.
     var items: std.ArrayListUnmanaged(GlyphItem) = .empty;
     defer items.deinit(gpa);
     try items.ensureTotalCapacity(gpa, tape.glyphs.len);
@@ -353,8 +399,21 @@ pub fn analyzePage(
     var fallback_font_sizes: std.ArrayListUnmanaged(f32) = .empty;
     defer fallback_font_sizes.deinit(gpa);
 
+    var pending_ws = false;
+    var pending_ws_y: f32 = 0.0;
+    var pending_ws_x: f32 = 0.0;
+    var pending_ws_fs: f32 = 12.0;
+
     for (tape.glyphs, 0..) |q, idx| {
-        if ((q.flags & GlyphFlags.bit_whitespace) != 0) continue;
+        if ((q.flags & GlyphFlags.bit_whitespace) != 0) {
+            if (isFiniteF32(q.origin_x) and isFiniteF32(q.origin_y)) {
+                pending_ws = true;
+                pending_ws_y = q.origin_y;
+                pending_ws_x = q.origin_x;
+                pending_ws_fs = if (isFiniteF32(q.font_size) and q.font_size > 0.1) q.font_size else 12.0;
+            }
+            continue;
+        }
         if (q.utf8_len == 0) continue;
         const start: usize = q.utf8_offset;
         const end: usize = start + q.utf8_len;
@@ -386,6 +445,11 @@ pub fn analyzePage(
         const dy_adv = @abs(end_y - q.origin_y);
         const is_rotated = (wm == 0) and (dy_adv > 0.5) and (dy_adv > dx_adv * 2.0);
 
+        const has_ws_before = pending_ws and wm == 0 and !is_rotated and
+            (@abs(q.origin_y - pending_ws_y) <= 0.45 * @max(fs, pending_ws_fs)) and
+            (q.origin_x >= pending_ws_x - 0.15 * fs);
+        pending_ws = false;
+
         items.appendAssumeCapacity(.{
             .glyph_idx = @intCast(idx),
             .x0 = x0,
@@ -402,6 +466,7 @@ pub fn analyzePage(
             .utf8_len = q.utf8_len,
             .writing_mode = wm,
             .rotated = is_rotated,
+            .ws_before = has_ws_before,
             .source_stream = q.source_stream,
         });
         if (!is_rotated) {
@@ -513,7 +578,7 @@ pub fn analyzePage(
     }
 
     // 5. Materialize final PageLayout (LayoutBlocks, GFM Markdown, exact GroundedSpans).
-    return try ctx.finalizeLayout(page_idx, triage, crop_box);
+    return try ctx.finalizeLayout(out_alloc, markdown_only, page_idx, triage, crop_box);
 }
 
 // =============================================================================
@@ -529,7 +594,7 @@ const RuledWord = struct {
 const AnalyzerCtx = struct {
     gpa: std.mem.Allocator,
     utf8_bytes: []const u8,
-    items: []const GlyphItem,
+    items: []GlyphItem,
     median_fs: f32,
     crop_box: [4]f32,
 
@@ -804,7 +869,8 @@ const AnalyzerCtx = struct {
                         0.15 * mfs
                     else
                         @min(@max(0.18 * mfs, 0.32 * ref_sw), 2.5);
-                    if (gap < -0.35 * mfs or gap > max_gap) break;
+                    const explicit_ws = cur.ws_before and cur.glyph_idx > prev.glyph_idx and gap > 0.02 * mfs;
+                    if (explicit_ws or gap < -0.35 * mfs or gap > max_gap) break;
                     w_bbox = unionBbox(w_bbox, .{ cur.x0, cur.y0, cur.x1, cur.y1 });
                     w_end += 1;
                 }
@@ -1040,6 +1106,13 @@ const AnalyzerCtx = struct {
             self.gpa.free(built_cells);
         }
 
+        const row_has_text = try self.gpa.alloc(bool, rows);
+        defer self.gpa.free(row_has_text);
+        @memset(row_has_text, false);
+        const col_has_text = try self.gpa.alloc(bool, cols);
+        defer self.gpa.free(col_has_text);
+        @memset(col_has_text, false);
+
         var table_stream = core.ObjRef.init(0, 0);
         var min_tie: u32 = std.math.maxInt(u32);
         var non_empty_cells: usize = 0;
@@ -1055,7 +1128,11 @@ const AnalyzerCtx = struct {
                     if (self.items[gi].glyph_idx < min_tie) min_tie = self.items[gi].glyph_idx;
                 }
                 cell_text = try self.assembleCellGlyphsText(g_list);
-                if (cell_text.len > 0) non_empty_cells += 1;
+                if (cell_text.len > 0) {
+                    non_empty_cells += 1;
+                    if (cm.row < rows) row_has_text[cm.row] = true;
+                    if (cm.col < cols) col_has_text[cm.col] = true;
+                }
             }
             built_cells[ci] = .{
                 .cell = .{
@@ -1071,7 +1148,21 @@ const AnalyzerCtx = struct {
             built_count += 1;
         }
 
-        if (non_empty_cells == 0) {
+        var pop_rows: usize = 0;
+        for (row_has_text) |v| if (v) {
+            pop_rows += 1;
+        };
+        var pop_cols: usize = 0;
+        for (col_has_text) |v| if (v) {
+            pop_cols += 1;
+        };
+        const total_cells = built_cells.len;
+        const reject_table = (non_empty_cells < 2) or
+            (pop_cols < 2) or
+            (total_cells >= 10 and non_empty_cells * 10 < total_cells) or
+            (cols >= 4 and rows >= 4 and pop_cols * 2 < cols and non_empty_cells * 4 < total_cells);
+
+        if (reject_table) {
             for (built_cells) |bc| {
                 if (bc.cell.text.len > 0) self.gpa.free(bc.cell.text);
             }
@@ -1606,6 +1697,12 @@ const AnalyzerCtx = struct {
             }
         }
 
+        // Absorb inline horizontal tate-chu-yoko (`縦中横`, e.g. `7` in `令和7年`) into vertical columns
+        // BEFORE vertical column chaining so surrounding vertical glyphs never fuse across them.
+        if (vert_idx.items.len > 0 and horiz_idx.items.len > 0) {
+            try self.absorbTateChuYoko(&horiz_idx, &vert_idx);
+        }
+
         if (horiz_idx.items.len > 0) {
             try self.assembleHorizontalRuns(horiz_idx.items);
         }
@@ -1615,6 +1712,115 @@ const AnalyzerCtx = struct {
         if (rot_idx.items.len > 0) {
             try self.assembleRotatedRuns(rot_idx.items);
         }
+    }
+
+    fn absorbTateChuYoko(
+        self: *AnalyzerCtx,
+        horiz_idx: *std.ArrayListUnmanaged(u32),
+        vert_idx: *std.ArrayListUnmanaged(u32),
+    ) std.mem.Allocator.Error!void {
+        const items = self.items;
+        compactSort(u32, horiz_idx.items, items, cmpGlyphYDescXAsc);
+
+        const absorbed = try self.gpa.alloc(bool, horiz_idx.items.len);
+        defer self.gpa.free(absorbed);
+        @memset(absorbed, false);
+
+        const vert_snapshot = vert_idx.items[0..vert_idx.items.len];
+
+        var i: usize = 0;
+        while (i < horiz_idx.items.len) {
+            const band_start = i;
+            var band_y = items[horiz_idx.items[i]].origin_y;
+            var band_max_fs = items[horiz_idx.items[i]].font_size;
+            i += 1;
+            while (i < horiz_idx.items.len) {
+                const g = items[horiz_idx.items[i]];
+                const mfs = @max(band_max_fs, g.font_size);
+                if (@abs(g.origin_y - band_y) > 0.45 * mfs) break;
+                band_max_fs = mfs;
+                band_y = (band_y * @as(f32, @floatFromInt(i - band_start)) + g.origin_y) /
+                    @as(f32, @floatFromInt(i - band_start + 1));
+                i += 1;
+            }
+
+            const band = horiz_idx.items[band_start..i];
+            compactSort(u32, band, items, cmpGlyphXAscYDesc);
+
+            var r_start: usize = 0;
+            while (r_start < band.len) {
+                var r_end: usize = r_start + 1;
+                while (r_end < band.len) {
+                    const prev = items[band[r_end - 1]];
+                    const cur = items[band[r_end]];
+                    const mfs = @max(prev.font_size, cur.font_size);
+                    if (cur.origin_x - prev.end_x > 0.80 * mfs) break;
+                    r_end += 1;
+                }
+
+                const count = r_end - r_start;
+                if (count >= 1 and count <= 4) {
+                    const first = items[band[r_start]];
+                    var hx0 = first.x0;
+                    var hy0 = first.y0;
+                    var hx1 = first.x1;
+                    var hy1 = first.y1;
+                    var hfs = first.font_size;
+                    for (band[r_start + 1 .. r_end]) |gi| {
+                        const g = items[gi];
+                        hx0 = @min(hx0, g.x0);
+                        hy0 = @min(hy0, g.y0);
+                        hx1 = @max(hx1, g.x1);
+                        hy1 = @max(hy1, g.y1);
+                        hfs = @max(hfs, g.font_size);
+                    }
+                    const run_w = hx1 - hx0;
+                    if (run_w <= 2.4 * hfs) {
+                        const h_cx = 0.5 * (hx0 + hx1);
+                        var matches_vert_col = false;
+                        for (vert_snapshot) |vi| {
+                            const vg = items[vi];
+                            const mfs = @max(vg.font_size, hfs);
+                            if (@abs(vg.origin_x - h_cx) > 0.85 * mfs) continue;
+                            const above_gap = vg.end_y - hy1;
+                            const below_gap = hy0 - vg.origin_y;
+                            if ((above_gap >= -0.60 * mfs and above_gap <= 1.50 * mfs) or
+                                (below_gap >= -0.60 * mfs and below_gap <= 1.50 * mfs))
+                            {
+                                matches_vert_col = true;
+                                break;
+                            }
+                        }
+                        if (matches_vert_col) {
+                            const total_h = @max(hy1 - hy0, 1.0);
+                            const step_h = total_h / @as(f32, @floatFromInt(count));
+                            for (0..count) |k| {
+                                const h_pos = band_start + r_start + k;
+                                absorbed[h_pos] = true;
+                                const gi = band[r_start + k];
+                                const kf: f32 = @floatFromInt(k);
+                                self.items[gi].writing_mode = 1;
+                                self.items[gi].origin_x = h_cx;
+                                self.items[gi].end_x = h_cx;
+                                self.items[gi].origin_y = hy1 - kf * step_h;
+                                self.items[gi].end_y = hy1 - (kf + 1.0) * step_h;
+                                try vert_idx.append(self.gpa, gi);
+                            }
+                        }
+                    }
+                }
+                r_start = r_end;
+            }
+        }
+
+        var write: usize = 0;
+        for (horiz_idx.items, 0..) |gi, idx| {
+            if (!absorbed[idx]) {
+                horiz_idx.items[write] = gi;
+                write += 1;
+            }
+        }
+        horiz_idx.items.len = write;
     }
 
     fn assembleHorizontalRuns(self: *AnalyzerCtx, indices: []u32) std.mem.Allocator.Error!void {
@@ -1665,42 +1871,66 @@ const AnalyzerCtx = struct {
 
     fn assembleVerticalRuns(self: *AnalyzerCtx, indices: []u32) std.mem.Allocator.Error!void {
         const items = self.items;
-        // Right-to-left columns (x descending), top-to-bottom within column (y descending).
-        compactSort(u32, indices, items, cmpGlyphXDescYDesc);
+        // Sort top-to-bottom (`origin_y` descending), then right-to-left (`origin_x` descending),
+        // and chain each column tracking the running `cur.origin_x` so slanted vertical columns stay unified.
+        compactSort(u32, indices, items, cmpGlyphYDescXDesc);
 
-        var i: usize = 0;
-        while (i < indices.len) {
-            const band_start = i;
-            var band_x = items[indices[i]].origin_x;
-            var band_max_fs = items[indices[i]].font_size;
-            i += 1;
-            while (i < indices.len) {
-                const g = items[indices[i]];
-                const mfs = @max(band_max_fs, g.font_size);
-                if (@abs(g.origin_x - band_x) > 0.55 * mfs) break;
-                band_max_fs = mfs;
-                band_x = (band_x * @as(f32, @floatFromInt(i - band_start)) + g.origin_x) /
-                    @as(f32, @floatFromInt(i - band_start + 1));
-                i += 1;
-            }
+        const used = try self.gpa.alloc(bool, indices.len);
+        defer self.gpa.free(used);
+        @memset(used, false);
 
-            const band = indices[band_start..i];
-            compactSort(u32, band, items, cmpGlyphYDescXAsc);
+        var col_buf: std.ArrayListUnmanaged(u32) = .empty;
+        defer col_buf.deinit(self.gpa);
 
-            var run_start: usize = 0;
-            while (run_start < band.len) {
-                var run_end: usize = run_start + 1;
-                while (run_end < band.len) {
-                    const prev = items[band[run_end - 1]];
-                    const cur = items[band[run_end]];
-                    const mfs = @max(prev.font_size, cur.font_size);
-                    const v_gap = prev.end_y - cur.origin_y;
+        for (0..indices.len) |seed| {
+            if (used[seed]) continue;
+            used[seed] = true;
+            col_buf.clearRetainingCapacity();
+            try col_buf.append(self.gpa, indices[seed]);
+
+            var cur = items[indices[seed]];
+            var scan_from = seed + 1;
+            while (scan_from < indices.len) {
+                var best_j: ?usize = null;
+                var best_dx: f32 = std.math.inf(f32);
+                var best_y: f32 = -std.math.inf(f32);
+
+                var j = scan_from;
+                while (j < indices.len) : (j += 1) {
+                    if (used[j]) continue;
+                    const cand = items[indices[j]];
+                    const mfs = @max(cur.font_size, cand.font_size);
+                    const v_gap = cur.end_y - cand.origin_y;
                     if (v_gap > 1.60 * mfs) break;
-                    run_end += 1;
+                    if (v_gap < -0.45 * mfs) continue;
+                    const dx = @abs(cand.origin_x - cur.origin_x);
+                    if (dx > 0.55 * mfs) continue;
+
+                    if (best_j == null) {
+                        best_j = j;
+                        best_dx = dx;
+                        best_y = cand.origin_y;
+                    } else if (best_y - cand.origin_y <= 0.35 * mfs) {
+                        if (dx < best_dx) {
+                            best_j = j;
+                            best_dx = dx;
+                        }
+                    } else {
+                        break;
+                    }
                 }
-                try self.emitTextRun(band[run_start..run_end], 1, false);
-                run_start = run_end;
+
+                if (best_j) |bj| {
+                    used[bj] = true;
+                    try col_buf.append(self.gpa, indices[bj]);
+                    cur = items[indices[bj]];
+                    scan_from = bj + 1;
+                } else {
+                    break;
+                }
             }
+
+            try self.emitTextRun(col_buf.items, 1, false);
         }
     }
 
@@ -1888,7 +2118,8 @@ const AnalyzerCtx = struct {
                     const ref_sw = @max(g.space_width, p.space_width);
                     const both_cjk = isCjkSliceEnd(prev_slice) and isCjkSliceStart(slice);
                     const thresh: f32 = if (both_cjk) 0.45 * g.font_size else @max(0.20 * g.font_size, 0.35 * ref_sw);
-                    if (gap > thresh or gap < -0.5 * mfs) {
+                    const explicit_ws = g.ws_before and g.glyph_idx > p.glyph_idx and gap > 0.02 * mfs;
+                    if (explicit_ws or gap > thresh or gap < -0.5 * mfs) {
                         if (out.items.len > 0 and out.items[out.items.len - 1] != ' ') {
                             try out.append(self.gpa, ' ');
                         }
@@ -2819,27 +3050,46 @@ const AnalyzerCtx = struct {
         var cur_text: std.ArrayListUnmanaged(u8) = .empty;
         defer cur_text.deinit(self.gpa);
         var has_cur = false;
+        var para_body_x0: f32 = 0.0;
 
         for (lines.items, 0..) |ln, li| {
             const h_level = classifyHeadingLevel(ln.text, ln.font_size, self.median_fs);
             const is_list = h_level == 0 and isListItemStart(ln.text);
             const ln_kind: BlockKind = if (h_level > 0) .heading else if (is_list) .list_item else .paragraph;
+            const eff_x0: f32 = if (startsWithCjkOpeningBracket(ln.text)) ln.bbox[0] + 0.5 * ln.font_size else ln.bbox[0];
 
             var start_new = !has_cur;
             if (has_cur) {
                 const prev_ln = lines.items[li - 1];
                 const mfs = @max(prev_ln.font_size, ln.font_size);
+                const same_fs = @abs(prev_ln.font_size - ln.font_size) <= 0.15 * mfs;
+                const cjk_flow = isCjkSliceEnd(prev_ln.text) or isCjkSliceStart(ln.text) or
+                    containsCjk(prev_ln.text) or containsCjk(ln.text);
                 const edge_gap = prev_ln.bbox[1] - ln.bbox[3];
                 const base_gap = prev_ln.baseline - ln.baseline;
+                const max_edge_gap: f32 = if (cjk_flow and same_fs) 1.05 * mfs else 0.65 * mfs;
+                const max_base_gap: f32 = if (cjk_flow and same_fs) 2.05 * mfs else 1.65 * mfs;
+                const max_heading_edge: f32 = if (cjk_flow and same_fs) 0.90 * mfs else 0.65 * mfs;
 
                 if (cur_kind == .heading) {
-                    if (ln_kind != .heading or h_level != cur_heading_level or edge_gap > 0.65 * mfs) {
+                    if (ln_kind != .heading or h_level != cur_heading_level or edge_gap > max_heading_edge) {
                         start_new = true;
                     }
                 } else if (ln_kind == .heading or ln_kind == .list_item) {
                     start_new = true;
-                } else if (edge_gap > 0.65 * mfs or base_gap > 1.65 * mfs) {
+                } else if (edge_gap > max_edge_gap or base_gap > max_base_gap or !same_fs) {
                     start_new = true;
+                } else if (cjk_flow) {
+                    const prev_ended_sentence = endsWithCjkSentenceStop(prev_ln.text);
+                    const prev_short_tail = (cur_bbox[2] - prev_ln.bbox[2]) > 1.8 * ln.font_size;
+                    if (eff_x0 - para_body_x0 >= 0.85 * ln.font_size and (prev_ended_sentence or prev_short_tail)) {
+                        start_new = true;
+                    } else if (prev_ended_sentence and
+                        (cur_bbox[2] - cur_bbox[0] > 15.0 * ln.font_size) and
+                        (cur_bbox[2] - prev_ln.bbox[2] > 4.0 * ln.font_size))
+                    {
+                        start_new = true;
+                    }
                 } else if (ln.bbox[0] - prev_ln.bbox[0] > 1.2 * ln.font_size and li >= 2) {
                     start_new = true;
                 }
@@ -2865,6 +3115,7 @@ const AnalyzerCtx = struct {
                 cur_heading_level = h_level;
                 cur_bbox = ln.bbox;
                 cur_stream = ln.source_stream;
+                para_body_x0 = eff_x0;
                 try cur_text.appendSlice(self.gpa, ln.text);
                 has_cur = true;
             } else {
@@ -2874,6 +3125,7 @@ const AnalyzerCtx = struct {
                 }
                 try cur_text.appendSlice(self.gpa, ln.text);
                 cur_bbox = unionBbox(cur_bbox, ln.bbox);
+                if (eff_x0 < para_body_x0) para_body_x0 = eff_x0;
             }
         }
 
@@ -2967,10 +3219,13 @@ const AnalyzerCtx = struct {
 
     fn finalizeLayout(
         self: *AnalyzerCtx,
+        out_alloc: std.mem.Allocator,
+        markdown_only: bool,
         page_idx: core.PageIndex,
         triage: core.PageTriage,
         crop_box: [4]f32,
     ) std.mem.Allocator.Error!PageLayout {
+        _ = out_alloc;
         const block_count = self.pending_blocks.items.len;
         if (block_count == 0) {
             return .{
@@ -2982,9 +3237,9 @@ const AnalyzerCtx = struct {
             };
         }
 
-        var out_blocks = try self.gpa.alloc(LayoutBlock, block_count);
+        var out_blocks: []LayoutBlock = if (markdown_only) &.{} else try self.gpa.alloc(LayoutBlock, block_count);
         var built_blocks: usize = 0;
-        errdefer {
+        errdefer if (!markdown_only) {
             for (out_blocks[0..built_blocks]) |b| {
                 if (b.text.len > 0) self.gpa.free(b.text);
                 if (b.table) |tbl| {
@@ -2995,7 +3250,7 @@ const AnalyzerCtx = struct {
                 }
             }
             self.gpa.free(out_blocks);
-        }
+        };
 
         var md: std.ArrayListUnmanaged(u8) = .empty;
         errdefer md.deinit(self.gpa);
@@ -3018,72 +3273,70 @@ const AnalyzerCtx = struct {
                     const start: u32 = @intCast(md.items.len);
                     try md.appendSlice(self.gpa, pb.text);
                     const end: u32 = @intCast(md.items.len);
-                    if (end > start) {
-                        try spans.append(self.gpa, .{
-                            .page = page_idx,
-                            .bbox_pt = normalizeBbox(pb.bbox, crop_box),
-                            .utf8_offset = start,
-                            .utf8_len = end - start,
+                    if (!markdown_only) {
+                        if (end > start) {
+                            try spans.append(self.gpa, .{
+                                .page = page_idx,
+                                .bbox_pt = normalizeBbox(pb.bbox, crop_box),
+                                .utf8_offset = start,
+                                .utf8_len = end - start,
+                                .source_stream = pb.source_stream,
+                            });
+                        }
+                        const owned_text = pb.text;
+                        pb.text = &.{};
+                        out_blocks[bi] = .{
+                            .kind = .heading,
+                            .heading_level = pb.heading_level,
+                            .bbox = normalizeBbox(pb.bbox, crop_box),
+                            .text = owned_text,
+                            .table = null,
                             .source_stream = pb.source_stream,
-                        });
+                        };
+                        built_blocks += 1;
                     }
-                    const owned_text = pb.text;
-                    pb.text = &.{};
-                    out_blocks[bi] = .{
-                        .kind = .heading,
-                        .heading_level = pb.heading_level,
-                        .bbox = normalizeBbox(pb.bbox, crop_box),
-                        .text = owned_text,
-                        .table = null,
-                        .source_stream = pb.source_stream,
-                    };
-                    built_blocks += 1;
                 },
                 .paragraph => {
                     const start: u32 = @intCast(md.items.len);
                     try md.appendSlice(self.gpa, pb.text);
                     const end: u32 = @intCast(md.items.len);
-                    if (end > start) {
-                        try spans.append(self.gpa, .{
-                            .page = page_idx,
-                            .bbox_pt = normalizeBbox(pb.bbox, crop_box),
-                            .utf8_offset = start,
-                            .utf8_len = end - start,
+                    if (!markdown_only) {
+                        if (end > start) {
+                            try spans.append(self.gpa, .{
+                                .page = page_idx,
+                                .bbox_pt = normalizeBbox(pb.bbox, crop_box),
+                                .utf8_offset = start,
+                                .utf8_len = end - start,
+                                .source_stream = pb.source_stream,
+                            });
+                        }
+                        const owned_text = pb.text;
+                        pb.text = &.{};
+                        out_blocks[bi] = .{
+                            .kind = .paragraph,
+                            .heading_level = 0,
+                            .bbox = normalizeBbox(pb.bbox, crop_box),
+                            .text = owned_text,
+                            .table = null,
                             .source_stream = pb.source_stream,
-                        });
+                        };
+                        built_blocks += 1;
                     }
-                    const owned_text = pb.text;
-                    pb.text = &.{};
-                    out_blocks[bi] = .{
-                        .kind = .paragraph,
-                        .heading_level = 0,
-                        .bbox = normalizeBbox(pb.bbox, crop_box),
-                        .text = owned_text,
-                        .table = null,
-                        .source_stream = pb.source_stream,
-                    };
-                    built_blocks += 1;
                 },
                 .list_item => {
                     const normalized_bullet = stripUnicodeBulletPrefix(pb.text);
-                    if (normalized_bullet) |rest| {
+                    const start: u32 = if (normalized_bullet) |rest| blk: {
                         try md.appendSlice(self.gpa, "- ");
-                        const start: u32 = @intCast(md.items.len);
+                        const s: u32 = @intCast(md.items.len);
                         try md.appendSlice(self.gpa, rest);
-                        const end: u32 = @intCast(md.items.len);
-                        if (end > start) {
-                            try spans.append(self.gpa, .{
-                                .page = page_idx,
-                                .bbox_pt = normalizeBbox(pb.bbox, crop_box),
-                                .utf8_offset = start,
-                                .utf8_len = end - start,
-                                .source_stream = pb.source_stream,
-                            });
-                        }
-                    } else {
-                        const start: u32 = @intCast(md.items.len);
+                        break :blk s;
+                    } else blk: {
+                        const s: u32 = @intCast(md.items.len);
                         try md.appendSlice(self.gpa, pb.text);
-                        const end: u32 = @intCast(md.items.len);
+                        break :blk s;
+                    };
+                    const end: u32 = @intCast(md.items.len);
+                    if (!markdown_only) {
                         if (end > start) {
                             try spans.append(self.gpa, .{
                                 .page = page_idx,
@@ -3093,69 +3346,69 @@ const AnalyzerCtx = struct {
                                 .source_stream = pb.source_stream,
                             });
                         }
+                        const owned_text = pb.text;
+                        pb.text = &.{};
+                        out_blocks[bi] = .{
+                            .kind = .list_item,
+                            .heading_level = 0,
+                            .bbox = normalizeBbox(pb.bbox, crop_box),
+                            .text = owned_text,
+                            .table = null,
+                            .source_stream = pb.source_stream,
+                        };
+                        built_blocks += 1;
                     }
-                    const owned_text = pb.text;
-                    pb.text = &.{};
-                    out_blocks[bi] = .{
-                        .kind = .list_item,
-                        .heading_level = 0,
-                        .bbox = normalizeBbox(pb.bbox, crop_box),
-                        .text = owned_text,
-                        .table = null,
-                        .source_stream = pb.source_stream,
-                    };
-                    built_blocks += 1;
                 },
                 .table => {
                     const tbl_idx = pb.table_idx.?;
                     const itbl = &self.tables.items[tbl_idx];
-                    const pub_cells = try self.gpa.alloc(TableCell, itbl.cells.len);
-                    var copied_cells: usize = 0;
-                    errdefer {
-                        for (pub_cells[0..copied_cells]) |pc| {
-                            if (pc.text.len > 0) self.gpa.free(pc.text);
-                        }
-                        self.gpa.free(pub_cells);
-                    }
-
-                    // Build anchor lookup grid for GFM rendering.
                     const grid_len: usize = @as(usize, itbl.rows) * @as(usize, itbl.cols);
                     const anchor_grid = try self.gpa.alloc(?u32, grid_len);
                     defer self.gpa.free(anchor_grid);
                     @memset(anchor_grid, null);
 
+                    var pub_cells: []TableCell = if (markdown_only) &.{} else try self.gpa.alloc(TableCell, itbl.cells.len);
+                    var copied_cells: usize = 0;
+                    errdefer if (!markdown_only) {
+                        for (pub_cells[0..copied_cells]) |pc| {
+                            if (pc.text.len > 0) self.gpa.free(pc.text);
+                        }
+                        self.gpa.free(pub_cells);
+                    };
+
                     for (itbl.cells, 0..) |*ic, ci| {
-                        const owned_ct = ic.cell.text;
-                        ic.cell.text = &.{};
-                        pub_cells[ci] = .{
-                            .row = ic.cell.row,
-                            .col = ic.cell.col,
-                            .row_span = ic.cell.row_span,
-                            .col_span = ic.cell.col_span,
-                            .text = owned_ct,
-                            .bbox = normalizeBbox(ic.cell.bbox, crop_box),
-                        };
-                        copied_cells += 1;
                         const slot = @as(usize, ic.cell.row) * @as(usize, itbl.cols) + @as(usize, ic.cell.col);
                         if (slot < anchor_grid.len) anchor_grid[slot] = @intCast(ci);
+                        if (!markdown_only) {
+                            const owned_ct = ic.cell.text;
+                            ic.cell.text = &.{};
+                            pub_cells[ci] = .{
+                                .row = ic.cell.row,
+                                .col = ic.cell.col,
+                                .row_span = ic.cell.row_span,
+                                .col_span = ic.cell.col_span,
+                                .text = owned_ct,
+                                .bbox = normalizeBbox(ic.cell.bbox, crop_box),
+                            };
+                            copied_cells += 1;
+                        }
                     }
 
-                    // Emit GFM Markdown table and exact per-cell GroundedSpans.
                     for (0..itbl.rows) |r| {
                         if (r > 0) try md.append(self.gpa, '\n');
                         try md.append(self.gpa, '|');
                         for (0..itbl.cols) |c| {
                             try md.append(self.gpa, ' ');
                             if (anchor_grid[r * itbl.cols + c]) |ci| {
-                                const cell = pub_cells[ci];
-                                if (cell.text.len > 0) {
+                                const ct = if (markdown_only) itbl.cells[ci].cell.text else pub_cells[ci].text;
+                                if (ct.len > 0) {
                                     const c_start: u32 = @intCast(md.items.len);
-                                    try appendMarkdownTableCellText(self.gpa, &md, cell.text);
+                                    try appendMarkdownTableCellText(self.gpa, &md, ct);
                                     const c_end: u32 = @intCast(md.items.len);
-                                    if (c_end > c_start) {
+                                    if (!markdown_only and c_end > c_start) {
                                         try spans.append(self.gpa, .{
                                             .page = page_idx,
-                                            .bbox_pt = cell.bbox,
+                                            .bbox_pt = pub_cells[ci].bbox,
                                             .utf8_offset = c_start,
                                             .utf8_len = c_end - c_start,
                                             .source_stream = itbl.cells[ci].source_stream,
@@ -3173,27 +3426,32 @@ const AnalyzerCtx = struct {
                         }
                     }
 
-                    out_blocks[bi] = .{
-                        .kind = .table,
-                        .heading_level = 0,
-                        .bbox = normalizeBbox(itbl.bbox, crop_box),
-                        .text = &.{},
-                        .table = .{
+                    if (!markdown_only) {
+                        out_blocks[bi] = .{
+                            .kind = .table,
+                            .heading_level = 0,
                             .bbox = normalizeBbox(itbl.bbox, crop_box),
-                            .rows = itbl.rows,
-                            .cols = itbl.cols,
-                            .cells = pub_cells,
-                        },
-                        .source_stream = itbl.source_stream,
-                    };
-                    built_blocks += 1;
+                            .text = &.{},
+                            .table = .{
+                                .bbox = normalizeBbox(itbl.bbox, crop_box),
+                                .rows = itbl.rows,
+                                .cols = itbl.cols,
+                                .cells = pub_cells,
+                            },
+                            .source_stream = itbl.source_stream,
+                        };
+                        built_blocks += 1;
+                    }
                 },
             }
         }
 
-        const owned_md = try md.toOwnedSlice(self.gpa);
-        errdefer self.gpa.free(owned_md);
-        const owned_spans = try spans.toOwnedSlice(self.gpa);
+        const owned_md: []const u8 = if (md.items.len > 0) try md.toOwnedSlice(self.gpa) else blk: {
+            md.deinit(self.gpa);
+            break :blk &.{};
+        };
+        errdefer if (owned_md.len > 0) self.gpa.free(owned_md);
+        const owned_spans: []const core.GroundedSpan = if (markdown_only) &.{} else try spans.toOwnedSlice(self.gpa);
 
         return .{
             .page = page_idx,
@@ -3304,11 +3562,11 @@ fn cmpGlyphXAscYDesc(its: []const GlyphItem, a: u32, b: u32) bool {
     return ga.glyph_idx < gb.glyph_idx;
 }
 
-fn cmpGlyphXDescYDesc(its: []const GlyphItem, a: u32, b: u32) bool {
+fn cmpGlyphYDescXDesc(its: []const GlyphItem, a: u32, b: u32) bool {
     const ga = its[a];
     const gb = its[b];
-    if (ga.origin_x != gb.origin_x) return ga.origin_x > gb.origin_x;
     if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
+    if (ga.origin_x != gb.origin_x) return ga.origin_x > gb.origin_x;
     return ga.glyph_idx < gb.glyph_idx;
 }
 
@@ -3513,6 +3771,7 @@ fn appendMarkdownTableCellText(
 ) std.mem.Allocator.Error!void {
     for (text) |ch| {
         switch (ch) {
+            '\\' => try md.appendSlice(gpa, "\\\\"),
             '|' => try md.appendSlice(gpa, "\\|"),
             '\n', '\r' => try md.append(gpa, ' '),
             else => try md.append(gpa, ch),
@@ -4213,4 +4472,104 @@ test "Review #3: 3-column horizontal-ruled table with long wrapped cell and narr
     const pos_meow = std.mem.indexOf(u8, layout.markdown, "Meow").?;
     const pos_fox = std.mem.indexOf(u8, layout.markdown, "Fox").?;
     try std.testing.expect(pos_meow < pos_fox);
+}
+
+test "Regression: CJK paragraph line-wrap joining, GFM backslash-pipe escaping, degenerate table rejection, slanted vertical, and tate-chu-yoko" {
+    const gpa = std.testing.allocator;
+    const stream = core.ObjRef.init(4, 0);
+
+    // A. CJK paragraph line-wrap joining at 1.70*fs leading (soumu_r07 geometry) + 1-em indent break.
+    {
+        var tb = TestTapeBuilder.init(gpa);
+        defer tb.deinit();
+        const fs: f32 = 10.28;
+        try tb.addHorizontalText("国内のデータ", 59.88, 700.00, fs, stream);
+        try tb.addHorizontalText("センターを構築しネットワーク", 59.88, 682.56, fs, stream);
+        try tb.addHorizontalText("運用を開始した。", 59.88, 665.12, fs, stream);
+        try tb.addHorizontalText("さらに新たな基盤を整備する。", 70.16, 647.68, fs, stream);
+
+        const tape = tb.build();
+        var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 595, 842 }, &tape);
+        defer pl.deinit(gpa);
+        try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+        try std.testing.expectEqual(@as(usize, 2), pl.blocks.len);
+        try std.testing.expectEqualStrings("国内のデータセンターを構築しネットワーク運用を開始した。", pl.blocks[0].text);
+        try std.testing.expectEqualStrings("さらに新たな基盤を整備する。", pl.blocks[1].text);
+    }
+
+    // B. GFM table cell escaping for `\` and `\|` (source2e.pdf p.585).
+    {
+        var tb = TestTapeBuilder.init(gpa);
+        defer tb.deinit();
+        try tb.addHRule(50, 450, 700);
+        try tb.addHRule(50, 450, 670);
+        try tb.addHRule(50, 450, 640);
+        try tb.addVRule(50, 640, 700);
+        try tb.addVRule(250, 640, 700);
+        try tb.addVRule(450, 640, 700);
+        try tb.addHorizontalText("Cmd", 60, 680, 10, stream);
+        try tb.addHorizontalText("Meaning", 260, 680, 10, stream);
+        try tb.addHorizontalText("\\TextOrMath \\|", 60, 650, 10, stream);
+        try tb.addHorizontalText("DoubleBar", 260, 650, 10, stream);
+
+        const tape = tb.build();
+        var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 612, 792 }, &tape);
+        defer pl.deinit(gpa);
+        try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+        try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "| \\\\TextOrMath \\\\\\| | DoubleBar |") != null);
+    }
+
+    // C. Degenerate 2x2 ruled grid with only 1 non-empty cell is rejected as a table.
+    {
+        var tb = TestTapeBuilder.init(gpa);
+        defer tb.deinit();
+        try tb.addHRule(50, 350, 700);
+        try tb.addHRule(50, 350, 650);
+        try tb.addHRule(50, 350, 600);
+        try tb.addVRule(50, 600, 700);
+        try tb.addVRule(200, 600, 700);
+        try tb.addVRule(350, 600, 700);
+        try tb.addHorizontalText("SingleBoxLabel", 60, 670, 11, stream);
+
+        const tape = tb.build();
+        var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 612, 792 }, &tape);
+        defer pl.deinit(gpa);
+        try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+        try std.testing.expectEqual(@as(usize, 1), pl.blocks.len);
+        try std.testing.expectEqual(BlockKind.paragraph, pl.blocks[0].kind);
+        try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "| --- |") == null);
+    }
+
+    // D. Slanted vertical column (vertical-text-selection.pdf geometry).
+    {
+        var tb = TestTapeBuilder.init(gpa);
+        defer tb.deinit();
+        const chars = [_][]const u8{ "あ", "い", "う", "え", "お", "か", "き", "く" };
+        for (chars, 0..) |ch, idx| {
+            const x: f32 = 386.0 + @as(f32, @floatFromInt(idx)) * 10.0;
+            const y: f32 = 430.0 - @as(f32, @floatFromInt(idx)) * 40.0;
+            try tb.addVerticalText(ch, x, y, 40.0, stream);
+        }
+        const tape = tb.build();
+        var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 600, 500 }, &tape);
+        defer pl.deinit(gpa);
+        try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+        try std.testing.expectEqual(@as(usize, 1), pl.blocks.len);
+        try std.testing.expectEqualStrings("あいうえおかきく", pl.blocks[0].text);
+    }
+
+    // E. Vertical writing with inline horizontal tate-chu-yoko ("令和7年").
+    {
+        var tb = TestTapeBuilder.init(gpa);
+        defer tb.deinit();
+        try tb.addVerticalText("令和", 200.0, 260.0, 12.0, stream);
+        try tb.addHorizontalText("7", 196.0, 226.0, 12.0, stream);
+        try tb.addVerticalText("年", 200.0, 222.0, 12.0, stream);
+
+        const tape = tb.build();
+        var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 300, 300 }, &tape);
+        defer pl.deinit(gpa);
+        try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+        try std.testing.expectEqualStrings("令和7年", pl.markdown);
+    }
 }

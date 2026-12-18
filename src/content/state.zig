@@ -259,11 +259,14 @@ pub const RuleSeg = struct {
     x1: f32,
     y1: f32,
     is_horizontal: bool,
+    stroke_only: bool = false,
 };
 
 /// Image bounding box in page space recorded on `Do` (Image XObject) and `BI`..`EI`.
 pub const ImageBox = struct {
     bbox: [4]f32,
+    pixel_width: u32 = 0,
+    pixel_height: u32 = 0,
 };
 
 /// Lightweight current-path tracker for `ClipBBox`, `RuleSeg`, and `vector_outlined_text` triage.
@@ -276,6 +279,7 @@ pub const PathTracker = struct {
     subpath_start: [2]f64 = .{ 0.0, 0.0 },
     cur_pt: [2]f64 = .{ 0.0, 0.0 },
     subpath_bbox: Rect = .{},
+    subpath_rules_start: usize = 0,
     pending_clip: bool = false,
     small_closed_subpaths: u32 = 0,
     rules_buf: [max_rules_per_path]RuleSeg = undefined,
@@ -284,9 +288,19 @@ pub const PathTracker = struct {
     pub fn reset(self: *PathTracker) void {
         self.has_points = false;
         self.has_subpath = false;
+        self.subpath_rules_start = 0;
         self.pending_clip = false;
         self.small_closed_subpaths = 0;
         self.rules_len = 0;
+    }
+
+    pub fn markWideSubpathStrokeOnly(self: *PathTracker) void {
+        if (self.subpath_bbox.width() > 3.0 and self.subpath_bbox.height() > 3.0) {
+            for (self.rules_buf[self.subpath_rules_start..self.rules_len]) |*seg| {
+                seg.stroke_only = true;
+            }
+        }
+        self.subpath_rules_start = self.rules_len;
     }
 
     fn recordDevPoint(self: *PathTracker, pt: [2]f64) void {
@@ -332,6 +346,7 @@ pub const PathTracker = struct {
         self.subpath_start = pt;
         self.cur_pt = pt;
         self.subpath_bbox = .{ .x0 = pt[0], .y0 = pt[1], .x1 = pt[0], .y1 = pt[1] };
+        self.subpath_rules_start = self.rules_len;
         self.recordDevPoint(pt);
     }
 
@@ -343,6 +358,7 @@ pub const PathTracker = struct {
             self.has_subpath = true;
             self.subpath_start = pt;
             self.subpath_bbox = .{ .x0 = pt[0], .y0 = pt[1], .x1 = pt[0], .y1 = pt[1] };
+            self.subpath_rules_start = self.rules_len;
         }
         self.cur_pt = pt;
         self.recordDevPoint(pt);
@@ -356,6 +372,7 @@ pub const PathTracker = struct {
             self.has_subpath = true;
             self.subpath_start = p1;
             self.subpath_bbox = .{ .x0 = p1[0], .y0 = p1[1], .x1 = p1[0], .y1 = p1[1] };
+            self.subpath_rules_start = self.rules_len;
         }
         self.recordDevPoint(p1);
         self.recordDevPoint(p2);
@@ -366,6 +383,7 @@ pub const PathTracker = struct {
     pub fn closeSubpath(self: *PathTracker) void {
         if (!self.has_subpath) return;
         self.maybeRecordRule(self.cur_pt, self.subpath_start);
+        self.markWideSubpathStrokeOnly();
         self.cur_pt = self.subpath_start;
         const w = self.subpath_bbox.width();
         const h = self.subpath_bbox.height();
@@ -396,7 +414,8 @@ pub const PathTracker = struct {
 
         const rw = r.width();
         const rh = r.height();
-        // Thin filled rectangles are commonly used as table borders/rules in PDFs.
+        // Thin filled rectangles are commonly used as table borders/rules in PDFs;
+        // wide rectangles are area fills unless stroked.
         if (rh <= 3.0 and rw >= 4.0) {
             const mid_y = (r.y0 + r.y1) * 0.5;
             self.maybeRecordRule(.{ r.x0, mid_y }, .{ r.x1, mid_y });
@@ -404,11 +423,16 @@ pub const PathTracker = struct {
             const mid_x = (r.x0 + r.x1) * 0.5;
             self.maybeRecordRule(.{ mid_x, r.y0 }, .{ mid_x, r.y1 });
         } else {
+            const start_idx = self.rules_len;
             self.maybeRecordRule(p0, p1);
             self.maybeRecordRule(p1, p2);
             self.maybeRecordRule(p2, p3);
             self.maybeRecordRule(p3, p0);
+            for (self.rules_buf[start_idx..self.rules_len]) |*seg| {
+                seg.stroke_only = true;
+            }
         }
+        self.subpath_rules_start = self.rules_len;
 
         if (rw <= 36.0 and rh <= 36.0 and (rw >= 0.25 or rh >= 0.25)) {
             self.small_closed_subpaths +|= 1;
@@ -430,6 +454,22 @@ pub const MarkedContentStack = struct {
         has_actual_text: bool = false,
         actual_text_utf8: []const u8 = &.{},
         emitted: bool = false,
+        has_glyph_geom: bool = false,
+        glyph_bbox: Rect = .{},
+        origin_x: f32 = 0.0,
+        origin_y: f32 = 0.0,
+        end_x: f32 = 0.0,
+        end_y: f32 = 0.0,
+        font_size: f32 = 12.0,
+        space_width: f32 = 3.0,
+        writing_mode: u8 = 0,
+        code: u32 = 0,
+        cid: u32 = 0,
+        render_mode: i32 = 0,
+        any_unclipped_glyph: bool = false,
+        has_graphic_bbox: bool = false,
+        graphic_bbox: Rect = .{},
+        any_unclipped_graphic: bool = false,
     };
 
     frames: [max_depth]Frame = undefined,

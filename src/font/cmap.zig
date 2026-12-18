@@ -31,6 +31,7 @@ pub const BfSingleEntry = struct {
     /// When pool_len == 0, stores a Unicode scalar value (u21).
     /// When pool_len > 0, stores a byte offset into CMap.utf8_pool.
     payload: u32,
+    seq: u32 = 0,
     pool_len: u16,
     code_len: u8,
 };
@@ -38,6 +39,8 @@ pub const BfSingleEntry = struct {
 pub const BfRangeEntry = struct {
     start_code: u32,
     end_code: u32,
+    max_end: u32 = 0,
+    seq: u32 = 0,
     base_cp: u21,
     code_len: u8,
 };
@@ -45,13 +48,16 @@ pub const BfRangeEntry = struct {
 pub const CidSingleEntry = struct {
     code: u32,
     cid: u32,
+    seq: u32 = 0,
     code_len: u8,
 };
 
 pub const CidRangeEntry = struct {
     start_code: u32,
     end_code: u32,
+    max_end: u32 = 0,
     start_cid: u32,
+    seq: u32 = 0,
     code_len: u8,
 };
 
@@ -65,7 +71,9 @@ const identity_codespaces = [_]CodeSpaceRange{
 
 pub const CMap = struct {
     writing_mode: WritingMode = .horizontal,
+    has_explicit_wmode: bool = false,
     is_identity: bool = false,
+    use_cmap_name: []const u8 = &.{},
     codespaces: []const CodeSpaceRange = &.{},
     bf_single: []const BfSingleEntry = &.{},
     bf_ranges: []const BfRangeEntry = &.{},
@@ -100,6 +108,8 @@ pub const CMap = struct {
         var writing_mode: WritingMode = .horizontal;
         var has_explicit_wmode = false;
         var is_identity = false;
+        var use_cmap_raw: []const u8 = &.{};
+        var prev_name: []const u8 = &.{};
 
         var lex = Lexer{ .src = data };
         while (true) {
@@ -108,6 +118,7 @@ pub const CMap = struct {
                 .eof => break,
                 .name => {
                     if (std.mem.eql(u8, tok.slice, "WMode")) {
+                        prev_name = &.{};
                         const val = lex.next();
                         if (val.kind == .word) {
                             if (parseDecimal(val.slice)) |w| {
@@ -116,6 +127,7 @@ pub const CMap = struct {
                             }
                         }
                     } else if (std.mem.eql(u8, tok.slice, "CMapName")) {
+                        prev_name = &.{};
                         const val = lex.next();
                         if (val.kind == .name) {
                             if (std.mem.eql(u8, val.slice, "Identity-H")) {
@@ -126,10 +138,24 @@ pub const CMap = struct {
                                 if (!has_explicit_wmode) writing_mode = .vertical;
                             }
                         }
+                    } else if (std.mem.eql(u8, tok.slice, "UseCMap")) {
+                        prev_name = &.{};
+                        const val = lex.next();
+                        if (val.kind == .name) {
+                            use_cmap_raw = val.slice;
+                            applyBaseCMapName(val.slice, has_explicit_wmode, &writing_mode, &is_identity);
+                        }
+                    } else {
+                        prev_name = tok.slice;
                     }
                 },
                 .word => {
-                    if (std.mem.eql(u8, tok.slice, "begincodespacerange")) {
+                    if (std.mem.eql(u8, tok.slice, "usecmap")) {
+                        if (prev_name.len > 0) {
+                            use_cmap_raw = prev_name;
+                            applyBaseCMapName(prev_name, has_explicit_wmode, &writing_mode, &is_identity);
+                        }
+                    } else if (std.mem.eql(u8, tok.slice, "begincodespacerange")) {
                         try parseCodeSpaceRanges(&lex, allocator, &codespaces);
                     } else if (std.mem.eql(u8, tok.slice, "beginbfchar")) {
                         try parseBfChar(&lex, allocator, &bf_single, &utf8_pool);
@@ -144,8 +170,11 @@ pub const CMap = struct {
                     } else if (std.mem.eql(u8, tok.slice, "beginnotdefrange")) {
                         skipUntilWord(&lex, "endnotdefrange");
                     }
+                    prev_name = &.{};
                 },
-                else => {},
+                else => {
+                    prev_name = &.{};
+                },
             }
         }
 
@@ -156,27 +185,25 @@ pub const CMap = struct {
             }
         }.lt);
 
-        // Sort and deduplicate bf_single (last entry wins via index-preserving tiebreak).
-        sortAndDedupBfSingle(&bf_single);
-        std.sort.heap(BfRangeEntry, bf_ranges.items, {}, struct {
-            fn lt(_: void, a: BfRangeEntry, b: BfRangeEntry) bool {
-                if (a.code_len != b.code_len) return a.code_len < b.code_len;
-                return a.start_code < b.start_code;
-            }
-        }.lt);
+        finalizeCMapTables(&bf_single, &bf_ranges, &cid_single, &cid_ranges);
 
-        sortAndDedupCidSingle(&cid_single);
-        std.sort.heap(CidRangeEntry, cid_ranges.items, {}, struct {
-            fn lt(_: void, a: CidRangeEntry, b: CidRangeEntry) bool {
-                if (a.code_len != b.code_len) return a.code_len < b.code_len;
-                return a.start_code < b.start_code;
-            }
-        }.lt);
+        const owned_use_name: []const u8 = if (use_cmap_raw.len > 0)
+            try allocator.dupe(u8, use_cmap_raw)
+        else
+            &.{};
+        errdefer if (owned_use_name.len > 0) allocator.free(owned_use_name);
+
+        const cs_slice: []const CodeSpaceRange = if (codespaces.items.len == 0 and is_identity) blk: {
+            codespaces.deinit(allocator);
+            break :blk &identity_codespaces;
+        } else try codespaces.toOwnedSlice(allocator);
 
         return .{
             .writing_mode = writing_mode,
+            .has_explicit_wmode = has_explicit_wmode,
             .is_identity = is_identity,
-            .codespaces = try codespaces.toOwnedSlice(allocator),
+            .use_cmap_name = owned_use_name,
+            .codespaces = cs_slice,
             .bf_single = try bf_single.toOwnedSlice(allocator),
             .bf_ranges = try bf_ranges.toOwnedSlice(allocator),
             .utf8_pool = try utf8_pool.toOwnedSlice(allocator),
@@ -186,9 +213,100 @@ pub const CMap = struct {
         };
     }
 
+    /// Inherits codespaces, WMode, identity flag, and base mappings from `base` (`/UseCMap` / `usecmap`),
+    /// giving entries defined directly in `self` override precedence over `base`.
+    pub fn inheritBase(self: *CMap, allocator: std.mem.Allocator, base: *const CMap) std.mem.Allocator.Error!void {
+        if (!self.owns_memory) return;
+        if (!self.has_explicit_wmode) {
+            self.writing_mode = base.writing_mode;
+        }
+        if (base.is_identity) {
+            self.is_identity = true;
+        }
+        if ((self.codespaces.len == 0 or self.codespaces.ptr == (&identity_codespaces).ptr) and base.codespaces.len > 0) {
+            if (self.codespaces.len > 0 and self.codespaces.ptr != (&identity_codespaces).ptr) {
+                allocator.free(self.codespaces);
+            }
+            if (base.codespaces.ptr == (&identity_codespaces).ptr) {
+                self.codespaces = &identity_codespaces;
+            } else {
+                self.codespaces = try allocator.dupe(CodeSpaceRange, base.codespaces);
+            }
+        } else if (self.codespaces.len == 0 and self.is_identity) {
+            self.codespaces = &identity_codespaces;
+        }
+
+        if (base.bf_single.len == 0 and base.bf_ranges.len == 0 and base.cid_single.len == 0 and base.cid_ranges.len == 0) {
+            return;
+        }
+
+        var pool: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer pool.deinit(allocator);
+        try pool.appendSlice(allocator, self.utf8_pool);
+        const base_pool_off: u32 = @intCast(pool.items.len);
+        if (base.utf8_pool.len > 0) {
+            try pool.appendSlice(allocator, base.utf8_pool);
+        }
+
+        var bfs: std.ArrayListUnmanaged(BfSingleEntry) = .empty;
+        errdefer bfs.deinit(allocator);
+        try bfs.ensureTotalCapacity(allocator, base.bf_single.len + self.bf_single.len);
+        for (base.bf_single) |e| {
+            var copy = e;
+            if (copy.pool_len > 0) copy.payload += base_pool_off;
+            bfs.appendAssumeCapacity(copy);
+        }
+        bfs.appendSliceAssumeCapacity(self.bf_single);
+
+        var bfr: std.ArrayListUnmanaged(BfRangeEntry) = .empty;
+        errdefer bfr.deinit(allocator);
+        try bfr.ensureTotalCapacity(allocator, base.bf_ranges.len + self.bf_ranges.len);
+        bfr.appendSliceAssumeCapacity(base.bf_ranges);
+        bfr.appendSliceAssumeCapacity(self.bf_ranges);
+
+        var cids: std.ArrayListUnmanaged(CidSingleEntry) = .empty;
+        errdefer cids.deinit(allocator);
+        try cids.ensureTotalCapacity(allocator, base.cid_single.len + self.cid_single.len);
+        cids.appendSliceAssumeCapacity(base.cid_single);
+        cids.appendSliceAssumeCapacity(self.cid_single);
+
+        var cidr: std.ArrayListUnmanaged(CidRangeEntry) = .empty;
+        errdefer cidr.deinit(allocator);
+        try cidr.ensureTotalCapacity(allocator, base.cid_ranges.len + self.cid_ranges.len);
+        cidr.appendSliceAssumeCapacity(base.cid_ranges);
+        cidr.appendSliceAssumeCapacity(self.cid_ranges);
+
+        finalizeCMapTables(&bfs, &bfr, &cids, &cidr);
+
+        const new_pool = try pool.toOwnedSlice(allocator);
+        errdefer allocator.free(new_pool);
+        const new_bfs = try bfs.toOwnedSlice(allocator);
+        errdefer allocator.free(new_bfs);
+        const new_bfr = try bfr.toOwnedSlice(allocator);
+        errdefer allocator.free(new_bfr);
+        const new_cids = try cids.toOwnedSlice(allocator);
+        errdefer allocator.free(new_cids);
+        const new_cidr = try cidr.toOwnedSlice(allocator);
+
+        allocator.free(self.utf8_pool);
+        allocator.free(self.bf_single);
+        allocator.free(self.bf_ranges);
+        allocator.free(self.cid_single);
+        allocator.free(self.cid_ranges);
+
+        self.utf8_pool = new_pool;
+        self.bf_single = new_bfs;
+        self.bf_ranges = new_bfr;
+        self.cid_single = new_cids;
+        self.cid_ranges = new_cidr;
+    }
+
     pub fn deinit(self: *CMap, allocator: std.mem.Allocator) void {
         if (!self.owns_memory) return;
-        allocator.free(self.codespaces);
+        if (self.use_cmap_name.len > 0) allocator.free(self.use_cmap_name);
+        if (self.codespaces.len > 0 and self.codespaces.ptr != (&identity_codespaces).ptr) {
+            allocator.free(self.codespaces);
+        }
         allocator.free(self.bf_single);
         allocator.free(self.bf_ranges);
         allocator.free(self.utf8_pool);
@@ -250,6 +368,7 @@ pub const CMap = struct {
         // 1. Check bf_single (bfchar / array bfrange) first via O(log N) binary search.
         if (binarySearchBfSingle(self.bf_single, code_len, code)) |entry| {
             if (entry.pool_len == 0) {
+                if (entry.payload == 0xFFFE or entry.payload == 0xFFFF) return null;
                 const cp: u21 = @intCast(entry.payload);
                 const n = std.unicode.utf8Encode(cp, scratch) catch return null;
                 return scratch[0..n];
@@ -257,16 +376,18 @@ pub const CMap = struct {
             const start: usize = entry.payload;
             const end: usize = start + entry.pool_len;
             if (end <= self.utf8_pool.len) {
-                return self.utf8_pool[start..end];
+                const slice = self.utf8_pool[start..end];
+                if (std.mem.eql(u8, slice, "\xEF\xBF\xBE") or std.mem.eql(u8, slice, "\xEF\xBF\xBF")) return null;
+                return slice;
             }
             return null;
         }
 
-        // 2. Check bf_ranges via O(log N) binary search.
+        // 2. Check bf_ranges via O(log N) binary search with prefix-max interval pruning.
         if (binarySearchBfRange(self.bf_ranges, code_len, code)) |entry| {
             const delta: u32 = code - entry.start_code;
             const cp_u32 = @as(u32, entry.base_cp) + delta;
-            if (cp_u32 > 0x10FFFF or (cp_u32 >= 0xD800 and cp_u32 <= 0xDFFF)) return null;
+            if (cp_u32 > 0x10FFFF or (cp_u32 >= 0xD800 and cp_u32 <= 0xDFFF) or cp_u32 == 0xFFFE or cp_u32 == 0xFFFF) return null;
             const cp: u21 = @intCast(cp_u32);
             const n = std.unicode.utf8Encode(cp, scratch) catch return null;
             return scratch[0..n];
@@ -313,6 +434,67 @@ fn binarySearchBfSingle(entries: []const BfSingleEntry, code_len: u8, code: u32)
     return null;
 }
 
+fn applyBaseCMapName(name: []const u8, has_explicit_wmode: bool, writing_mode: *WritingMode, is_identity: *bool) void {
+    if (std.mem.eql(u8, name, "Identity-H")) {
+        is_identity.* = true;
+        if (!has_explicit_wmode) writing_mode.* = .horizontal;
+    } else if (std.mem.eql(u8, name, "Identity-V")) {
+        is_identity.* = true;
+        if (!has_explicit_wmode) writing_mode.* = .vertical;
+    } else if (!has_explicit_wmode and (std.mem.endsWith(u8, name, "-V") or std.mem.eql(u8, name, "V"))) {
+        writing_mode.* = .vertical;
+    }
+}
+
+fn finalizeCMapTables(
+    bf_single: *std.ArrayListUnmanaged(BfSingleEntry),
+    bf_ranges: *std.ArrayListUnmanaged(BfRangeEntry),
+    cid_single: *std.ArrayListUnmanaged(CidSingleEntry),
+    cid_ranges: *std.ArrayListUnmanaged(CidRangeEntry),
+) void {
+    sortAndDedupBfSingle(bf_single);
+    for (bf_ranges.items, 0..) |*e, idx| e.seq = @intCast(idx);
+    std.sort.heap(BfRangeEntry, bf_ranges.items, {}, struct {
+        fn lt(_: void, a: BfRangeEntry, b: BfRangeEntry) bool {
+            if (a.code_len != b.code_len) return a.code_len < b.code_len;
+            if (a.start_code != b.start_code) return a.start_code < b.start_code;
+            return a.seq < b.seq;
+        }
+    }.lt);
+    var cur_len: u8 = 0;
+    var cur_max: u32 = 0;
+    for (bf_ranges.items) |*e| {
+        if (e.code_len != cur_len) {
+            cur_len = e.code_len;
+            cur_max = e.end_code;
+        } else if (e.end_code > cur_max) {
+            cur_max = e.end_code;
+        }
+        e.max_end = cur_max;
+    }
+
+    sortAndDedupCidSingle(cid_single);
+    for (cid_ranges.items, 0..) |*e, idx| e.seq = @intCast(idx);
+    std.sort.heap(CidRangeEntry, cid_ranges.items, {}, struct {
+        fn lt(_: void, a: CidRangeEntry, b: CidRangeEntry) bool {
+            if (a.code_len != b.code_len) return a.code_len < b.code_len;
+            if (a.start_code != b.start_code) return a.start_code < b.start_code;
+            return a.seq < b.seq;
+        }
+    }.lt);
+    cur_len = 0;
+    cur_max = 0;
+    for (cid_ranges.items) |*e| {
+        if (e.code_len != cur_len) {
+            cur_len = e.code_len;
+            cur_max = e.end_code;
+        } else if (e.end_code > cur_max) {
+            cur_max = e.end_code;
+        }
+        e.max_end = cur_max;
+    }
+}
+
 fn binarySearchBfRange(entries: []const BfRangeEntry, code_len: u8, code: u32) ?BfRangeEntry {
     if (entries.len == 0) return null;
     // Find first index with (e.code_len, e.start_code) > (code_len, code).
@@ -327,15 +509,19 @@ fn binarySearchBfRange(entries: []const BfRangeEntry, code_len: u8, code: u32) ?
             hi = mid;
         }
     }
-    // Check candidate at lo - 1 (and a small backward scan in case of overlapping ranges).
-    var back: usize = 0;
-    while (lo > 0 and back < 8) : (back += 1) {
+    var best: ?BfRangeEntry = null;
+    while (lo > 0) {
         lo -= 1;
         const e = entries[lo];
         if (e.code_len != code_len) break;
-        if (code >= e.start_code and code <= e.end_code) return e;
+        if (e.max_end != 0 and e.max_end < code) break;
+        if (code >= e.start_code and code <= e.end_code) {
+            if (best == null or e.seq > best.?.seq) {
+                best = e;
+            }
+        }
     }
-    return null;
+    return best;
 }
 
 fn binarySearchCidSingle(entries: []const CidSingleEntry, code_len: u8, code: u32) ?u32 {
@@ -367,24 +553,29 @@ fn binarySearchCidRange(entries: []const CidRangeEntry, code_len: u8, code: u32)
             hi = mid;
         }
     }
-    var back: usize = 0;
-    while (lo > 0 and back < 8) : (back += 1) {
+    var best: ?CidRangeEntry = null;
+    while (lo > 0) {
         lo -= 1;
         const e = entries[lo];
         if (e.code_len != code_len) break;
-        if (code >= e.start_code and code <= e.end_code) return e;
+        if (e.max_end != 0 and e.max_end < code) break;
+        if (code >= e.start_code and code <= e.end_code) {
+            if (best == null or e.seq > best.?.seq) {
+                best = e;
+            }
+        }
     }
-    return null;
+    return best;
 }
 
 fn sortAndDedupBfSingle(list: *std.ArrayListUnmanaged(BfSingleEntry)) void {
     if (list.items.len <= 1) return;
-    // Insertion/merge stable sort preserves later entries after earlier duplicates.
-    // std.sort.block is stable in Zig std.
-    std.sort.block(BfSingleEntry, list.items, {}, struct {
+    for (list.items, 0..) |*e, idx| e.seq = @intCast(idx);
+    std.sort.heap(BfSingleEntry, list.items, {}, struct {
         fn lt(_: void, a: BfSingleEntry, b: BfSingleEntry) bool {
             if (a.code_len != b.code_len) return a.code_len < b.code_len;
-            return a.code < b.code;
+            if (a.code != b.code) return a.code < b.code;
+            return a.seq < b.seq;
         }
     }.lt);
     // Deduplicate in-place, keeping the last entry for identical (code_len, code).
@@ -405,10 +596,12 @@ fn sortAndDedupBfSingle(list: *std.ArrayListUnmanaged(BfSingleEntry)) void {
 
 fn sortAndDedupCidSingle(list: *std.ArrayListUnmanaged(CidSingleEntry)) void {
     if (list.items.len <= 1) return;
-    std.sort.block(CidSingleEntry, list.items, {}, struct {
+    for (list.items, 0..) |*e, idx| e.seq = @intCast(idx);
+    std.sort.heap(CidSingleEntry, list.items, {}, struct {
         fn lt(_: void, a: CidSingleEntry, b: CidSingleEntry) bool {
             if (a.code_len != b.code_len) return a.code_len < b.code_len;
-            return a.code < b.code;
+            if (a.code != b.code) return a.code < b.code;
+            return a.seq < b.seq;
         }
     }.lt);
     var write: usize = 0;
@@ -811,7 +1004,7 @@ fn parseBfRange(
                 });
             } else {
                 // Rare multi-codepoint scalar bfrange: increment last Unicode scalar value.
-                const span = @min(hi.code - lo.code + 1, 256);
+                const span: u32 = @intCast(@min(@as(u64, hi.code) - @as(u64, lo.code) + 1, 256));
                 const prefix_bytes = utf8_pool.items[dst.pool_offset .. dst.pool_offset + dst.pool_len];
                 // Find start of last UTF-8 codepoint in prefix_bytes.
                 var last_idx = prefix_bytes.len;
@@ -1080,4 +1273,84 @@ test "CMap handles whitespace in hex, comments, lone surrogates, and override pr
     defer empty_cm.deinit(std.testing.allocator);
     try std.testing.expect(empty_cm.isEmpty());
     try std.testing.expect(!empty_cm.hasUnicodeMappings());
+}
+
+test "Regression: CMap supports usecmap, >8 inner range overrides, 32-bit full-span bfrange, and filters FFFE/FFFF noncharacters" {
+    const use_v_src =
+        \\/CIDInit /ProcSet findresource begin
+        \\12 dict begin begincmap
+        \\/Identity-V usecmap
+        \\/CMapName /CustomVert-V def
+        \\endcmap
+    ;
+    var cm_v = try CMap.parse(std.testing.allocator, use_v_src);
+    defer cm_v.deinit(std.testing.allocator);
+    try std.testing.expectEqual(WritingMode.vertical, cm_v.writing_mode);
+    try std.testing.expect(cm_v.is_identity);
+    const step_v = cm_v.nextCode(&.{ 0x12, 0x34 });
+    try std.testing.expectEqual(@as(u8, 2), step_v.byte_len);
+    try std.testing.expectEqual(@as(?u32, 0x1234), cm_v.lookupCid(2, 0x1234));
+
+    const range_src =
+        \\1 begincodespacerange
+        \\<0000> <FFFF>
+        \\endcodespacerange
+        \\14 beginbfrange
+        \\<0001> <00FF> <0001>
+        \\<0010> <0010> <3042>
+        \\<0011> <0011> <3043>
+        \\<0012> <0012> <3044>
+        \\<0013> <0013> <3045>
+        \\<0014> <0014> <3046>
+        \\<0015> <0015> <3047>
+        \\<0016> <0016> <3048>
+        \\<0017> <0017> <3049>
+        \\<0018> <0018> <304A>
+        \\<0019> <0019> <304B>
+        \\<001A> <001A> <304C>
+        \\<1971> <1971> <FFFF>
+        \\<1972> <1972> <FFFE>
+        \\endbfrange
+        \\1 beginbfchar
+        \\<1973> <FFFF>
+        \\endbfchar
+        \\12 begincidrange
+        \\<0001> <00FF> 1
+        \\<0010> <0010> 500
+        \\<0011> <0011> 501
+        \\<0012> <0012> 502
+        \\<0013> <0013> 503
+        \\<0014> <0014> 504
+        \\<0015> <0015> 505
+        \\<0016> <0016> 506
+        \\<0017> <0017> 507
+        \\<0018> <0018> 508
+        \\<0019> <0019> 509
+        \\<001A> <001A> 510
+        \\endcidrange
+    ;
+    var cm_r = try CMap.parse(std.testing.allocator, range_src);
+    defer cm_r.deinit(std.testing.allocator);
+
+    var scratch: [4]u8 = undefined;
+    try std.testing.expectEqualStrings("H", cm_r.lookupUnicode(2, 0x0048, &scratch).?);
+    try std.testing.expectEqualStrings("あ", cm_r.lookupUnicode(2, 0x0010, &scratch).?);
+    try std.testing.expect(cm_r.lookupUnicode(2, 0x1971, &scratch) == null);
+    try std.testing.expect(cm_r.lookupUnicode(2, 0x1972, &scratch) == null);
+    try std.testing.expect(cm_r.lookupUnicode(2, 0x1973, &scratch) == null);
+    try std.testing.expectEqual(@as(?u32, 0x0048), cm_r.lookupCid(2, 0x0048));
+    try std.testing.expectEqual(@as(?u32, 500), cm_r.lookupCid(2, 0x0010));
+
+    // Full 32-bit range <00000000> <FFFFFFFF> multi-codepoint bfrange must not overflow u32.
+    const full32_src =
+        \\1 begincodespacerange
+        \\<00000000> <FFFFFFFF>
+        \\endcodespacerange
+        \\1 beginbfrange
+        \\<00000000> <FFFFFFFF> <00660069>
+        \\endbfrange
+    ;
+    var cm32 = try CMap.parse(std.testing.allocator, full32_src);
+    defer cm32.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("fi", cm32.lookupUnicode(4, 0, &scratch).?);
 }

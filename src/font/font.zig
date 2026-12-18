@@ -52,6 +52,8 @@ pub const CidToGidMap = struct {
 pub const CidWidthRange = struct {
     first_cid: u32,
     last_cid: u32,
+    max_last: u32 = 0,
+    seq: u32 = 0,
     width_1000: f32,
 };
 
@@ -62,11 +64,18 @@ pub const CidWidths = struct {
     pub fn build(allocator: std.mem.Allocator, ranges: []const CidWidthRange) std.mem.Allocator.Error!CidWidths {
         if (ranges.len == 0) return .{};
         const owned = try allocator.dupe(CidWidthRange, ranges);
+        for (owned, 0..) |*r, idx| r.seq = @intCast(idx);
         std.sort.heap(CidWidthRange, owned, {}, struct {
             fn lt(_: void, a: CidWidthRange, b: CidWidthRange) bool {
-                return a.first_cid < b.first_cid;
+                if (a.first_cid != b.first_cid) return a.first_cid < b.first_cid;
+                return a.seq < b.seq;
             }
         }.lt);
+        var cur_max: u32 = 0;
+        for (owned) |*r| {
+            if (r.last_cid > cur_max) cur_max = r.last_cid;
+            r.max_last = cur_max;
+        }
         return .{ .ranges = owned, .owns_memory = true };
     }
 
@@ -89,19 +98,26 @@ pub const CidWidths = struct {
                 hi = mid;
             }
         }
-        var back: usize = 0;
-        while (lo > 0 and back < 8) : (back += 1) {
+        var best: ?CidWidthRange = null;
+        while (lo > 0) {
             lo -= 1;
             const r = self.ranges[lo];
-            if (cid >= r.first_cid and cid <= r.last_cid) return r.width_1000;
+            if (r.max_last != 0 and r.max_last < cid) break;
+            if (cid >= r.first_cid and cid <= r.last_cid) {
+                if (best == null or r.seq > best.?.seq) {
+                    best = r;
+                }
+            }
         }
-        return null;
+        return if (best) |b| b.width_1000 else null;
     }
 };
 
 pub const CidVerticalRange = struct {
     first_cid: u32,
     last_cid: u32,
+    max_last: u32 = 0,
+    seq: u32 = 0,
     w1y_1000: f32,
     vx_1000: f32,
     vy_1000: f32,
@@ -114,11 +130,18 @@ pub const CidVerticalMetrics = struct {
     pub fn build(allocator: std.mem.Allocator, ranges: []const CidVerticalRange) std.mem.Allocator.Error!CidVerticalMetrics {
         if (ranges.len == 0) return .{};
         const owned = try allocator.dupe(CidVerticalRange, ranges);
+        for (owned, 0..) |*r, idx| r.seq = @intCast(idx);
         std.sort.heap(CidVerticalRange, owned, {}, struct {
             fn lt(_: void, a: CidVerticalRange, b: CidVerticalRange) bool {
-                return a.first_cid < b.first_cid;
+                if (a.first_cid != b.first_cid) return a.first_cid < b.first_cid;
+                return a.seq < b.seq;
             }
         }.lt);
+        var cur_max: u32 = 0;
+        for (owned) |*r| {
+            if (r.last_cid > cur_max) cur_max = r.last_cid;
+            r.max_last = cur_max;
+        }
         return .{ .ranges = owned, .owns_memory = true };
     }
 
@@ -141,13 +164,18 @@ pub const CidVerticalMetrics = struct {
                 hi = mid;
             }
         }
-        var back: usize = 0;
-        while (lo > 0 and back < 8) : (back += 1) {
+        var best: ?CidVerticalRange = null;
+        while (lo > 0) {
             lo -= 1;
             const r = self.ranges[lo];
-            if (cid >= r.first_cid and cid <= r.last_cid) return r;
+            if (r.max_last != 0 and r.max_last < cid) break;
+            if (cid >= r.first_cid and cid <= r.last_cid) {
+                if (best == null or r.seq > best.?.seq) {
+                    best = r;
+                }
+            }
         }
-        return null;
+        return best;
     }
 };
 
@@ -308,8 +336,24 @@ pub const GlyphIterator = struct {
 
         if (m.is_cid) {
             if (m.encoding_cmap) |*enc_cm| {
-                step = enc_cm.nextCode(rem);
-                cid = enc_cm.lookupCid(step.byte_len, step.code) orelse step.code;
+                if (enc_cm.codespaces.len > 0) {
+                    step = enc_cm.nextCode(rem);
+                } else if (m.predefined_cmap) |pcmap| {
+                    const pstep = pcmap.nextStep(rem);
+                    step = .{ .code = pstep.code, .byte_len = pstep.byte_len, .matched = pstep.matched };
+                    direct_unicode = pstep.direct_unicode;
+                } else {
+                    step = enc_cm.nextCode(rem);
+                }
+                if (enc_cm.lookupCid(step.byte_len, step.code)) |mapped_cid| {
+                    cid = mapped_cid;
+                } else if (m.predefined_cmap) |pcmap| {
+                    const pstep = pcmap.nextStep(rem);
+                    cid = pstep.cid;
+                    if (direct_unicode == null) direct_unicode = pstep.direct_unicode;
+                } else {
+                    cid = step.code;
+                }
             } else if (m.predefined_cmap) |pcmap| {
                 const pstep = pcmap.nextStep(rem);
                 step = .{ .code = pstep.code, .byte_len = pstep.byte_len, .matched = pstep.matched };
@@ -752,4 +796,28 @@ test "FontMetrics omits undefined codepoints in predefined UniJIS-UCS2-H and GBK
         try text.appendSlice(std.testing.allocator, g.utf8Slice());
     }
     try std.testing.expectEqualStrings("狂柄", text.items);
+}
+
+test "Regression: CidWidths and CidVerticalMetrics lookup handles >8 inner override ranges" {
+    var w_ranges: [13]CidWidthRange = undefined;
+    w_ranges[0] = .{ .first_cid = 1, .last_cid = 255, .width_1000 = 600.0 };
+    for (0..12) |k| {
+        const cid: u32 = @intCast(16 + k);
+        w_ranges[1 + k] = .{ .first_cid = cid, .last_cid = cid, .width_1000 = 1000.0 };
+    }
+    var cw = try CidWidths.build(std.testing.allocator, &w_ranges);
+    defer cw.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(?f32, 1000.0), cw.lookup(20));
+    try std.testing.expectEqual(@as(?f32, 600.0), cw.lookup(0x48));
+
+    var v_ranges: [13]CidVerticalRange = undefined;
+    v_ranges[0] = .{ .first_cid = 1, .last_cid = 255, .w1y_1000 = -1000.0, .vx_1000 = 500.0, .vy_1000 = 880.0 };
+    for (0..12) |k| {
+        const cid: u32 = @intCast(16 + k);
+        v_ranges[1 + k] = .{ .first_cid = cid, .last_cid = cid, .w1y_1000 = -500.0, .vx_1000 = 500.0, .vy_1000 = 880.0 };
+    }
+    var cvm = try CidVerticalMetrics.build(std.testing.allocator, &v_ranges);
+    defer cvm.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(f32, -500.0), cvm.lookup(20).?.w1y_1000);
+    try std.testing.expectEqual(@as(f32, -1000.0), cvm.lookup(0x48).?.w1y_1000);
 }

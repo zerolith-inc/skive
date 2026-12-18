@@ -779,19 +779,12 @@ pub fn decodeFontDict(
     const subtype_str = (try resolveNameStr(doc, scratch, font_dict.get(.Subtype))) orelse "";
     const base_font_str = (try resolveNameStr(doc, scratch, font_dict.get(.BaseFont))) orelse "";
 
-    // Parse `/ToUnicode` CMap stream if present (decoded to backing so raw stream never bloats arena).
+    // Parse `/ToUnicode` CMap stream if present (supporting `/UseCMap` / `usecmap`).
     if (font_dict.get(.ToUnicode)) |tu_entry| {
         const tu_val = try resolveOrNull(doc, scratch, tu_entry);
         if (tu_val.asStream()) |st| {
-            if (doc.decodeStreamToBacking(scratch, st)) |decoded| {
-                defer scratch.backing_allocator.free(decoded);
-                if (font.cmap.CMap.parse(out_alloc, decoded)) |cm| {
-                    fm.to_unicode = cm;
-                } else |err| {
-                    if (err == error.OutOfMemory) return err;
-                }
-            } else |err| {
-                if (err == error.OutOfMemory) return err;
+            if (try parseCMapStreamWithUseCMap(doc, scratch, out_alloc, st, 0)) |parsed_tu| {
+                fm.to_unicode = parsed_tu.cmap;
             }
         }
     }
@@ -801,7 +794,7 @@ pub fn decodeFontDict(
         fm.is_cid = true;
         fm.default_width = 1000.0;
 
-        // Parse `/Encoding` (predefined CMap name or embedded CMap stream).
+        // Parse `/Encoding` (predefined CMap name or embedded CMap stream with `/UseCMap`).
         if (font_dict.get(.Encoding)) |enc_entry| {
             const enc_val = try resolveOrNull(doc, scratch, enc_entry);
             switch (enc_val) {
@@ -827,17 +820,13 @@ pub fn decodeFontDict(
                     }
                 },
                 .stream => |st| {
-                    if (doc.decodeStreamToBacking(scratch, st)) |decoded| {
-                        defer scratch.backing_allocator.free(decoded);
-                        if (font.cmap.CMap.parse(out_alloc, decoded)) |cm| {
-                            fm.writing_mode = cm.writing_mode;
-                            fm.is_identity_cmap = cm.is_identity;
-                            fm.encoding_cmap = cm;
-                        } else |err| {
-                            if (err == error.OutOfMemory) return err;
+                    if (try parseCMapStreamWithUseCMap(doc, scratch, out_alloc, st, 0)) |parsed_enc| {
+                        fm.writing_mode = parsed_enc.cmap.writing_mode;
+                        fm.is_identity_cmap = parsed_enc.cmap.is_identity;
+                        if (parsed_enc.predefined_fallback) |pc| {
+                            fm.predefined_cmap = pc;
                         }
-                    } else |err| {
-                        if (err == error.OutOfMemory) return err;
+                        fm.encoding_cmap = parsed_enc.cmap;
                     }
                 },
                 else => {},
@@ -885,15 +874,15 @@ pub fn decodeFontDict(
                                 fm.cid_v_metrics = try parseCidVerticalMetrics(doc, scratch, out_alloc, w2_arr);
                             }
                         }
-                        // Load embedded `/FontFile2` reverse cmap or hmtx widths only when actually needed.
-                        // Also defer `/CIDToGIDMap` decoding until TrueType cmap/hmtx is actually loaded.
+                        // Load embedded `/FontFile2` reverse cmap (even when `/ToUnicode` is present,
+                        // so partial `/ToUnicode` tables fall through to TrueType `cmap` instead of U+FFFD)
+                        // and hmtx widths when needed.
                         const has_explicit_dw = (desc_dict.get(.DW) != null);
-                        const has_unicode_mapping = (fm.to_unicode != null and !fm.to_unicode.?.isEmpty()) or
-                            (fm.predefined_cmap != null and fm.predefined_cmap.?.isUnicode());
-                        const need_tt_cmap = !has_unicode_mapping;
+                        const has_predefined_unicode = (fm.predefined_cmap != null and fm.predefined_cmap.?.isUnicode());
+                        const need_tt_cmap = !has_predefined_unicode;
                         const need_tt_widths = (fm.cid_widths.ranges.len == 0 and !has_explicit_dw);
                         if (need_tt_cmap or need_tt_widths) {
-                            try loadEmbeddedTrueType(doc, scratch, out_alloc, desc_dict, &fm, need_tt_cmap, need_tt_widths);
+                            try loadEmbeddedTrueType(doc, scratch, out_alloc, desc_dict, &fm, need_tt_cmap, need_tt_widths, tu_missing_or_empty);
                             if (fm.tt_gid_to_unicode != null or fm.tt_font != null) {
                                 if (desc_dict.get(.CIDToGIDMap)) |cgm_entry| {
                                     const cgm_val = try resolveOrNull(doc, scratch, cgm_entry);
@@ -913,12 +902,7 @@ pub fn decodeFontDict(
             }
         }
 
-        fm.space_width = blk: {
-            if (fm.cid_widths.lookup(0x20)) |sw| {
-                if (sw > 50.0) break :blk sw;
-            }
-            break :blk @min(@max(fm.default_width * 0.25, 200.0), 333.0);
-        };
+        fm.space_width = resolveCidSpaceWidth(&fm);
         return fm;
     }
 
@@ -1053,11 +1037,11 @@ pub fn decodeFontDict(
         }
     }
 
-    // Load embedded TrueType `/FontFile2` only when needed for missing/empty `/ToUnicode` without encoding, or missing widths.
-    const need_tt_cmap = tu_missing_or_empty and (fm.encoding_table == null);
+    // Load embedded TrueType `/FontFile2` when encoding is absent (including partial `/ToUnicode` fallback) or widths are missing.
+    const need_tt_cmap = (fm.encoding_table == null);
     const need_tt_widths = (!has_explicit_widths and fm.std14_fallback == null);
     if (need_tt_cmap or need_tt_widths) {
-        try loadEmbeddedTrueType(doc, scratch, out_alloc, font_dict, &fm, need_tt_cmap, need_tt_widths);
+        try loadEmbeddedTrueType(doc, scratch, out_alloc, font_dict, &fm, need_tt_cmap, need_tt_widths, tu_missing_or_empty);
     }
 
     // Ensure non-CID fonts always have an encoding fallback when ToUnicode & TrueType cmap are absent.
@@ -1075,6 +1059,135 @@ pub fn decodeFontDict(
 }
 
 const max_partial_tu_type1_stream_bytes: u64 = 128 * 1024;
+const max_partial_tu_sfnt_compressed_bytes: u64 = 2 * 1024 * 1024;
+
+const ParsedCMapStream = struct {
+    cmap: font.cmap.CMap,
+    predefined_fallback: ?font.cjk.PredefinedCMap = null,
+};
+
+fn parseCMapStreamWithUseCMap(
+    doc: *const core.Document,
+    scratch: *core.PageScratch,
+    out_alloc: std.mem.Allocator,
+    st: core.StreamRef,
+    depth: u8,
+) anyerror!?ParsedCMapStream {
+    const decoded = doc.decodeStreamToBacking(scratch, st) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return null,
+    };
+    defer scratch.backing_allocator.free(decoded);
+
+    var cm = try font.cmap.CMap.parse(out_alloc, decoded);
+    errdefer cm.deinit(out_alloc);
+
+    var predefined_fallback: ?font.cjk.PredefinedCMap = null;
+    var base_name: ?[]const u8 = null;
+
+    if (st.dict.get(.UseCMap)) |uc_entry| {
+        const uc_val = try resolveOrNull(doc, scratch, uc_entry);
+        switch (uc_val) {
+            .name => |nid| {
+                base_name = scratch.local_names.resolve(nid);
+            },
+            .stream => |base_st| {
+                if (depth < 4) {
+                    if (try parseCMapStreamWithUseCMap(doc, scratch, out_alloc, base_st, depth + 1)) |base_parsed_in| {
+                        var base_parsed = base_parsed_in;
+                        defer base_parsed.cmap.deinit(out_alloc);
+                        try cm.inheritBase(out_alloc, &base_parsed.cmap);
+                        predefined_fallback = base_parsed.predefined_fallback;
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+
+    if (base_name == null and cm.use_cmap_name.len > 0) {
+        base_name = cm.use_cmap_name;
+    }
+
+    if (base_name) |bname| {
+        if (font.cjk.PredefinedCMap.fromName(bname)) |pc| {
+            predefined_fallback = pc;
+            if (!cm.has_explicit_wmode) cm.writing_mode = pc.writingMode();
+            if (pc.isIdentity()) {
+                cm.is_identity = true;
+                var id_cm = font.cmap.CMap.identity(cm.writing_mode);
+                try cm.inheritBase(out_alloc, &id_cm);
+            }
+        } else {
+            if (!cm.has_explicit_wmode and (std.mem.endsWith(u8, bname, "-V") or std.mem.eql(u8, bname, "V"))) {
+                cm.writing_mode = .vertical;
+            }
+            if (isUtf16PredefinedCMap(bname)) {
+                cm.is_identity = true;
+                var id_cm = font.cmap.CMap.identity(cm.writing_mode);
+                try cm.inheritBase(out_alloc, &id_cm);
+            }
+        }
+    }
+
+    return .{
+        .cmap = cm,
+        .predefined_fallback = predefined_fallback,
+    };
+}
+
+fn resolveCidForCode(fm: *const font.FontMetrics, code_len: u8, code: u32) u32 {
+    if (fm.encoding_cmap) |*enc_cm| {
+        if (enc_cm.lookupCid(code_len, code)) |cid| return cid;
+    }
+    if (fm.predefined_cmap) |pcmap| {
+        var raw: [4]u8 = .{ 0, 0, 0, 0 };
+        const clen: usize = @min(@max(@as(usize, code_len), 1), 4);
+        for (0..clen) |idx| {
+            const shift: u5 = @intCast((clen - 1 - idx) * 8);
+            raw[idx] = @truncate(code >> shift);
+        }
+        return pcmap.nextStep(raw[0..clen]).cid;
+    }
+    return code;
+}
+
+fn resolveCidSpaceWidth(fm: *const font.FontMetrics) f32 {
+    if (fm.to_unicode) |*tu| {
+        if (!tu.isEmpty()) {
+            for (tu.bf_single) |e| {
+                const is_space = (e.pool_len == 0 and e.payload == 0x20) or
+                    (e.pool_len == 1 and e.payload < tu.utf8_pool.len and tu.utf8_pool[e.payload] == ' ');
+                if (is_space) {
+                    const cid = resolveCidForCode(fm, e.code_len, e.code);
+                    const sw = fm.glyphWidth1000(e.code, cid);
+                    if (sw >= 50.0 and sw <= 750.0) return sw;
+                }
+            }
+            for (tu.bf_ranges) |e| {
+                if (e.base_cp <= 0x20 and (0x20 - @as(u32, e.base_cp)) <= (e.end_code - e.start_code)) {
+                    const code = e.start_code + (0x20 - @as(u32, e.base_cp));
+                    const cid = resolveCidForCode(fm, e.code_len, code);
+                    const sw = fm.glyphWidth1000(code, cid);
+                    if (sw >= 50.0 and sw <= 750.0) return sw;
+                }
+            }
+        }
+    }
+
+    const candidates = [_][]const u8{ &.{ 0x00, 0x20 }, &.{0x20} };
+    for (candidates) |cand| {
+        var it = fm.iterateGlyphs(cand);
+        if (it.next()) |g| {
+            if (it.next() == null and !g.unmapped and std.mem.eql(u8, g.utf8Slice(), " ")) {
+                const sw = g.width_em * 1000.0;
+                if (sw >= 50.0 and sw <= 750.0) return sw;
+            }
+        }
+    }
+
+    return @min(@max(fm.default_width * 0.25, 200.0), 300.0);
+}
 
 fn loadEmbeddedType1OrCffEncoding(
     doc: *const core.Document,
@@ -1090,21 +1203,17 @@ fn loadEmbeddedType1OrCffEncoding(
     const ff_entry = if (fd_dict.get(.FontFile)) |e| blk: {
         is_type1_stream = true;
         break :blk e;
-    } else if (tu_missing_or_empty)
-        fd_dict.get(.FontFile3) orelse return null
-    else
-        return null;
+    } else fd_dict.get(.FontFile3) orelse return null;
 
     const ff_val = try resolveOrNull(doc, scratch, ff_entry);
     const st = ff_val.asStream() orelse return null;
 
-    if (!tu_missing_or_empty) {
-        if (!is_type1_stream or st.data_len >= max_partial_tu_type1_stream_bytes) return null;
-    } else if (!is_type1_stream) {
+    if (!is_type1_stream) {
         if (try resolveNameStr(doc, scratch, st.dict.get(.Subtype))) |sub| {
             if (std.mem.eql(u8, sub, "CIDFontType0C")) return null;
         }
     }
+    if (!tu_missing_or_empty and st.data_len >= max_partial_tu_type1_stream_bytes) return null;
 
     const raw = doc.decodeStreamToBacking(scratch, st) catch |err| switch (err) {
         error.OutOfMemory => return err,
@@ -1123,6 +1232,7 @@ fn loadEmbeddedTrueType(
     fm: *font.FontMetrics,
     build_rev_cmap: bool,
     keep_hmtx: bool,
+    allow_large_sfnt: bool,
 ) anyerror!void {
     const fd_entry = dict.get(.FontDescriptor) orelse return;
     const fd_val = try resolveOrNull(doc, scratch, fd_entry);
@@ -1131,6 +1241,7 @@ fn loadEmbeddedTrueType(
     const ff2_entry = fd_dict.get(.FontFile2) orelse return;
     const ff2_val = try resolveOrNull(doc, scratch, ff2_entry);
     const st = ff2_val.asStream() orelse return;
+    if (!allow_large_sfnt and !keep_hmtx and st.data_len > max_partial_tu_sfnt_compressed_bytes) return;
 
     // Decode SFNT into backing allocator and free immediately so 14 MiB glyf binaries never bloat ResourceTable.arena.
     const raw = doc.decodeStreamToBacking(scratch, st) catch |err| switch (err) {

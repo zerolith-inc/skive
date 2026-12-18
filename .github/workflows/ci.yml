@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, Test & Verify Targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libutf8proc-dev
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Zig 0.16.0
+        uses: mlugg/setup-zig@v2
+        with:
+          version: "0.16.0"
+
+      - name: Test corpus fetcher and manifest generator
+        run: python3 -m unittest scripts/test_fetch_corpus.py
+
+      - name: Run Zig unit and integration tests
+        run: zig build test --summary all
+
+      - name: Build ReleaseFast CLI, C-ABI static library, ReleaseSmall WASM, and benchmark harness
+        run: |
+          zig build -Doptimize=ReleaseFast
+          zig build lib -Doptimize=ReleaseFast
+          zig build wasm
+          zig build bench -Doptimize=ReleaseFast
+
+      - name: Enforce WASM <= 250 KB gzipped size gate
+        run: |
+          raw_bytes="$(wc -c < zig-out/bin/skive.wasm)"
+          gzip_bytes="$(gzip -9 -c zig-out/bin/skive.wasm | wc -c)"
+          echo "skive.wasm raw=${raw_bytes} bytes, gzip=${gzip_bytes} bytes"
+          if (( gzip_bytes > 250000 )); then
+            echo "::error::skive.wasm gzipped size ${gzip_bytes} exceeds 250000-byte budget"
+            exit 1
+          fi
+
+      - name: Run skive-bench oracle sensitivity self-check
+        run: ./zig-out/bin/skive-bench self-check --runs 7
+
+      - name: Verify C-ABI static library contract
+        run: |
+          cc -O2 -Wall -Wextra -Iinclude scripts/verify-c-abi.c zig-out/lib/libskive.a -lm -o /tmp/skive-c-verify
+          /tmp/skive-c-verify self-test
+
+      - name: Verify WebAssembly exports, options, non-zero sentinel, and OOM zero-leak contract
+        run: node scripts/verify-wasm.mjs self-test
+
+      - name: Verify CLI mmap, stdin '-', budget ceiling, and classified exit codes
+        run: |
+          set -euo pipefail
+          test "$(./zig-out/bin/skive --version)" = "skive 0.1.2"
+          python3 - << 'PY' > /tmp/ci-smoke.pdf
+          import sys
+          sys.stdout.buffer.write(
+              b"%PDF-1.7\n"
+              b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+              b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+              b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n"
+              b"4 0 obj << /Length 38 >>\nstream\nBT /F1 12 Tf 72 720 Td (Hello CI!) Tj ET\nendstream\nendobj\n"
+              b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n"
+              b"trailer << /Size 6 /Root 1 0 R >>\n%%EOF\n"
+          )
+          PY
+          file_sha="$(./zig-out/bin/skive json --born-digital-only --no-spans /tmp/ci-smoke.pdf | sha256sum | awk '{print $1}')"
+          stdin_sha="$(./zig-out/bin/skive json --born-digital-only --no-spans - < /tmp/ci-smoke.pdf | sha256sum | awk '{print $1}')"
+          test "$file_sha" = "$stdin_sha"
+          set +e
+          head -c 200000 /dev/zero | ./zig-out/bin/skive extract --mem-budget 65536 - >/dev/null 2>/tmp/ci-err.txt
+          rc=$?
+          set -e
+          test "$rc" -eq 5
+          grep -q "skive: -: memory budget exceeded" /tmp/ci-err.txt

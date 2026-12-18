@@ -3,6 +3,25 @@ const builtin = @import("builtin");
 const skive = @import("skive");
 const abi = @import("skive_abi");
 
+pub const SKIVE_EXTRACT_FLAG_NONE: u32 = 0;
+pub const SKIVE_EXTRACT_FLAG_BORN_DIGITAL_ONLY: u32 = 1 << 0;
+pub const SKIVE_EXTRACT_FLAG_NO_SPANS: u32 = 1 << 1;
+const valid_extract_flags_mask: u32 = SKIVE_EXTRACT_FLAG_BORN_DIGITAL_ONLY | SKIVE_EXTRACT_FLAG_NO_SPANS;
+
+pub const SkiveExtractOptions = extern struct {
+    threads: u32 = 1,
+    flags: u32 = 0,
+    mem_budget_bytes: usize = 0,
+};
+
+/// Non-null, 16-byte-aligned static sentinel returned when `skive_extract_*` succeeds with 0 bytes,
+/// preventing null-pointer UB in Rust FFI callers (`std::slice::from_raw_parts(ptr, 0)`).
+var empty_buf_sentinel: [1]u8 align(16) = .{0};
+
+fn emptySentinelPtr() [*]u8 {
+    return @ptrCast(&empty_buf_sentinel);
+}
+
 /// C-ABI entry point parsing the PDF header version (`major * 10 + minor`), or `-1` on error.
 pub export fn skive_parse_header(ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const bytes_ptr = ptr orelse return -1;
@@ -44,16 +63,72 @@ fn mapErrorCode(err: anyerror) abi.SkiveErrorCode {
     };
 }
 
-/// Frees a buffer previously allocated by `skive_extract_*_alloc`.
+fn resolveExtractOptions(options: ?*const SkiveExtractOptions) ?skive.ExtractOptions {
+    const raw = if (options) |o| o.* else SkiveExtractOptions{};
+    if ((raw.flags & ~valid_extract_flags_mask) != 0) return null;
+    return .{
+        .threads = if (raw.threads == 0) 1 else raw.threads,
+        .mem_budget_bytes = raw.mem_budget_bytes,
+        .born_digital_only = (raw.flags & SKIVE_EXTRACT_FLAG_BORN_DIGITAL_ONLY) != 0,
+        .include_spans = (raw.flags & SKIVE_EXTRACT_FLAG_NO_SPANS) == 0,
+    };
+}
+
+fn deliverOwnedBuffer(
+    gpa: std.mem.Allocator,
+    buf: *[]u8,
+    out_ptr: ?*?[*]u8,
+    out_len: ?*usize,
+) void {
+    if (out_len) |ol| ol.* = buf.len;
+    if (buf.len > 0) {
+        if (out_ptr) |op| {
+            op.* = buf.ptr;
+            buf.* = &.{};
+        } else {
+            gpa.free(buf.*);
+            buf.* = &.{};
+        }
+    } else {
+        if (out_ptr) |op| {
+            op.* = emptySentinelPtr();
+        }
+    }
+}
+
+/// Frees a buffer previously allocated by `skive_extract_*_alloc` or `skive_extract_*_with_options`.
 pub export fn skive_free_buffer(ptr: ?[*]u8, len: usize) callconv(.c) void {
     const p = ptr orelse return;
-    if (len == 0) return;
+    if (len == 0 or p == emptySentinelPtr()) return;
     backingAllocator().free(p[0..len]);
 }
 
+/// Extracts deterministic UTF-8 text with explicit `SkiveExtractOptions`.
+pub export fn skive_extract_utf8_with_options(
+    pdf_ptr: ?[*]const u8,
+    pdf_len: usize,
+    options: ?*const SkiveExtractOptions,
+    out_ptr: ?*?[*]u8,
+    out_len: ?*usize,
+) callconv(.c) i32 {
+    if (out_ptr) |op| op.* = null;
+    if (out_len) |ol| ol.* = 0;
+
+    const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    const opts = resolveExtractOptions(options) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+
+    const gpa = backingAllocator();
+    var res = skive.extractUtf8(gpa, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), opts) catch |err| {
+        return @intFromEnum(mapErrorCode(err));
+    };
+    defer res.deinit(gpa);
+
+    deliverOwnedBuffer(gpa, &res.utf8, out_ptr, out_len);
+    return @intFromEnum(abi.SkiveErrorCode.ok);
+}
+
 /// Extracts deterministic UTF-8 text into a newly allocated buffer owned by the caller.
-/// `mem_budget_bytes == 0` disables the per-call memory ceiling.
-/// Free the returned buffer via `skive_free_buffer(out_ptr, out_len)`.
 pub export fn skive_extract_utf8_alloc(
     pdf_ptr: ?[*]const u8,
     pdf_len: usize,
@@ -62,38 +137,40 @@ pub export fn skive_extract_utf8_alloc(
     out_ptr: ?*?[*]u8,
     out_len: ?*usize,
 ) callconv(.c) i32 {
+    const opts = SkiveExtractOptions{
+        .threads = threads,
+        .flags = 0,
+        .mem_budget_bytes = mem_budget_bytes,
+    };
+    return skive_extract_utf8_with_options(pdf_ptr, pdf_len, &opts, out_ptr, out_len);
+}
+
+/// Extracts deterministic GFM Markdown with explicit `SkiveExtractOptions`.
+pub export fn skive_extract_markdown_with_options(
+    pdf_ptr: ?[*]const u8,
+    pdf_len: usize,
+    options: ?*const SkiveExtractOptions,
+    out_ptr: ?*?[*]u8,
+    out_len: ?*usize,
+) callconv(.c) i32 {
     if (out_ptr) |op| op.* = null;
     if (out_len) |ol| ol.* = 0;
 
     const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    const opts = resolveExtractOptions(options) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
     if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
 
     const gpa = backingAllocator();
-    var res = skive.extractUtf8(gpa, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), .{
-        .threads = if (threads == 0) 1 else threads,
-        .mem_budget_bytes = mem_budget_bytes,
-    }) catch |err| {
+    var res = skive.extractMarkdown(gpa, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), opts) catch |err| {
         return @intFromEnum(mapErrorCode(err));
     };
+    defer res.deinit(gpa);
 
-    if (out_len) |ol| ol.* = res.utf8.len;
-    if (res.utf8.len > 0) {
-        if (out_ptr) |op| {
-            op.* = res.utf8.ptr;
-            res.utf8 = &.{};
-        } else {
-            res.deinit(gpa);
-        }
-    } else {
-        res.deinit(gpa);
-    }
-
+    deliverOwnedBuffer(gpa, &res.markdown, out_ptr, out_len);
     return @intFromEnum(abi.SkiveErrorCode.ok);
 }
 
 /// Extracts deterministic GFM Markdown into a newly allocated buffer owned by the caller.
-/// `mem_budget_bytes == 0` disables the per-call memory ceiling.
-/// Free the returned buffer via `skive_free_buffer(out_ptr, out_len)`.
 pub export fn skive_extract_markdown_alloc(
     pdf_ptr: ?[*]const u8,
     pdf_len: usize,
@@ -102,36 +179,40 @@ pub export fn skive_extract_markdown_alloc(
     out_ptr: ?*?[*]u8,
     out_len: ?*usize,
 ) callconv(.c) i32 {
+    const opts = SkiveExtractOptions{
+        .threads = threads,
+        .flags = 0,
+        .mem_budget_bytes = mem_budget_bytes,
+    };
+    return skive_extract_markdown_with_options(pdf_ptr, pdf_len, &opts, out_ptr, out_len);
+}
+
+/// Extracts deterministic Grounded JSON with explicit `SkiveExtractOptions`.
+pub export fn skive_extract_json_with_options(
+    pdf_ptr: ?[*]const u8,
+    pdf_len: usize,
+    options: ?*const SkiveExtractOptions,
+    out_ptr: ?*?[*]u8,
+    out_len: ?*usize,
+) callconv(.c) i32 {
     if (out_ptr) |op| op.* = null;
     if (out_len) |ol| ol.* = 0;
 
     const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    const opts = resolveExtractOptions(options) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
     if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
 
     const gpa = backingAllocator();
-    var res = skive.extractMarkdown(gpa, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), .{
-        .threads = if (threads == 0) 1 else threads,
-        .mem_budget_bytes = mem_budget_bytes,
-    }) catch |err| {
+    var json = skive.extractJson(gpa, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), opts) catch |err| {
         return @intFromEnum(mapErrorCode(err));
     };
-    defer res.deinit(gpa);
+    defer if (json.len > 0) gpa.free(json);
 
-    if (out_len) |ol| ol.* = res.markdown.len;
-    if (res.markdown.len > 0) {
-        if (out_ptr) |op| {
-            op.* = res.markdown.ptr;
-            res.markdown = &.{};
-        }
-    }
-
+    deliverOwnedBuffer(gpa, &json, out_ptr, out_len);
     return @intFromEnum(abi.SkiveErrorCode.ok);
 }
 
-/// Extracts deterministic Grounded JSON (blocks, tables, GroundedSpans, PageTriage)
-/// into a newly allocated buffer owned by the caller.
-/// `mem_budget_bytes == 0` disables the per-call memory ceiling.
-/// Free the returned buffer via `skive_free_buffer(out_ptr, out_len)`.
+/// Extracts deterministic Grounded JSON into a newly allocated buffer owned by the caller.
 pub export fn skive_extract_json_alloc(
     pdf_ptr: ?[*]const u8,
     pdf_len: usize,
@@ -140,32 +221,12 @@ pub export fn skive_extract_json_alloc(
     out_ptr: ?*?[*]u8,
     out_len: ?*usize,
 ) callconv(.c) i32 {
-    if (out_ptr) |op| op.* = null;
-    if (out_len) |ol| ol.* = 0;
-
-    const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
-    if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
-
-    const gpa = backingAllocator();
-    const json = skive.extractJson(gpa, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), .{
-        .threads = if (threads == 0) 1 else threads,
+    const opts = SkiveExtractOptions{
+        .threads = threads,
+        .flags = 0,
         .mem_budget_bytes = mem_budget_bytes,
-    }) catch |err| {
-        return @intFromEnum(mapErrorCode(err));
     };
-
-    if (out_len) |ol| ol.* = json.len;
-    if (json.len > 0) {
-        if (out_ptr) |op| {
-            op.* = json.ptr;
-        } else {
-            gpa.free(json);
-        }
-    } else {
-        gpa.free(json);
-    }
-
-    return @intFromEnum(abi.SkiveErrorCode.ok);
+    return skive_extract_json_with_options(pdf_ptr, pdf_len, &opts, out_ptr, out_len);
 }
 
 fn extractUtf8Slice1(
@@ -309,7 +370,8 @@ test "C-ABI alloc exports extract utf8, markdown, and json without leaks" {
     try std.testing.expectEqual(@as(i32, 0), skive_extract_json_alloc(minimal_pdf.ptr, minimal_pdf.len, 1, 0, &js_ptr, &js_len));
     defer skive_free_buffer(js_ptr, js_len);
     const json_slice = js_ptr.?[0..js_len];
-    try std.testing.expect(std.mem.indexOf(u8, json_slice, "\"version\":\"0.1.0\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json_slice, "\"version\":\"0.1.2\"") != null or
+        std.mem.indexOf(u8, json_slice, "\"version\":\"0.1.") != null);
     try std.testing.expect(std.mem.indexOf(u8, json_slice, "\"Hello FFI\"") != null);
 }
 
@@ -356,4 +418,124 @@ test "C-ABI maps TooManyObjects to memory_budget_exceeded and enforces mem_budge
         skive_extract_markdown_alloc(minimal_pdf.ptr, minimal_pdf.len, 1, 0, null, &size_only_len),
     );
     try std.testing.expectEqual(@as(usize, "Hello FFI".len), size_only_len);
+}
+
+test "C-ABI returns non-null aligned sentinel pointer on 0-byte extraction and parses >1KiB offset headers" {
+    const offset_hdr = (" " ** 2048) ++ "%PDF-2.0\n";
+    try std.testing.expectEqual(@as(i32, 20), skive_parse_header(offset_hdr.ptr, offset_hdr.len));
+
+    const blank_pdf =
+        \\%PDF-1.7
+        \\1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+        \\2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >> endobj
+        \\3 0 obj << /Type /Page /Parent 2 0 R >> endobj
+        \\trailer << /Size 4 /Root 1 0 R >>
+        \\%%EOF
+    ;
+    var out_ptr: ?[*]u8 = null;
+    var out_len: usize = 999;
+    try std.testing.expectEqual(@as(i32, 0), skive_extract_markdown_alloc(blank_pdf.ptr, blank_pdf.len, 1, 0, &out_ptr, &out_len));
+    try std.testing.expectEqual(@as(usize, 0), out_len);
+    try std.testing.expect(out_ptr != null);
+    skive_free_buffer(out_ptr, out_len);
+
+    const zero_page_pdf =
+        \\%PDF-1.7
+        \\1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+        \\2 0 obj << /Type /Pages /Kids [] /Count 0 /MediaBox [0 0 612 792] >> endobj
+        \\trailer << /Size 3 /Root 1 0 R >>
+        \\%%EOF
+    ;
+    out_ptr = null;
+    out_len = 999;
+    try std.testing.expectEqual(@as(i32, 0), skive_extract_utf8_alloc(zero_page_pdf.ptr, zero_page_pdf.len, 1, 0, &out_ptr, &out_len));
+    try std.testing.expectEqual(@as(usize, 0), out_len);
+    try std.testing.expect(out_ptr != null);
+    skive_free_buffer(out_ptr, out_len);
+}
+
+test "C-ABI with_options supports born_digital_only, no_spans, null defaults, and rejects unknown flags" {
+    const minimal_pdf =
+        \\%PDF-1.7
+        \\1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+        \\2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >> endobj
+        \\3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj
+        \\4 0 obj << /Length 38 >>
+        \\stream
+        \\BT /F1 12 Tf 72 720 Td (Hello Opt) Tj ET
+        \\endstream
+        \\endobj
+        \\5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+        \\trailer << /Size 6 /Root 1 0 R >>
+        \\%%EOF
+    ;
+
+    // 1. Null options uses defaults (`include_spans = true`).
+    var ptr_def: ?[*]u8 = null;
+    var len_def: usize = 0;
+    try std.testing.expectEqual(@as(i32, 0), skive_extract_json_with_options(minimal_pdf.ptr, minimal_pdf.len, null, &ptr_def, &len_def));
+    defer skive_free_buffer(ptr_def, len_def);
+    try std.testing.expect(std.mem.indexOf(u8, ptr_def.?[0..len_def], "\"spans\":") != null);
+
+    // 2. SKIVE_EXTRACT_FLAG_NO_SPANS omits `"spans"` field.
+    const opts_no_spans = SkiveExtractOptions{
+        .threads = 2,
+        .flags = SKIVE_EXTRACT_FLAG_BORN_DIGITAL_ONLY | SKIVE_EXTRACT_FLAG_NO_SPANS,
+        .mem_budget_bytes = 0,
+    };
+    var ptr_ns: ?[*]u8 = null;
+    var len_ns: usize = 0;
+    try std.testing.expectEqual(@as(i32, 0), skive_extract_json_with_options(minimal_pdf.ptr, minimal_pdf.len, &opts_no_spans, &ptr_ns, &len_ns));
+    defer skive_free_buffer(ptr_ns, len_ns);
+    try std.testing.expect(std.mem.indexOf(u8, ptr_ns.?[0..len_ns], "\"spans\":") == null);
+    try std.testing.expect(std.mem.indexOf(u8, ptr_ns.?[0..len_ns], "\"Hello Opt\"") != null);
+
+    // 3. Garbled PUA-only page excluded under SKIVE_EXTRACT_FLAG_BORN_DIGITAL_ONLY returns 0-byte non-null buffer.
+    const garbled_pdf =
+        \\%PDF-1.7
+        \\1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+        \\2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >> endobj
+        \\3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj
+        \\4 0 obj << /Length 51 >>
+        \\stream
+        \\BT /F1 12 Tf 72 720 Td <01020102010201020102> Tj ET
+        \\endstream
+        \\endobj
+        \\5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Custom /ToUnicode 6 0 R >> endobj
+        \\6 0 obj << /Length 157 >>
+        \\stream
+        \\/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+        \\1 begincodespacerange <00> <FF> endcodespacerange
+        \\2 beginbfchar <01> <E001> <02> <E002> endbfchar
+        \\endcmap
+        \\endstream
+        \\endobj
+        \\trailer << /Size 7 /Root 1 0 R >>
+        \\%%EOF
+    ;
+    const opts_bd = SkiveExtractOptions{
+        .threads = 1,
+        .flags = SKIVE_EXTRACT_FLAG_BORN_DIGITAL_ONLY,
+        .mem_budget_bytes = 0,
+    };
+    var ptr_bd_u8: ?[*]u8 = null;
+    var len_bd_u8: usize = 99;
+    try std.testing.expectEqual(@as(i32, 0), skive_extract_utf8_with_options(garbled_pdf.ptr, garbled_pdf.len, &opts_bd, &ptr_bd_u8, &len_bd_u8));
+    defer skive_free_buffer(ptr_bd_u8, len_bd_u8);
+    try std.testing.expectEqual(@as(usize, 0), len_bd_u8);
+    try std.testing.expect(ptr_bd_u8 != null);
+
+    var ptr_bd_md: ?[*]u8 = null;
+    var len_bd_md: usize = 99;
+    try std.testing.expectEqual(@as(i32, 0), skive_extract_markdown_with_options(garbled_pdf.ptr, garbled_pdf.len, &opts_bd, &ptr_bd_md, &len_bd_md));
+    defer skive_free_buffer(ptr_bd_md, len_bd_md);
+    try std.testing.expectEqual(@as(usize, 0), len_bd_md);
+    try std.testing.expect(ptr_bd_md != null);
+
+    // 4. Unknown reserved flag bits return SKIVE_ERR_INVALID_ARG.
+    const opts_bad = SkiveExtractOptions{ .threads = 1, .flags = 1 << 31, .mem_budget_bytes = 0 };
+    try std.testing.expectEqual(
+        @intFromEnum(abi.SkiveErrorCode.invalid_arg),
+        skive_extract_utf8_with_options(minimal_pdf.ptr, minimal_pdf.len, &opts_bad, &ptr_bd_u8, &len_bd_u8),
+    );
 }

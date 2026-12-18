@@ -3,6 +3,7 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const strip_release: ?bool = if (optimize != .Debug) true else null;
 
     const mod = b.addModule("skive", .{
         .root_source_file = b.path("src/root.zig"),
@@ -45,7 +46,8 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{
+            .strip = strip_release,
+                .imports = &.{
                 .{ .name = "skive", .module = mod },
             },
         }),
@@ -134,6 +136,12 @@ pub fn build(b: *std.Build) void {
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,
+        .cpu_features_add = std.Target.wasm.featureSet(&.{
+            .simd128,
+            .bulk_memory,
+            .sign_ext,
+            .mutable_globals,
+        }),
     });
     const wasm_mod = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),

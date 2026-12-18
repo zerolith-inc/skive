@@ -47,6 +47,24 @@ pub const OracleRecord = struct {
     mutool_norm_text: []const u8 = "",
 };
 
+pub fn isMalformedFuzzCategory(category: []const u8) bool {
+    return std.mem.eql(u8, category, "malformed_fuzz") or std.mem.eql(u8, category, "fuzz");
+}
+
+pub fn computeExpectedValid(ora: OracleRecord) bool {
+    if (isMalformedFuzzCategory(ora.category)) return false;
+    return ora.pdfinfo_ok or ora.qpdf_ok;
+}
+
+pub fn computeOracleNonWsChars(ora: OracleRecord) usize {
+    if (ora.pdftotext_ok and ora.mutool_ok) {
+        return @min(ora.pdftotext_non_ws_chars, ora.mutool_non_ws_chars);
+    }
+    if (ora.pdftotext_ok) return ora.pdftotext_non_ws_chars;
+    if (ora.mutool_ok) return ora.mutool_non_ws_chars;
+    return 0;
+}
+
 pub const TimingSummary = struct {
     runs: usize,
     median_ms: f64,
@@ -306,7 +324,8 @@ fn verifyEngineGates(
 
         g1_inputs[i] = .{
             .expect_valid = doc.expect_valid,
-            .error_code = effective_code,
+            .error_code = code1,
+            .error_code_multi = code_n,
             .panicked = false,
             .timed_out = effective_code == .timeout,
             .sha256_single = hash1,
@@ -317,6 +336,7 @@ fn verifyEngineGates(
         };
 
         g2_inputs[i] = .{
+            .expect_valid = doc.expect_valid,
             .oracle_pages = doc.oracle_pages,
             .actual_pages = stats1.pages_processed,
         };
@@ -564,7 +584,7 @@ fn runOracleBaselineCmd(
         else
             .{ .consensus = false, .agreement_f1 = 0.0 };
 
-        if (pdfinfo_out.ok or qpdf_out.ok) valid_count += 1;
+        if (!isMalformedFuzzCategory(entry.category) and (pdfinfo_out.ok or qpdf_out.ok)) valid_count += 1;
         if (cons.consensus) {
             consensus_count += 1;
         } else if (pdftotext_out.ok or mutool_out.ok) {
@@ -773,7 +793,7 @@ fn printEngineReport(stdout: *Io.Writer, res: EngineEvalResult) !void {
     const verdict = if (res.passed()) "PASS" else "FAIL";
 
     try stdout.print(
-        "engine={s} runs={d} median_ms={d:.4} range_ms=[{d:.4}..{d:.4}] spread_ms={d:.4} mb_s={d:.2} pages_s={d:.1} errors={d} pages={d} glyphs={d} decomp_bytes={d} needs_ocr={d} peak_arena={d} gate1={s}(err={d},det={d},zero_work={d}) gate2={s}(page_mis={d}) gate3={s}(cons_fail={d},reg={d},min_cp_f1={d:.6},min_tri_f1={d:.6}) verdict={s}\n",
+        "engine={s} runs={d} median_ms={d:.4} range_ms=[{d:.4}..{d:.4}] spread_ms={d:.4} mb_s={d:.2} pages_s={d:.1} errors={d} pages={d} glyphs={d} decomp_bytes={d} needs_ocr={d} peak_arena={d} gate1={s}(err={d},det={d},zero_work={d}) gate2={s}(page_mis={d}) gate3={s}(cons_fail={d},split_drops={d},reg={d},min_cp_f1={d:.6},min_tri_f1={d:.6}) verdict={s}\n",
         .{
             res.name,
             res.timing.runs,
@@ -797,6 +817,7 @@ fn printEngineReport(stdout: *Io.Writer, res: EngineEvalResult) !void {
             res.gate2.page_mismatches,
             g3_str,
             res.gate3.consensus_failed,
+            res.gate3.split_char_drops,
             res.gate3.silent_regressions,
             res.gate3.min_cp_f1,
             res.gate3.min_trigram_f1,
@@ -1032,9 +1053,9 @@ fn runBenchCmd(
         const full_path = try std.fs.path.join(a_alloc, &.{ cdir, entry.rel_path });
         const pdf_bytes = try cwd.readFileAlloc(io, full_path, a_alloc, .limited(256 * 1024 * 1024));
 
-        const expect_valid = ora.pdfinfo_ok or ora.qpdf_ok;
-        const oracle_pages = ora.oracle_pages;
-        const oracle_non_ws = @max(ora.pdftotext_non_ws_chars, ora.mutool_non_ws_chars);
+        const expect_valid = computeExpectedValid(ora);
+        const oracle_pages = if (expect_valid) ora.oracle_pages else 0;
+        const oracle_non_ws = if (expect_valid) computeOracleNonWsChars(ora) else 0;
         const has_oracle_text = ora.pdftotext_ok and ora.mutool_ok;
 
         docs[idx] = .{
@@ -1327,4 +1348,73 @@ test "runBenchCmd requires --oracle and --runs >= 5" {
     });
     try std.testing.expectEqual(@as(u8, 2), rc_low_runs);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "--runs") != null);
+}
+
+test "printEngineReport includes split_drops in gate3 summary" {
+    const gpa = std.testing.allocator;
+    var out = Io.Writer.Allocating.init(gpa);
+    defer out.deinit();
+    try printEngineReport(&out.writer, .{
+        .name = "test-eng",
+        .timing = .{ .runs = 5, .median_ms = 1.0, .min_ms = 1.0, .max_ms = 1.0, .range_ms = 0.0, .mb_per_s = 10.0, .pages_per_s = 100.0 },
+        .error_count = 0,
+        .total_stats = .{},
+        .gate1 = .{ .passed = true },
+        .gate2 = .{ .passed = true },
+        .gate3 = .{ .passed = false, .split_char_drops = 2 },
+        .gate3_evaluated = true,
+    });
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "split_drops=2") != null);
+}
+
+test "computeExpectedValid excludes malformed_fuzz and computeOracleNonWsChars uses min across clean oracles" {
+    const fuzz_rec = OracleRecord{
+        .sha256 = "00",
+        .rel_path = "sources/killerpdf-fuzz/15390.fuzz",
+        .bytes = 100,
+        .source = "killerpdf-fuzz",
+        .category = "malformed_fuzz",
+        .pdfinfo_ok = true,
+        .qpdf_ok = false,
+        .oracle_pages = 30,
+        .pdftotext_ok = true,
+        .pdftotext_ms = 1.0,
+        .pdftotext_non_ws_chars = 0,
+        .pdftotext_norm_sha256 = "aa",
+        .mutool_ok = true,
+        .mutool_ms = 1.0,
+        .mutool_non_ws_chars = 0,
+        .mutool_norm_sha256 = "aa",
+        .oracle_agreement_f1 = 1.0,
+        .is_consensus = true,
+    };
+    try std.testing.expect(!computeExpectedValid(fuzz_rec));
+
+    const inc3_rec = OracleRecord{
+        .sha256 = "11",
+        .rel_path = "sources/qpdf/qpdf/qtest/qpdf/incremental-3.pdf",
+        .bytes = 500,
+        .source = "qpdf",
+        .category = "objstm_hybrid_xref",
+        .pdfinfo_ok = true,
+        .qpdf_ok = true,
+        .oracle_pages = 1,
+        .pdftotext_ok = true,
+        .pdftotext_ms = 1.0,
+        .pdftotext_non_ws_chars = 6,
+        .pdftotext_norm_sha256 = "bb",
+        .mutool_ok = true,
+        .mutool_ms = 1.0,
+        .mutool_non_ws_chars = 0,
+        .mutool_norm_sha256 = "cc",
+        .oracle_agreement_f1 = 0.0,
+        .is_consensus = false,
+    };
+    try std.testing.expect(computeExpectedValid(inc3_rec));
+    try std.testing.expectEqual(@as(usize, 0), computeOracleNonWsChars(inc3_rec));
+
+    var one_failed = inc3_rec;
+    one_failed.pdftotext_ok = false;
+    one_failed.mutool_non_ws_chars = 42;
+    try std.testing.expectEqual(@as(usize, 42), computeOracleNonWsChars(one_failed));
 }

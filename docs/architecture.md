@@ -103,7 +103,7 @@ PDF `/Resources` dictionaries live across inherited `/Pages` ancestors, individu
 | Caller or OS | `ByteSource` input PDF | Immutable until `Document.close` | `mmap` (`MAP_PRIVATE`, zero physical copy) | Linear memory up to 16 MiB; above 16 MiB read via host `read_at` import plus 2 MiB `BlockCache` |
 | `Document` (immutable) | `header_offset`, `XRefEntry` table, interned `NameTable`, flat `[]PageMeta`, `DecryptContext` | Open to close | 4 to 16 MiB for 100k to 500k objects | Hard cap 16 MiB; oversize XRef returns `error.MemoryBudgetExceeded` |
 | `ResourceTable` (immutable during run) | Decoded `FontMetrics` (widths, encodings, flat `ToUnicode` tables) for requested pages | Active page batch | Shared read-only, zero locks | Max 12 MiB LRU; large unsubsetted CJK fonts slice `cmap` and `hmtx` without copying |
-| `PageScratch` (worker-owned) | Per-page `ArenaAllocator`, fixed 64 KiB Inflate ring, 256 KiB fast decompression slab, 4-slot `/ObjStm` mini LRU | Reset per page with `retain_with_limit = 4 MiB` | 4 to 8 MiB per worker thread | Single worker, 16 MiB cap; rendering reuses a 256 px horizontal band buffer (2.6 MiB) |
+| `PageScratch` (worker-owned) | Per-page `ArenaAllocator`, fixed 64 KiB Inflate ring, 256 KiB fast decompression slab, bounded 24-slot / 8 MiB `/ObjStm` mini LRU (`ObjStmCache`) | Reset per page with `retain_with_limit = 4 MiB` | 4 to 8 MiB per worker thread | Single worker, 16 MiB cap; rendering reuses a 256 px horizontal band buffer (2.6 MiB) |
 | `EditOverlay` (edit paths only) | `AutoHashMapUnmanaged(ObjNum, Value)`, new object allocator, dedicated arena | Active edit session | Modified objects only; unchanged streams copy directly from `ByteSource` | Modified objects only, 16 MiB cap |
 
 Why WASM needs `ByteSource`, `BudgetAllocator`, and 256 px bands: Cloudflare Workers counts JS heap and WASM linear memory together against 128 MB, and `memory.grow` never shrinks. Copying a 45 MB PDF from JS into WASM linear memory consumes 90 MB before parsing starts, and a full A4 300 DPI RGBA page buffer (`2480 * 3508 * 4 = 34.8 MB`) immediately triggers OOM. `src/wasm.zig` wraps `std.heap.wasm_allocator` in a 64 MiB `BudgetAllocator`, resets its reusable arena at the end of every request, reads large inputs through `ByteSource.paged`, and renders in 256 px horizontal bands (2.54 MiB at A4 300 DPI).
@@ -120,10 +120,10 @@ Engine modules 1 through 8 must not import OS APIs, filesystem APIs, or `std.Io`
 6. `src/extract/`: Fake-bold duplicate removal, off-clip glyph filtering, word and line assembly, reading-order recovery, table extraction, five-class `PageTriage`, and deterministic UTF-8, Markdown, and `GroundedSpan` JSON emitters.
 7. `src/edit/`: Sparse `EditOverlay`, single-generation garbage-collected writer, `/ObjStm` repacking, merge and split, and true content-stream redaction.
 8. `src/render/`: Path flattening, band or tile clipping, glyph rasterization, image decoding, transparency group compositing, and RGBA or PNG output.
-9. `src/targets/`: Thin platform wrappers:
-   - `src/main.zig`: Native CLI (`mmap`, thread pool, `std.Io`).
-   - `src/c_api.zig`: Static and shared C-ABI (`libskive.a`, `libskive.so`), ready to link into native callers such as the Rust `semantics` worker.
-   - `src/wasm.zig`: `wasm32-freestanding` exports with `BudgetAllocator` and streaming output.
+9. Platform target wrappers:
+   - `src/main.zig`: Native CLI (read-only `mmap` on regular files, budgeted `-` `stdin` / pipe fallback, classified exit codes, `std.Io`).
+   - `src/c_api.zig`: Static C-ABI (`libskive.a`, `include/skive.h`, `skive_extract_*_alloc` and `skive_extract_*_with_options`, non-null 0-byte sentinel).
+   - `src/wasm.zig`: `wasm32-freestanding` (`simd128`) exports with 64 MiB `BudgetAllocator`, resettable request `ArenaAllocator` + slot recycler, `*_opts` flag parity, and streaming/paged output.
 
 ## Pre-settled invariants versus architectural forks
 
@@ -159,7 +159,7 @@ Each fork below is resolved by spawning competing implementations in isolated gi
 Zig 0.16 `std.compress.flate.Decompress` uses a 9-bit table with linked-list fallback (`findLinked`) over a 64 KiB window and strict Adler-32 checks. Flate plus PNG Predictor often dominates text extraction time.
 
 - **Candidate 1A (64 KiB fixed-ring streaming pull):** Tolerant wrapper over `std.compress.flate.Decompress` piped directly into a row-streaming PNG/TIFF predictor via `std.Io.Reader`. Minimum `.wasm` size and constant 64 KiB memory even on 50 MB streams.
-- **Candidate 1B (pure-Zig 64-bit `libdeflate`-style bulk Inflate plus `@Vector(16, u8)` SIMD Predictor plus streaming fallback):** For streams fitting inside the 256 KiB `PageScratch` slab (>95% of content streams and `/ObjStm`), decode with an 11-bit composite table, unaligned 16-byte LZ77 copies, and SIMD predictor rows; fall back to chunked streaming above 256 KiB.
+- **Candidate 1B (pure-Zig 64-bit `libdeflate`-style bulk Inflate plus `@Vector(16, u8)` SIMD Predictor plus streaming fallback):** For streams fitting inside the 256 KiB `PageScratch` slab (>95% of content streams and `/ObjStm`), decode with 9-bit litlen / 8-bit dist primary lookup tables plus subtables (`src/filter/flate_fast.zig`), unaligned 16-byte LZ77 copies, and `@Vector(16, u8)` SIMD predictor rows; fall back to chunked streaming when needed.
 - **Decision gate:** 100% decompressed stream SHA-256 parity against `qpdf` on `manifest-fast.tsv`, plus decompression MB/s, end-to-end median time, peak RSS, and `.wasm` size delta (ceiling +30 KB gzipped).
 
 #### Fork 2 (Slice 1): Content stream execution model
@@ -271,7 +271,7 @@ python3 scripts/fetch-corpus.py --tier full
 ### Roadmap
 
 - **Slice 0 (frozen benchmark runner, corpus manifests, C-ABI foundation):** `libskive.a`, `SkiveEngineVTable` (`bench/abi.zig`), `skive-bench`, four-layer oracle baseline (`pdftotext`, `mutool`, `qpdf`), and verified `manifest-fast.tsv` plus `manifest-full.tsv`. Freeze `bench/` before starting Slice 1 Arena work.
-- **Slice 1 (core container, filters, decryption, text extraction, CLI/C-ABI/WASM):** Implement pre-settled core foundations (`ByteSource`, `XRef` plus recovery, `/ObjStm` 4-slot LRU, R2-R6 empty-password decrypt, CJK/CMap/`ToUnicode` 5-step resolution), run Arena Fork 1 and Arena Fork 2, graft winning mechanisms, and run profile-driven Hillclimb.
+- **Slice 1 (core container, filters, decryption, text extraction, CLI/C-ABI/WASM):** Implement pre-settled core foundations (`ByteSource`, `XRef` plus recovery, `/ObjStm` 24-slot / 8 MiB `ObjStmCache` LRU, R2-R6 empty-password decrypt, CJK/CMap/`ToUnicode` 5-step resolution), run Arena Fork 1 and Arena Fork 2, graft winning mechanisms, and run profile-driven Hillclimb.
 - **Slice 2 (layout, tables, Markdown and Grounded JSON, `PageTriage`, C-ABI packaging):** Run Arena Fork 3 (XY-Cut++ versus visibility graph), implement five-class `PageTriage`, and ship `libskive.a` ready to link into the Rust `semantics` worker (the `semantics`-side FFI integration lands in the `semantics` repository as a follow-up).
 - **Slice 3 (structural editing, optimization, true redaction):** Implement `EditOverlay`, merge/split, single-generation GC writer, and true redaction (`qpdf` replacement).
 - **Slice 4 (2D page renderer):** Run Arena Fork 4 (64x64 tile SIMD versus 256 px band AET), implement glyph outlines, image codecs, transparency groups, and RGBA/PNG output (`MuPDF` replacement).

@@ -513,7 +513,7 @@ pub fn Executor(comptime Sink: type) type {
                 },
                 packOp("BDC") => {
                     var frame = MarkedContentStack.Frame{};
-                    if (ops.len >= 2) {
+                    if (ops.len >= 2 and self.mc.activeActualText() == null) {
                         const prop_op = ops[ops.len - 1];
                         if (prop_op.asDict()) |pairs| {
                             var found_mcid: ?i64 = null;
@@ -678,6 +678,9 @@ pub fn Executor(comptime Sink: type) type {
 
         fn emitActualTextFrame(self: *Self, frame: MarkedContentStack.Frame) anyerror!void {
             if (!frame.has_actual_text or frame.actual_text_utf8.len == 0) return;
+            // ISO 32000-1 §14.9.4: an enclosing /ActualText replaces its entire marked-content
+            // subtree as a single unit; suppress nested inner /ActualText frames.
+            if (self.mc.activeActualText() != null) return;
 
             if (frame.has_glyph_geom) {
                 try self.sink.onGlyph(.{
@@ -1209,4 +1212,16 @@ test "decodePdfTextString sanitizes UTF-8 BOM, UTF-16BE/LE, ISO-2022-JP, and BOM
     defer gpa.free(pdfdoc);
     try std.testing.expect(std.unicode.utf8ValidateSlice(pdfdoc));
     try std.testing.expectEqualStrings("•€A", pdfdoc);
+}
+
+test "Nested /ActualText emits only outer replacement per ISO 32000-1 §14.9.4" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var sink = TestSink{ .allocator = std.testing.allocator };
+    defer sink.deinit();
+    var exec = Executor(TestSink).init(arena.allocator(), &sink);
+    try exec.execute(
+        "/Span << /ActualText (Outer) >> BDC /Span << /ActualText (Inner) >> BDC BT /F1 12 Tf 72 720 Td (XY) Tj ET EMC EMC",
+    );
+    try std.testing.expectEqualStrings("Outer", sink.glyphs.items);
 }

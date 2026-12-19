@@ -422,6 +422,7 @@ const raw_agl_entries = [_]RawAglEntry{
     .{ .name = "quotedblbase", .cp = 0x201E },
     .{ .name = "dagger", .cp = 0x2020 },
     .{ .name = "daggerdbl", .cp = 0x2021 },
+    .{ .name = "Bullet", .cp = 0x2022 },
     .{ .name = "bullet", .cp = 0x2022 },
     .{ .name = "onedotenleader", .cp = 0x2024 },
     .{ .name = "twodotenleader", .cp = 0x2025 },
@@ -613,11 +614,14 @@ const raw_agl_entries = [_]RawAglEntry{
     .{ .name = "lessorsimilar", .cp = 0x2272 },
     .{ .name = "lscript", .cp = 0x2113 },
     .{ .name = "mapsto", .cp = 0x21A6 },
+    .{ .name = "measuredangle", .cp = 0x2221 },
     .{ .name = "mu1", .cp = 0x00B5 },
     .{ .name = "nabla", .cp = 0x2207 },
     .{ .name = "natural", .cp = 0x266E },
     .{ .name = "negationslash", .cp = 0x0338 },
     .{ .name = "nequal", .cp = 0x2260 },
+    .{ .name = "notexistential", .cp = 0x2204 },
+    .{ .name = "notparallel", .cp = 0x2226 },
     .{ .name = "openbullet", .cp = 0x25E6 },
     .{ .name = "owner", .cp = 0x220B },
     .{ .name = "parallel", .cp = 0x2225 },
@@ -632,13 +636,18 @@ const raw_agl_entries = [_]RawAglEntry{
     .{ .name = "slurabove", .cp = 0x2322 },
     .{ .name = "slurbelow", .cp = 0x2323 },
     .{ .name = "smile", .cp = 0x2323 },
+    .{ .name = "squaresolid", .cp = 0x25A0 },
     .{ .name = "star", .cp = 0x22C6 },
     .{ .name = "subset", .cp = 0x2282 },
     .{ .name = "subseteq", .cp = 0x2286 },
+    .{ .name = "subsetnoteql", .cp = 0x228A },
     .{ .name = "superset", .cp = 0x2283 },
     .{ .name = "superseteq", .cp = 0x2287 },
+    .{ .name = "supsetnoteql", .cp = 0x228B },
     .{ .name = "tie", .cp = 0x0361 },
     .{ .name = "tildewide", .cp = 0x02DC },
+    .{ .name = "tildewider", .cp = 0x02DC },
+    .{ .name = "triangle", .cp = 0x25B3 },
     .{ .name = "triangleleft", .cp = 0x25C1 },
     .{ .name = "triangleright", .cp = 0x25B7 },
     .{ .name = "turnstileleft", .cp = 0x22A2 },
@@ -1292,4 +1301,16 @@ test "agl resolves Vietnamese composite glyph names" {
     try std.testing.expectEqualStrings("ủ", lookupGlyphName("uhookabove").utf8Slice());
     try std.testing.expectEqualStrings("Ở", lookupGlyphName("Ohornhookabove").utf8Slice());
     try std.testing.expectEqualStrings("ự", lookupGlyphName("uhorndotbelow").utf8Slice());
+}
+
+test "agl resolves AMS/CM GeoTopo glyph names and capitalized Bullet" {
+    try std.testing.expectEqual(@as(?u21, 0x2221), lookupGlyphName("measuredangle").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2204), lookupGlyphName("notexistential").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2226), lookupGlyphName("notparallel").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x25A0), lookupGlyphName("squaresolid").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x228A), lookupGlyphName("subsetnoteql").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x228B), lookupGlyphName("supsetnoteql").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x02DC), lookupGlyphName("tildewider").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x25B3), lookupGlyphName("triangle").firstCodepoint());
+    try std.testing.expectEqual(@as(?u21, 0x2022), lookupGlyphName("Bullet").firstCodepoint());
 }

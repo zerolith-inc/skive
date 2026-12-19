@@ -1080,6 +1080,14 @@ pub fn decodeFontDict(
                                             const mapped = font.agl.lookupGlyphName(gname);
                                             if (!mapped.isEmpty()) {
                                                 enc_table.entries[cur_code] = mapped;
+                                            } else if (fm.tt_gid_to_unicode != null and std.mem.startsWith(u8, gname, "gid") and gname.len > 3) {
+                                                if (std.fmt.parseInt(u16, gname[3..], 10)) |gid| {
+                                                    if (fm.tt_gid_to_unicode.?.lookup(gid)) |cp| {
+                                                        if (cp != 0) {
+                                                            enc_table.entries[cur_code] = font.agl.UnicodeMapping.fromCodepoint(cp);
+                                                        }
+                                                    }
+                                                } else |_| {}
                                             } else if (is_type3 and cur_code >= 0x20 and cur_code <= 0x7E and enc_table.entries[cur_code].isEmpty()) {
                                                 enc_table.entries[cur_code] = font.agl.UnicodeMapping.fromCodepoint(@intCast(cur_code));
                                             }

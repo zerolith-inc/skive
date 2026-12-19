@@ -1186,10 +1186,11 @@ fn executePageContents(
 
     switch (resolved.value) {
         .stream => |st| {
-            const decoded = doc.decodeStream(scratch, st) catch |err| switch (err) {
+            const decoded = doc.decodeStreamToBacking(scratch, st) catch |err| switch (err) {
                 error.OutOfMemory, error.StreamTooLarge => return err,
                 else => return,
             };
+            defer scratch.backing_allocator.free(decoded);
             if (decoded.len == 0) return;
             builder.setSourceStream(resolved.ref);
             var exec = content.Executor(TapeBuilder).init(scratch.allocator(), builder);
@@ -1205,6 +1206,7 @@ fn executePageContents(
             // so operands/arrays/strings spanning stream boundaries tokenize continuously,
             // while tracking per-stream byte boundaries for exact `GroundedSpan.source_stream`.
             var combined: std.ArrayListUnmanaged(u8) = .empty;
+            defer combined.deinit(scratch.backing_allocator);
             var boundaries: std.ArrayListUnmanaged(content.StreamBoundary) = .empty;
 
             for (arr) |item| {
@@ -1213,15 +1215,16 @@ fn executePageContents(
                     else => continue,
                 };
                 const st = elem.value.asStream() orelse continue;
-                const decoded = doc.decodeStream(scratch, st) catch |err| switch (err) {
+                const decoded = doc.decodeStreamToBacking(scratch, st) catch |err| switch (err) {
                     error.OutOfMemory, error.StreamTooLarge => return err,
                     else => continue,
                 };
+                defer scratch.backing_allocator.free(decoded);
                 if (decoded.len == 0) continue;
                 if (combined.items.len > 0) {
-                    try combined.append(arena, '\n');
+                    try combined.append(scratch.backing_allocator, '\n');
                 }
-                try combined.appendSlice(arena, decoded);
+                try combined.appendSlice(scratch.backing_allocator, decoded);
                 try boundaries.append(arena, .{
                     .end_offset = combined.items.len,
                     .ref = elem.ref,
@@ -1307,7 +1310,7 @@ fn executePageAnnotations(
     var need_appearances = false;
 
     for (annots_arr) |annot_item| {
-        if (annot_item == .indirect and doc.isLinkAnnotWithoutAp(scratch, annot_item.indirect)) {
+        if (annot_item == .indirect and try doc.isLinkAnnotWithoutApChecked(scratch, annot_item.indirect)) {
             continue;
         }
         const annot_val = try text.resolveIndirectNonFatal(doc, scratch, annot_item);

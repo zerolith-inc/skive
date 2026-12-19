@@ -21,7 +21,7 @@ const Lexer = lexer_mod.Lexer;
 pub const max_header_scan_bytes: usize = 1024;
 pub const max_fallback_header_scan_bytes: usize = 64 * 1024;
 pub const max_startxref_tail_bytes: usize = 4096;
-pub const max_prev_chain_depth: usize = 64;
+pub const max_prev_chain_depth: usize = 16_384;
 pub const default_max_objects: u32 = 2_000_000;
 
 pub const HeaderInfo = struct {
@@ -916,6 +916,22 @@ pub fn verifyXRefEntries(
                 root_idx = root_ref.num;
                 checked += 1;
                 matched += 1;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    // Also verify `/Encrypt` if present as an `.in_file` object so shifted/corrupt
+    // encryption dicts trigger linear-scan recovery instead of failing open/corrupt.
+    if (trailer.getRef(.Encrypt)) |enc_ref| {
+        if (enc_ref.num < entries.len) {
+            const e = entries[enc_ref.num];
+            if (e.kind == .free) return false;
+            if (e.kind == .in_file) {
+                if (!verifySingleObjHeader(source, xref_base, enc_ref.num, e.gen, e.payload_a)) {
+                    return false;
+                }
             }
         } else {
             return false;
@@ -2230,4 +2246,86 @@ test "loadXRef populates hybrid /XRefStm entries marked free in same ASCII xref 
     const wh = try parseHeader(ByteSource.fromMemory(wrap.items));
     try std.testing.expectEqual(@as(u64, expected_hdr_off), wh.header_offset);
     try std.testing.expectEqual(@as(u8, 2), wh.version.major);
+}
+
+test "loadXRef follows /Prev chain deeper than 64 updates" {
+    const alloc = std.testing.allocator;
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(alloc);
+    try buf.appendSlice(alloc, "%PDF-1.7\n");
+
+    const obj1_off = buf.items.len;
+    try buf.appendSlice(alloc, "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    const obj2_off = buf.items.len;
+    try buf.appendSlice(alloc, "2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n");
+
+    var prev_xref: ?usize = null;
+    const total_updates: usize = 100;
+    for (0..total_updates) |i| {
+        const obj_num = 3 + i;
+        const obj_off = buf.items.len;
+        try buf.print(alloc, "{d} 0 obj {d} endobj\n", .{ obj_num, i });
+        const xref_off = buf.items.len;
+        if (i == 0) {
+            try buf.appendSlice(alloc, "xref\n0 4\n0000000000 65535 f \n");
+            try buf.print(alloc, "{d:0>10} 00000 n \n", .{obj1_off});
+            try buf.print(alloc, "{d:0>10} 00000 n \n", .{obj2_off});
+            try buf.print(alloc, "{d:0>10} 00000 n \n", .{obj_off});
+            try buf.print(alloc, "trailer << /Size 4 /Root 1 0 R >>\nstartxref\n{d}\n%%EOF\n", .{xref_off});
+        } else {
+            try buf.print(alloc, "xref\n{d} 1\n{d:0>10} 00000 n \n", .{ obj_num, obj_off });
+            try buf.print(alloc, "trailer << /Size {d} /Root 1 0 R /Prev {d} >>\nstartxref\n{d}\n%%EOF\n", .{ obj_num + 1, prev_xref.?, xref_off });
+        }
+        prev_xref = xref_off;
+    }
+
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var names = NameTable.init(alloc);
+    defer names.deinit();
+    const src = ByteSource.fromMemory(buf.items);
+    const h = try parseHeader(src);
+    const xr = try loadXRef(alloc, arena.allocator(), &names, src, h, .{});
+    defer alloc.free(xr.entries);
+    try std.testing.expect(!xr.reconstructed);
+    // Earliest update object (3) must be loaded even though depth is 100 > 64.
+    try std.testing.expectEqual(XRefEntry.Kind.in_file, xr.entries[3].kind);
+}
+
+test "loadXRef reconstructs when /Encrypt XRef entry offset is shifted even if >=50% entries match" {
+    const alloc = std.testing.allocator;
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(alloc);
+    try buf.appendSlice(alloc, "%PDF-1.4\n");
+    const o1 = buf.items.len;
+    try buf.appendSlice(alloc, "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    const o2 = buf.items.len;
+    try buf.appendSlice(alloc, "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+    const o3 = buf.items.len;
+    try buf.appendSlice(alloc, "3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n");
+    const o4 = buf.items.len;
+    try buf.appendSlice(alloc, "4 0 obj << /Length 0 >> stream\n\nendstream endobj\n");
+    const o5 = buf.items.len;
+    try buf.appendSlice(alloc, "5 0 obj << /Filter /Standard /V 1 /R 2 >> endobj\n");
+    const xref_off = buf.items.len;
+    try buf.appendSlice(alloc, "xref\n0 6\n0000000000 65535 f \n");
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{o1});
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{o2});
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{o3});
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{o4});
+    // Intentionally corrupt /Encrypt offset by +2 bytes (4/5 entries still match!).
+    try buf.print(alloc, "{d:0>10} 00000 n \n", .{o5 + 2});
+    try buf.print(alloc, "trailer << /Size 6 /Root 1 0 R /Encrypt 5 0 R >>\nstartxref\n{d}\n%%EOF\n", .{xref_off});
+
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var names = NameTable.init(alloc);
+    defer names.deinit();
+    const src = ByteSource.fromMemory(buf.items);
+    const h = try parseHeader(src);
+    const xr = try loadXRef(alloc, arena.allocator(), &names, src, h, .{});
+    defer alloc.free(xr.entries);
+    try std.testing.expect(xr.reconstructed);
+    try std.testing.expectEqual(@as(u64, o5), xr.entries[5].payload_a);
+    try std.testing.expect(xr.trailer.getRef(.Encrypt) != null);
 }

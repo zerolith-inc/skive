@@ -117,7 +117,10 @@ pub const OpenedDocument = struct {
         errdefer doc.close();
 
         var cadapter_ptr: ?*CryptoAdapter = null;
-        errdefer if (cadapter_ptr) |p| allocator.destroy(p);
+        errdefer if (cadapter_ptr) |p| {
+            p.deinit(allocator);
+            allocator.destroy(p);
+        };
 
         if (try CryptoAdapter.initFromDocument(&doc, allocator, opts.password)) |cadapter| {
             const ptr = try allocator.create(CryptoAdapter);
@@ -138,7 +141,10 @@ pub const OpenedDocument = struct {
 
     pub fn close(self: *OpenedDocument) void {
         self.doc.close();
-        if (self.crypto_adapter) |p| self.allocator.destroy(p);
+        if (self.crypto_adapter) |p| {
+            p.deinit(self.allocator);
+            self.allocator.destroy(p);
+        }
         self.stream_decoder.deinit();
         self.allocator.destroy(self.stream_decoder);
     }
@@ -1221,7 +1227,7 @@ fn executePageContents(
                 };
                 defer scratch.backing_allocator.free(decoded);
                 if (decoded.len == 0) continue;
-                if (combined.items.len > 0) {
+                if (combined.items.len > 0 and !endsInsideLiteralString(combined.items)) {
                     try combined.append(scratch.backing_allocator, '\n');
                 }
                 try combined.appendSlice(scratch.backing_allocator, decoded);
@@ -1239,6 +1245,38 @@ fn executePageContents(
         },
         else => {},
     }
+}
+
+fn endsInsideLiteralString(bytes: []const u8) bool {
+    var paren_depth: usize = 0;
+    var in_comment = false;
+    var escaped = false;
+    for (bytes) |b| {
+        if (in_comment) {
+            if (b == '\n' or b == '\r') in_comment = false;
+            continue;
+        }
+        if (paren_depth > 0) {
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (b == '\\') {
+                escaped = true;
+            } else if (b == '(') {
+                paren_depth += 1;
+            } else if (b == ')') {
+                paren_depth -= 1;
+            }
+        } else {
+            if (b == '%') {
+                in_comment = true;
+            } else if (b == '(') {
+                paren_depth = 1;
+            }
+        }
+    }
+    return paren_depth > 0;
 }
 
 fn extractSinglePage(
@@ -1503,6 +1541,7 @@ fn emitWidgetFallbackText(
     const ft_str = scratch.local_names.resolve(ft_nid) orelse return;
 
     var raw_bytes: ?[]const u8 = null;
+    var utf8_override: ?[]const u8 = null;
     if (std.mem.eql(u8, ft_str, "Btn")) {
         const ff_i64: i64 = blk: {
             const ff_v = (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "Ff")) orelse break :blk 0;
@@ -1524,17 +1563,101 @@ fn emitWidgetFallbackText(
                     }
                 }
             }
+        } else {
+            const is_radio = (ff_i64 & (1 << 15)) != 0;
+            var matched_state: ?[]const u8 = null;
+            var has_as = false;
+            if (scratch.local_names.lookup("AS")) |as_nid| {
+                if (annot_dict.get(as_nid)) |as_entry| {
+                    has_as = true;
+                    const sv = try text.resolveIndirectNonFatal(doc, scratch, as_entry);
+                    if (sv.asName()) |snid| {
+                        if (scratch.local_names.resolve(snid)) |sname| {
+                            if (!std.mem.eql(u8, sname, "Off") and sname.len > 0) {
+                                matched_state = sname;
+                            }
+                        }
+                    }
+                }
+            }
+            if (has_as) {
+                // Explicit /AS governs this widget's own checked state.
+            } else if (!is_radio) {
+                // Checkboxes may inherit /V directly when /AS is omitted.
+                if (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "V")) |v_entry| {
+                    const sv = try text.resolveIndirectNonFatal(doc, scratch, v_entry);
+                    if (sv.asName()) |snid| {
+                        if (scratch.local_names.resolve(snid)) |sname| {
+                            if (!std.mem.eql(u8, sname, "Off") and sname.len > 0) {
+                                matched_state = sname;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Radio button without /AS: only match inherited /V if this widget's /AP /N
+                // sub-dictionary contains that exact state name key.
+                if (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "V")) |v_entry| {
+                    const sv = try text.resolveIndirectNonFatal(doc, scratch, v_entry);
+                    if (sv.asName()) |snid| {
+                        if (scratch.local_names.resolve(snid)) |sname| {
+                            if (!std.mem.eql(u8, sname, "Off") and sname.len > 0) {
+                                if (scratch.local_names.lookup("AP")) |ap_nid| {
+                                    if (annot_dict.get(ap_nid)) |ap_entry| {
+                                        const ap_val = try text.resolveIndirectNonFatal(doc, scratch, ap_entry);
+                                        if (ap_val.asDict()) |ap_dict| {
+                                            if (scratch.local_names.lookup("N")) |n_nid| {
+                                                if (ap_dict.get(n_nid)) |n_entry| {
+                                                    const n_val = try text.resolveIndirectNonFatal(doc, scratch, n_entry);
+                                                    if (n_val.asDict()) |n_dict| {
+                                                        if (n_dict.get(snid) != null) matched_state = sname;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (matched_state != null) utf8_override = "✓";
         }
     } else if (std.mem.eql(u8, ft_str, "Tx")) {
         if (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "V")) |v_entry| {
             const v_val = try text.resolveIndirectNonFatal(doc, scratch, v_entry);
             if (v_val.asString()) |s| raw_bytes = s.bytes;
         }
+    } else if (std.mem.eql(u8, ft_str, "Ch")) {
+        if (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "V")) |v_entry| {
+            const v_val = try text.resolveIndirectNonFatal(doc, scratch, v_entry);
+            if (v_val.asString()) |s| {
+                raw_bytes = s.bytes;
+            } else if (v_val.asArray()) |arr| {
+                var joined: std.ArrayListUnmanaged(u8) = .empty;
+                for (arr) |item| {
+                    const iv = try text.resolveIndirectNonFatal(doc, scratch, item);
+                    if (iv.asString()) |s| {
+                        const part = try content.decodePdfTextString(scratch.allocator(), s.bytes);
+                        if (part.len > 0) {
+                            if (joined.items.len > 0) try joined.append(scratch.allocator(), ' ');
+                            try joined.appendSlice(scratch.allocator(), part);
+                        }
+                    }
+                }
+                if (joined.items.len > 0) utf8_override = joined.items;
+            }
+        }
     }
 
-    const raw = raw_bytes orelse return;
-    if (raw.len == 0) return;
-    const utf8 = try content.decodePdfTextString(scratch.allocator(), raw);
+    const utf8: []const u8 = if (utf8_override) |ov|
+        ov
+    else blk: {
+        const raw = raw_bytes orelse return;
+        if (raw.len == 0) return;
+        break :blk try content.decodePdfTextString(scratch.allocator(), raw);
+    };
     if (utf8.len == 0) return;
 
     const fs: f32 = @floatCast(@min(@max(rect.height() * 0.6, 8.0), 14.0));
@@ -1980,6 +2103,34 @@ test "Cluster 2b: /Widget without /AP or with /NeedAppearances true falls back t
     defer res.deinit(gpa);
     try std.testing.expect(std.mem.indexOf(u8, res.utf8, "Reset a") != null);
     try std.testing.expect(std.mem.indexOf(u8, res.utf8, "salad") != null);
+}
+
+test "radio button without /AS only matches inherited /V via its /AP /N keys" {
+    const gpa = std.testing.allocator;
+    const empty_ap = "";
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll("%PDF-1.7\n");
+    try w.writeAll("1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 7 0 R] >> >> endobj\n");
+    try w.writeAll("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >> endobj\n");
+    try w.writeAll("3 0 obj << /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >> endobj\n");
+    // 4: Radio parent with /V /OptA and /Ff 32768 (1 << 15)
+    try w.writeAll("4 0 obj << /FT /Btn /Ff 32768 /V /OptA /Kids [5 0 R 6 0 R] >> endobj\n");
+    // 5: Selected child radio (no /AS, /AP /N has /OptA)
+    try w.writeAll("5 0 obj << /Type /Annot /Subtype /Widget /F 4 /Parent 4 0 R /Rect [20 100 40 120] /AP << /N << /OptA 8 0 R /Off 8 0 R >> >> >> endobj\n");
+    // 6: Unselected child radio (no /AS, /AP /N has /OptB only)
+    try w.writeAll("6 0 obj << /Type /Annot /Subtype /Widget /F 4 /Parent 4 0 R /Rect [20 140 40 160] /AP << /N << /OptB 8 0 R /Off 8 0 R >> >> >> endobj\n");
+    // 7: Checkbox without /AS inheriting /V /Yes (Ff 0)
+    try w.writeAll("7 0 obj << /Type /Annot /Subtype /Widget /F 4 /FT /Btn /Ff 0 /V /Yes /Rect [20 180 40 200] >> endobj\n");
+    try w.print("8 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ empty_ap.len, empty_ap });
+    try w.writeAll("trailer << /Size 9 /Root 1 0 R >>\n%%EOF\n");
+
+    var res = try extractUtf8(gpa, core.ByteSource.fromMemory(aw.written()), .{ .threads = 1 });
+    defer res.deinit(gpa);
+    const check_count = std.mem.count(u8, res.utf8, "✓");
+    try std.testing.expectEqual(@as(usize, 2), check_count);
 }
 
 test "Cluster 3: glyphs outside visible page box (CropBox intersected with MediaBox) are clipped" {

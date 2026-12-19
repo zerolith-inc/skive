@@ -2,6 +2,64 @@ const std = @import("std");
 const builtin = @import("builtin");
 const agl = @import("agl.zig");
 const encoding = @import("encoding.zig");
+const cjk = @import("cjk.zig");
+const cjk_data = @import("cjk_data.zig");
+
+// Standard 258-entry Macintosh `post` table glyph names (OpenType/TrueType spec).
+const mac_post_glyph_names = [_][]const u8{
+    ".notdef",        ".null",          "nonmarkingreturn", "space",          "exclam",
+    "quotedbl",       "numbersign",     "dollar",         "percent",        "ampersand",
+    "quotesingle",    "parenleft",      "parenright",     "asterisk",       "plus",
+    "comma",          "hyphen",         "period",         "slash",          "zero",
+    "one",            "two",            "three",          "four",           "five",
+    "six",            "seven",          "eight",          "nine",           "colon",
+    "semicolon",      "less",           "equal",          "greater",        "question",
+    "at",             "A",              "B",              "C",              "D",
+    "E",              "F",              "G",              "H",              "I",
+    "J",              "K",              "L",              "M",              "N",
+    "O",              "P",              "Q",              "R",              "S",
+    "T",              "U",              "V",              "W",              "X",
+    "Y",              "Z",              "bracketleft",    "backslash",      "bracketright",
+    "asciicircum",    "underscore",     "grave",          "a",              "b",
+    "c",              "d",              "e",              "f",              "g",
+    "h",              "i",              "j",              "k",              "l",
+    "m",              "n",              "o",              "p",              "q",
+    "r",              "s",              "t",              "u",              "v",
+    "w",              "x",              "y",              "z",              "braceleft",
+    "bar",            "braceright",     "asciitilde",     "Adieresis",      "Aring",
+    "Ccedilla",       "Eacute",         "Ntilde",         "Odieresis",      "Udieresis",
+    "aacute",         "agrave",         "acircumflex",    "adieresis",      "atilde",
+    "aring",          "ccedilla",       "eacute",         "egrave",         "ecircumflex",
+    "edieresis",      "iacute",         "igrave",         "icircumflex",    "idieresis",
+    "ntilde",         "oacute",         "ograve",         "ocircumflex",    "odieresis",
+    "otilde",         "uacute",         "ugrave",         "ucircumflex",    "udieresis",
+    "dagger",         "degree",         "cent",           "sterling",       "section",
+    "bullet",         "paragraph",      "germandbls",     "registered",     "copyright",
+    "trademark",      "acute",          "dieresis",       "notequal",       "AE",
+    "Oslash",         "infinity",       "plusminus",      "lessequal",      "greaterequal",
+    "yen",            "mu",             "partialdiff",    "summation",      "product",
+    "pi",             "integral",       "ordfeminine",    "ordmasculine",   "Omega",
+    "ae",             "oslash",         "questiondown",   "exclamdown",     "logicalnot",
+    "radical",        "florin",         "approxequal",    "Delta",          "guillemotleft",
+    "guillemotright", "ellipsis",       "nonbreakingspace", "Agrave",       "Atilde",
+    "Otilde",         "OE",             "oe",             "endash",         "emdash",
+    "quotedblleft",   "quotedblright",  "quoteleft",      "quoteright",     "divide",
+    "lozenge",        "ydieresis",      "Ydieresis",      "fraction",       "currency",
+    "guilsinglleft",  "guilsinglright", "fi",             "fl",             "daggerdbl",
+    "periodcentered", "quotesinglbase", "quotedblbase",   "perthousand",    "Acircumflex",
+    "Ecircumflex",    "Aacute",         "Edieresis",      "Egrave",         "Iacute",
+    "Icircumflex",    "Idieresis",      "Igrave",         "Oacute",         "Ocircumflex",
+    "apple",          "Ograve",         "Uacute",         "Ucircumflex",    "Ugrave",
+    "dotlessi",       "circumflex",     "tilde",          "macron",         "breve",
+    "dotaccent",      "ring",           "cedilla",        "hungarumlaut",   "ogonek",
+    "caron",          "Lslash",         "lslash",         "Scaron",         "scaron",
+    "Zcaron",         "zcaron",         "brokenbar",      "Eth",            "eth",
+    "Yacute",         "yacute",         "Thorn",          "thorn",          "minus",
+    "multiply",       "onesuperior",    "twosuperior",    "threesuperior",  "onehalf",
+    "onequarter",     "threequarters",  "franc",          "Gbreve",         "gbreve",
+    "Idotaccent",     "Scedilla",       "scedilla",       "Cacute",         "cacute",
+    "Ccaron",         "ccaron",         "dcroat",
+};
 
 pub const TrueTypeError = error{
     InvalidSfnt,
@@ -253,14 +311,19 @@ fn lookupRawCode(sel: SelectedCmap, code: u32) ?u16 {
 }
 
 fn lookupPostV2CustomName(post: []const u8, gid: u16) ?[]const u8 {
-    if (post.len < 34) return null;
-    if (readU32Be(post, 0) != 0x00020000) return null;
+    if (post.len < 4) return null;
+    const version = readU32Be(post, 0);
+    if (version == 0x00010000) {
+        if (gid < mac_post_glyph_names.len) return mac_post_glyph_names[gid];
+        return null;
+    }
+    if (post.len < 34 or version != 0x00020000) return null;
     const num_glyphs: usize = readU16Be(post, 32);
     if (gid >= num_glyphs) return null;
     const idx_table_end = 34 + num_glyphs * 2;
     if (idx_table_end > post.len) return null;
     const name_idx = readU16Be(post, 34 + @as(usize, gid) * 2);
-    if (name_idx < 258) return null;
+    if (name_idx < 258) return mac_post_glyph_names[name_idx];
 
     const target = name_idx - 258;
     var pos = idx_table_end;
@@ -372,8 +435,65 @@ pub const TrueTypeFont = struct {
     /// Build a reverse GID -> Unicode lookup map from the best `cmap` subtable
     /// for embedded TrueType fonts lacking `/ToUnicode`.
     pub fn buildGidToUnicode(self: *const TrueTypeFont, allocator: std.mem.Allocator) std.mem.Allocator.Error!GidToUnicodeMap {
+        if (findBestUnicodeCmapSubtable(self.cmap)) |sel| {
+            return self.buildGidToUnicodeFromSubtable(sel, allocator);
+        }
+        // Fallback: legacy Microsoft CJK cmap subtables (3,2)=Shift_JIS, (3,3)=GBK, (3,4)=Big5, (3,5)=Wansung.
+        if (try self.buildGidToUnicodeFromLegacyCjk(allocator)) |map| {
+            return map;
+        }
         const sel = selectBestCmapSubtable(self.cmap) orelse return .{};
         return self.buildGidToUnicodeFromSubtable(sel, allocator);
+    }
+
+    fn buildGidToUnicodeFromLegacyCjk(self: *const TrueTypeFont, allocator: std.mem.Allocator) std.mem.Allocator.Error!?GidToUnicodeMap {
+        const LegacySpec = struct { enc_id: u16, cmap_tbl: cjk_data.CompactRangeTable, ros: cjk.RosKind };
+        const specs = [_]LegacySpec{
+            .{ .enc_id = 2, .cmap_tbl = cjk_data.cmap_90ms_rksj, .ros = .adobe_japan1 },
+            .{ .enc_id = 3, .cmap_tbl = cjk_data.cmap_gbk_euc, .ros = .adobe_gb1 },
+            .{ .enc_id = 4, .cmap_tbl = cjk_data.cmap_b5pc, .ros = .adobe_cns1 },
+            .{ .enc_id = 5, .cmap_tbl = cjk_data.cmap_kscms_uhc, .ros = .adobe_korea1 },
+        };
+        for (specs) |spec| {
+            const sub = findCmapSubtable(self.cmap, 3, spec.enc_id) orelse continue;
+            var entries: std.ArrayListUnmanaged(GidUnicodeEntry) = .empty;
+            errdefer entries.deinit(allocator);
+            const cap_gids: u32 = if (self.num_glyphs > 0) self.num_glyphs else 65535;
+            var code: u32 = 0x20;
+            while (code <= 0xFFFF) : (code += 1) {
+                const gid = lookupRawCode(sub, code) orelse continue;
+                if (gid == 0 or gid >= cap_gids) continue;
+                const cp: u21 = if (code < 0x80)
+                    @intCast(code)
+                else if (spec.enc_id == 2 and code >= 0xA0 and code <= 0xDF)
+                    (cjk.cidToUnicode(.adobe_japan1, 326 + (code - 0xA0)) orelse continue)
+                else blk: {
+                    const cid = spec.cmap_tbl.lookup(@intCast(code)) orelse continue;
+                    break :blk cjk.cidToUnicode(spec.ros, cid) orelse continue;
+                };
+                if (cp == 0) continue;
+                try entries.append(allocator, .{ .gid = gid, .codepoint = cp });
+            }
+            if (entries.items.len == 0) {
+                entries.deinit(allocator);
+                continue;
+            }
+            std.sort.heap(GidUnicodeEntry, entries.items, {}, struct {
+                fn lt(_: void, a: GidUnicodeEntry, b: GidUnicodeEntry) bool {
+                    if (a.gid != b.gid) return a.gid < b.gid;
+                    return a.codepoint < b.codepoint;
+                }
+            }.lt);
+            var write: usize = 0;
+            for (entries.items) |item| {
+                if (write > 0 and entries.items[write - 1].gid == item.gid) continue;
+                entries.items[write] = item;
+                write += 1;
+            }
+            entries.items.len = write;
+            return .{ .sparse = try entries.toOwnedSlice(allocator) };
+        }
+        return null;
     }
 
     fn buildGidToUnicodeFromSubtable(
@@ -457,7 +577,13 @@ pub const TrueTypeFont = struct {
 
             var mapping: agl.UnicodeMapping = .{};
             if (rev_uni.lookup(gid)) |cp| {
-                mapping = agl.UnicodeMapping.fromCodepoint(cp);
+                // Normalize Microsoft Symbol PUA mirror (0xF020..0xF0FF) when duplicated into (3,1)
+                // on fonts like WPTypographicSymbols (e.g. U+F046 -> 'F').
+                const norm_cp: u21 = if (sym_sub != null and cp >= 0xF020 and cp <= 0xF0FF)
+                    cp - 0xF000
+                else
+                    cp;
+                mapping = agl.UnicodeMapping.fromCodepoint(norm_cp);
             } else if (lookupPostV2CustomName(self.post, gid)) |gname| {
                 mapping = agl.lookupGlyphName(gname);
             }

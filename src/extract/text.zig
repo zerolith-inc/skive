@@ -426,14 +426,28 @@ pub const PageResolver = struct {
                         @memset(buf, null);
                         dense = buf;
                     }
-                    dense.?[idx] = copied;
+                    var wrote_sparse = false;
                     if (if (elem_scratch.local_names.lookup("K")) |k_nid| elem_dict.get(k_nid) else null) |k_entry| {
                         const k_val = try resolveIndirectNonFatal(self.doc, &elem_scratch, k_entry);
                         if (k_val.asInt()) |k_mcid| {
                             if (k_mcid >= 0 and k_mcid != @as(i64, @intCast(idx))) {
                                 try sparse.append(a, .{ .mcid = k_mcid, .raw_bytes = copied });
+                                wrote_sparse = true;
+                            }
+                        } else if (k_val.asArray()) |k_arr| {
+                            for (k_arr) |k_item| {
+                                const ki = try resolveIndirectNonFatal(self.doc, &elem_scratch, k_item);
+                                if (ki.asInt()) |kv| {
+                                    if (kv >= 0) {
+                                        try sparse.append(a, .{ .mcid = kv, .raw_bytes = copied });
+                                        wrote_sparse = true;
+                                    }
+                                }
                             }
                         }
+                    }
+                    if (!wrote_sparse) {
+                        dense.?[idx] = copied;
                     }
                 }
                 if (dense) |buf| {
@@ -445,16 +459,25 @@ pub const PageResolver = struct {
                 const at_entry = elem_dict.get(.ActualText) orelse return empty_tbl;
                 const at_val = try resolveIndirectNonFatal(self.doc, self.scratch, at_entry);
                 const s = at_val.asString() orelse return empty_tbl;
-                var k_mcid: i64 = 0;
-                if (self.lookupDictDynamic(elem_dict, "K")) |k_entry| {
-                    const k_val = try resolveIndirectNonFatal(self.doc, self.scratch, k_entry);
-                    if (k_val.asInt()) |kv| {
-                        if (kv >= 0) k_mcid = kv;
+                const k_entry = self.lookupDictDynamic(elem_dict, "K") orelse return empty_tbl;
+                const k_val = try resolveIndirectNonFatal(self.doc, self.scratch, k_entry);
+                if (k_val.asInt()) |kv| {
+                    if (kv < 0) return empty_tbl;
+                    const pair = try a.alloc(McidSparsePair, 1);
+                    pair[0] = .{ .mcid = kv, .raw_bytes = s.bytes };
+                    return .{ .sp_key = sp_key, .sparse = pair };
+                } else if (k_val.asArray()) |k_arr| {
+                    var pairs: std.ArrayListUnmanaged(McidSparsePair) = .empty;
+                    for (k_arr) |k_item| {
+                        const ki = try resolveIndirectNonFatal(self.doc, self.scratch, k_item);
+                        if (ki.asInt()) |kv| {
+                            if (kv >= 0) try pairs.append(a, .{ .mcid = kv, .raw_bytes = s.bytes });
+                        }
                     }
+                    if (pairs.items.len == 0) return empty_tbl;
+                    return .{ .sp_key = sp_key, .sparse = pairs.items };
                 }
-                const pair = try a.alloc(McidSparsePair, 1);
-                pair[0] = .{ .mcid = k_mcid, .raw_bytes = s.bytes };
-                return .{ .sp_key = sp_key, .sparse = pair };
+                return empty_tbl;
             },
             else => return empty_tbl,
         }

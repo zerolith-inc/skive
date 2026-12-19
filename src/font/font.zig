@@ -182,6 +182,7 @@ pub const CidVerticalMetrics = struct {
 pub const DecodedGlyph = struct {
     code: u32,
     cid: u32,
+    byte_len: u8 = 1,
     utf8_buf: [16]u8 = .{0} ** 16,
     utf8_len: u8 = 0,
     utf8_ext: []const u8 = &.{},
@@ -271,8 +272,22 @@ pub const FontMetrics = struct {
             if (self.std14_fallback) |s14| return s14.width1000(c8);
         }
         if (self.tt_font) |*tt| {
-            if (code <= 0xFFFF) {
-                if (tt.advanceWidthEm1000(@intCast(code))) |w| return w;
+            if (code <= 0xFFFF and tt.cmap.len > 0) {
+                var gid_opt: ?u16 = null;
+                if (code <= 0xFF) {
+                    if (self.encoding_table) |*enc| {
+                        const mapping = enc.lookup(@intCast(code));
+                        if (mapping.firstCodepoint()) |cp| {
+                            gid_opt = tt.unicodeToGid(cp);
+                        }
+                    }
+                }
+                if (gid_opt == null) {
+                    gid_opt = tt.unicodeToGid(@intCast(code));
+                }
+                if (gid_opt) |gid| {
+                    if (tt.advanceWidthEm1000(gid)) |w| return w;
+                }
             }
         }
         return self.default_width;
@@ -399,6 +414,7 @@ pub const GlyphIterator = struct {
         var glyph = DecodedGlyph{
             .code = step.code,
             .cid = cid,
+            .byte_len = step.byte_len,
             .width_em = m.glyphWidthEm(step.code, cid),
             .v_advance_em = m.glyphVerticalAdvance1000(cid) / 1000.0,
             .unmapped = true,
@@ -464,8 +480,14 @@ pub const GlyphIterator = struct {
             const effective_ros: ?cjk.RosKind = m.cid_ros orelse
                 (if (m.predefined_cmap) |pc| pc.defaultRos() else null);
             if (effective_ros) |ros| {
-                if (cjk.cidToUnicode(ros, cid)) |cp| {
-                    if (encodeGlyphCodepoint(&glyph, cp)) return glyph;
+                var ubuf: [4]u8 = undefined;
+                if (cjk.cidToUtf8(ros, cid, &ubuf)) |utf8| {
+                    if (utf8.len > 0 and utf8.len <= glyph.utf8_buf.len) {
+                        @memcpy(glyph.utf8_buf[0..utf8.len], utf8);
+                        glyph.utf8_len = @intCast(utf8.len);
+                        glyph.unmapped = false;
+                        return glyph;
+                    }
                 }
             }
         }

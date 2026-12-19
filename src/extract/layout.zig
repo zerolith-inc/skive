@@ -442,7 +442,7 @@ pub fn analyzePageWithScratch(
         const wm: u8 = if (q.writing_mode == 1) 1 else 0;
         const dx_adv = @abs(end_x - q.origin_x);
         const dy_adv = @abs(end_y - q.origin_y);
-        const is_rotated = (wm == 0) and (dy_adv > 0.5) and (dy_adv > dx_adv * 2.0);
+        const is_rotated = (wm == 0) and (dy_adv > 0.5) and (dy_adv > dx_adv * 0.40);
 
         const has_ws_before = pending_ws and wm == 0 and !is_rotated and
             (@abs(q.origin_y - pending_ws_y) <= 0.45 * @max(fs, pending_ws_fs)) and
@@ -1688,6 +1688,48 @@ const AnalyzerCtx = struct {
     // Stage 2: Visual TextRun assembly (horizontal, vertical & rotated modes)
     // -------------------------------------------------------------------------
 
+    fn isPseudoVertCjkGlyph(self: *const AnalyzerCtx, g: GlyphItem) bool {
+        const s = self.glyphSlice(g);
+        if (s.len == 0 or s[0] < 0x80) return false;
+        const slen = std.unicode.utf8ByteSequenceLength(s[0]) catch return false;
+        if (slen != s.len) return false;
+        const cp = std.unicode.utf8Decode(s) catch return false;
+        return (cp >= 0x3000 and cp <= 0x30FF) or
+            (cp >= 0x3400 and cp <= 0x4DBF) or
+            (cp >= 0x4E00 and cp <= 0x9FFF) or
+            (cp >= 0xF900 and cp <= 0xFAFF) or
+            (cp >= 0xFF00 and cp <= 0xFF65);
+    }
+
+    fn promotePseudoVerticalCjkColumns(self: *AnalyzerCtx, consumed: []const bool) std.mem.Allocator.Error!void {
+        const items = self.items;
+        if (items.len < 3) return;
+        var i: usize = 0;
+        while (i < items.len) {
+            if (consumed[i] or items[i].rotated or items[i].writing_mode != 0 or !self.isPseudoVertCjkGlyph(items[i])) {
+                i += 1;
+                continue;
+            }
+            var j = i + 1;
+            while (j < items.len) : (j += 1) {
+                if (consumed[j] or items[j].rotated or items[j].writing_mode != 0) break;
+                const prev = items[j - 1];
+                const cur = items[j];
+                if (prev.source_stream.num != cur.source_stream.num or prev.source_stream.gen != cur.source_stream.gen) break;
+                if (!self.isPseudoVertCjkGlyph(cur)) break;
+                const max_fs = @max(prev.font_size, cur.font_size);
+                const min_fs = @min(prev.font_size, cur.font_size);
+                const dy = prev.origin_y - cur.origin_y;
+                if (@abs(cur.origin_x - prev.origin_x) > 0.30 * max_fs) break;
+                if (dy < 0.60 * min_fs or dy > 2.20 * max_fs) break;
+            }
+            if (j - i >= 3) {
+                for (i..j) |k| self.items[k].writing_mode = 1;
+            }
+            i = j;
+        }
+    }
+
     fn assembleTextRuns(self: *AnalyzerCtx, consumed: []const bool) std.mem.Allocator.Error!void {
         var horiz_idx: std.ArrayListUnmanaged(u32) = .empty;
         defer horiz_idx.deinit(self.gpa);
@@ -1695,6 +1737,9 @@ const AnalyzerCtx = struct {
         defer vert_idx.deinit(self.gpa);
         var rot_idx: std.ArrayListUnmanaged(u32) = .empty;
         defer rot_idx.deinit(self.gpa);
+
+        // Promote stream-consecutive pseudo-vertical CJK columns (/WMode 0 glyphs stepping downward).
+        try self.promotePseudoVerticalCjkColumns(consumed);
 
         for (self.items, 0..) |g, i| {
             if (consumed[i]) continue;
@@ -1850,11 +1895,14 @@ const AnalyzerCtx = struct {
                                         self.items[lead_gi].utf8_offset = @intCast(self.utf8_bytes.len + extra_start);
                                         self.items[lead_gi].utf8_len = @intCast(total_utf8);
                                     }
+                                    for (0..count) |k| {
+                                        absorbed[band_start + r_start + k] = true;
+                                    }
+                                } else {
+                                    continue;
                                 }
-                            }
-
-                            for (0..count) |k| {
-                                absorbed[band_start + r_start + k] = true;
+                            } else {
+                                absorbed[band_start + r_start] = true;
                             }
                             self.items[lead_gi].glyph_idx = min_glyph_idx;
                             self.items[lead_gi].x0 = hx0;
@@ -1906,28 +1954,95 @@ const AnalyzerCtx = struct {
             }
 
             const band = indices[band_start..i];
-            compactSort(u32, band, items, cmpGlyphXAscYDesc);
 
-            // Split baseline band into atomic TextRuns across column/table gaps.
-            // Graft 3: use tighter font-scaled gap (1.10*fs / 2.5*sw) so narrow numeric table
-            // columns (e.g. MultiColumn.pdf 17pt gap at 12pt) separate cleanly; same-column
-            // prose lines are re-merged in emitHorizontalLeaf.
-            var run_start: usize = 0;
-            while (run_start < band.len) {
-                var run_end: usize = run_start + 1;
-                while (run_end < band.len) {
-                    const prev = items[band[run_end - 1]];
-                    const cur = items[band[run_end]];
-                    const mfs = @max(prev.font_size, cur.font_size);
-                    const ref_sw = @max(prev.space_width, cur.space_width);
-                    const split_thresh = @max(1.10 * mfs, 2.5 * ref_sw);
-                    const gap = cur.origin_x - prev.end_x;
-                    if (gap > split_thresh) break;
-                    run_end += 1;
+            // Partition band by source_stream when multiple distinct streams (e.g. page stream
+            // vs /Link /AP annotation stream) share the same Y baseline so overlapping layers
+            // emit as separate sequential runs instead of character-interleaved gibberish.
+            var distinct_streams: [8]core.ObjRef = undefined;
+            var stream_count: usize = 0;
+            var overflow_streams = false;
+            for (band) |gi| {
+                const st = items[gi].source_stream;
+                var found = false;
+                for (distinct_streams[0..stream_count]) |ds| {
+                    if (ds.num == st.num and ds.gen == st.gen) {
+                        found = true;
+                        break;
+                    }
                 }
-                try self.emitTextRun(band[run_start..run_end], 0, false);
-                run_start = run_end;
+                if (!found) {
+                    if (stream_count < distinct_streams.len) {
+                        distinct_streams[stream_count] = st;
+                        stream_count += 1;
+                    } else {
+                        overflow_streams = true;
+                        break;
+                    }
+                }
             }
+
+            if (stream_count <= 1 or overflow_streams) {
+                try self.assembleHorizontalBandSlice(band);
+            } else {
+                var layer_buf: std.ArrayListUnmanaged(u32) = .empty;
+                defer layer_buf.deinit(self.gpa);
+                for (distinct_streams[0..stream_count]) |ds| {
+                    layer_buf.clearRetainingCapacity();
+                    for (band) |gi| {
+                        const st = items[gi].source_stream;
+                        if (st.num == ds.num and st.gen == ds.gen) {
+                            try layer_buf.append(self.gpa, gi);
+                        }
+                    }
+                    if (layer_buf.items.len > 0) {
+                        try self.assembleHorizontalBandSlice(layer_buf.items);
+                    }
+                }
+            }
+        }
+    }
+
+    fn isNegXBand(self: *const AnalyzerCtx, band: []const u32) bool {
+        if (band.len < 2) return false;
+        var neg_count: usize = 0;
+        var pos_count: usize = 0;
+        for (band) |gi| {
+            const g = self.items[gi];
+            const dx = g.end_x - g.origin_x;
+            if (dx < -0.01 * @max(g.font_size, 1.0)) {
+                neg_count += 1;
+            } else if (dx > 0.01 * @max(g.font_size, 1.0)) {
+                pos_count += 1;
+            }
+        }
+        return neg_count > 0 and neg_count > pos_count;
+    }
+
+    fn assembleHorizontalBandSlice(self: *AnalyzerCtx, band: []u32) std.mem.Allocator.Error!void {
+        const items = self.items;
+        const neg_x = self.isNegXBand(band);
+        if (neg_x) {
+            compactSort(u32, band, items, cmpGlyphXDescYDesc);
+        } else {
+            compactSort(u32, band, items, cmpGlyphXAscYDesc);
+        }
+
+        // Split baseline band into atomic TextRuns across column/table gaps.
+        var run_start: usize = 0;
+        while (run_start < band.len) {
+            var run_end: usize = run_start + 1;
+            while (run_end < band.len) {
+                const prev = items[band[run_end - 1]];
+                const cur = items[band[run_end]];
+                const mfs = @max(prev.font_size, cur.font_size);
+                const ref_sw = @max(prev.space_width, cur.space_width);
+                const split_thresh = @max(1.10 * mfs, 2.5 * ref_sw);
+                const gap = if (neg_x) (prev.end_x - cur.origin_x) else (cur.origin_x - prev.end_x);
+                if (gap > split_thresh) break;
+                run_end += 1;
+            }
+            try self.emitTextRun(band[run_start..run_end], 0, false);
+            run_start = run_end;
         }
     }
 
@@ -1961,6 +2076,7 @@ const AnalyzerCtx = struct {
                 while (j < indices.len) : (j += 1) {
                     if (used[j]) continue;
                     const cand = items[indices[j]];
+                    if (cand.source_stream.num != cur.source_stream.num or cand.source_stream.gen != cur.source_stream.gen) continue;
                     const mfs = @max(cur.font_size, cand.font_size);
                     const v_gap = cur.end_y - cand.origin_y;
                     if (v_gap > 1.60 * mfs) break;
@@ -2000,9 +2116,117 @@ const AnalyzerCtx = struct {
     /// their advance axis and flag narrow outer-margin stamps so they never pollute tables.
     fn assembleRotatedRuns(self: *AnalyzerCtx, indices: []u32) std.mem.Allocator.Error!void {
         const items = self.items;
+        var distinct_streams: [8]core.ObjRef = undefined;
+        var stream_count: usize = 0;
+        var overflow = false;
+        for (indices) |gi| {
+            const st = items[gi].source_stream;
+            var found = false;
+            for (distinct_streams[0..stream_count]) |ds| {
+                if (ds.num == st.num and ds.gen == st.gen) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                if (stream_count < distinct_streams.len) {
+                    distinct_streams[stream_count] = st;
+                    stream_count += 1;
+                } else {
+                    overflow = true;
+                    break;
+                }
+            }
+        }
+        if (stream_count > 1 and !overflow) {
+            var layer_buf: std.ArrayListUnmanaged(u32) = .empty;
+            defer layer_buf.deinit(self.gpa);
+            for (distinct_streams[0..stream_count]) |ds| {
+                layer_buf.clearRetainingCapacity();
+                for (indices) |gi| {
+                    const st = items[gi].source_stream;
+                    if (st.num == ds.num and st.gen == ds.gen) try layer_buf.append(self.gpa, gi);
+                }
+                if (layer_buf.items.len > 0) try self.assembleRotatedStreamRuns(layer_buf.items);
+            }
+            return;
+        }
+        try self.assembleRotatedStreamRuns(indices);
+    }
+
+    fn assembleRotatedStreamRuns(self: *AnalyzerCtx, indices: []u32) std.mem.Allocator.Error!void {
+        const items = self.items;
+        const page_w = @max(self.crop_box[2] - self.crop_box[0], 1.0);
+
+        // If the stream contains diagonal glyphs (e.g. 45-degree watermarks), cluster by
+        // perpendicular distance to each line's advance normal first so parallel lines
+        // sharing the same X range never interleave during sorting.
+        var has_diagonal = false;
+        for (indices) |gi| {
+            const g = items[gi];
+            const adx = g.end_x - g.origin_x;
+            const ady = g.end_y - g.origin_y;
+            const alen = @sqrt(adx * adx + ady * ady);
+            if (alen > 0.1 and @abs(adx) > 0.15 * alen and @abs(ady) > 0.15 * alen) {
+                has_diagonal = true;
+                break;
+            }
+        }
+        if (has_diagonal) {
+            const used = try self.gpa.alloc(bool, indices.len);
+            defer self.gpa.free(used);
+            @memset(used, false);
+            var line_buf: std.ArrayListUnmanaged(u32) = .empty;
+            defer line_buf.deinit(self.gpa);
+
+            for (indices, 0..) |seed_gi, si| {
+                if (used[si]) continue;
+                used[si] = true;
+                line_buf.clearRetainingCapacity();
+                try line_buf.append(self.gpa, seed_gi);
+                const g0 = items[seed_gi];
+                const adx = g0.end_x - g0.origin_x;
+                const ady = g0.end_y - g0.origin_y;
+                const alen = @max(@sqrt(adx * adx + ady * ady), 1e-4);
+                const ux = adx / alen;
+                const uy = ady / alen;
+                const nx = -uy;
+                const ny = ux;
+                for (indices, 0..) |cand_gi, ci| {
+                    if (used[ci]) continue;
+                    const gc = items[cand_gi];
+                    const mfs = @max(g0.font_size, gc.font_size);
+                    const perp = @abs((gc.origin_x - g0.origin_x) * nx + (gc.origin_y - g0.origin_y) * ny);
+                    if (perp <= 0.65 * mfs) {
+                        used[ci] = true;
+                        try line_buf.append(self.gpa, cand_gi);
+                    }
+                }
+                const ProjCtx = struct {
+                    its: []const GlyphItem,
+                    ox: f32,
+                    oy: f32,
+                    ux: f32,
+                    uy: f32,
+                };
+                const cmpProj = struct {
+                    fn less(ctx: ProjCtx, a: u32, b: u32) bool {
+                        const ga = ctx.its[a];
+                        const gb = ctx.its[b];
+                        const pa = (ga.origin_x - ctx.ox) * ctx.ux + (ga.origin_y - ctx.oy) * ctx.uy;
+                        const pb = (gb.origin_x - ctx.ox) * ctx.ux + (gb.origin_y - ctx.oy) * ctx.uy;
+                        if (pa != pb) return pa < pb;
+                        return ga.glyph_idx < gb.glyph_idx;
+                    }
+                }.less;
+                compactSort(u32, line_buf.items, ProjCtx{ .its = items, .ox = g0.origin_x, .oy = g0.origin_y, .ux = ux, .uy = uy }, cmpProj);
+                try self.emitTextRun(line_buf.items, 0, true);
+            }
+            return;
+        }
+
         compactSort(u32, indices, items, cmpGlyphXAscYDesc);
 
-        const page_w = @max(self.crop_box[2] - self.crop_box[0], 1.0);
         var i: usize = 0;
         while (i < indices.len) {
             const band_start = i;
@@ -2161,12 +2385,70 @@ const AnalyzerCtx = struct {
         });
     }
 
+    fn isStrongRtlCodepoint(cp: u21) bool {
+        return (cp >= 0x0590 and cp <= 0x05FF) or // Hebrew
+            (cp >= 0x0600 and cp <= 0x06FF) or // Arabic
+            (cp >= 0x0750 and cp <= 0x077F) or // Arabic Supplement
+            (cp >= 0x08A0 and cp <= 0x08FF) or // Arabic Extended-A
+            (cp >= 0xFB50 and cp <= 0xFDFF) or // Arabic Presentation Forms-A
+            (cp >= 0xFE70 and cp <= 0xFEFF); // Arabic Presentation Forms-B
+    }
+
+    fn sliceIsStrongRtl(slice: []const u8) bool {
+        var view = std.unicode.Utf8View.initUnchecked(slice);
+        var it = view.iterator();
+        while (it.nextCodepoint()) |cp| {
+            if (isStrongRtlCodepoint(cp)) return true;
+        }
+        return false;
+    }
+
     fn appendGlyphSliceText(
         self: *const AnalyzerCtx,
         out: *std.ArrayListUnmanaged(u8),
         glyph_indices: []const u32,
         writing_mode: u8,
     ) std.mem.Allocator.Error!void {
+        const neg_x = (writing_mode == 0) and self.isNegXBand(glyph_indices);
+
+        // Visual-order BiDi reordering using tape_mod.reorderVisualBidiUtf8.
+        if (writing_mode == 0 and !neg_x and glyph_indices.len >= 2) {
+            var has_rtl = false;
+            for (glyph_indices) |gi| {
+                if (sliceIsStrongRtl(self.glyphSlice(self.items[gi]))) {
+                    has_rtl = true;
+                    break;
+                }
+            }
+            if (has_rtl) {
+                const start_len = out.items.len;
+                var prev: ?GlyphItem = null;
+                var prev_slice: []const u8 = &.{};
+                for (glyph_indices) |gi| {
+                    const g = self.items[gi];
+                    const slice = self.glyphSlice(g);
+                    if (prev) |p| {
+                        const mfs = @max(p.font_size, g.font_size);
+                        const gap = g.origin_x - p.end_x;
+                        const ref_sw = @max(g.space_width, p.space_width);
+                        const both_cjk = isCjkSliceEnd(prev_slice) and isCjkSliceStart(slice);
+                        const thresh: f32 = if (both_cjk) 0.45 * g.font_size else @max(0.20 * g.font_size, 0.35 * ref_sw);
+                        const explicit_ws = g.ws_before and g.glyph_idx > p.glyph_idx and gap > 0.02 * mfs;
+                        if (explicit_ws or gap > thresh or gap < -0.5 * mfs) {
+                            if (out.items.len > start_len and out.items[out.items.len - 1] != ' ') {
+                                try out.append(self.gpa, ' ');
+                            }
+                        }
+                    }
+                    try out.appendSlice(self.gpa, slice);
+                    prev = g;
+                    prev_slice = slice;
+                }
+                try tape_mod.reorderVisualBidiUtf8(self.gpa, out, start_len);
+                return;
+            }
+        }
+
         var prev: ?GlyphItem = null;
         var prev_slice: []const u8 = &.{};
 
@@ -2176,7 +2458,7 @@ const AnalyzerCtx = struct {
             if (prev) |p| {
                 const mfs = @max(p.font_size, g.font_size);
                 if (writing_mode == 0) {
-                    const gap = g.origin_x - p.end_x;
+                    const gap = if (neg_x) (p.end_x - g.origin_x) else (g.origin_x - p.end_x);
                     const ref_sw = @max(g.space_width, p.space_width);
                     const both_cjk = isCjkSliceEnd(prev_slice) and isCjkSliceStart(slice);
                     const thresh: f32 = if (both_cjk) 0.45 * g.font_size else @max(0.20 * g.font_size, 0.35 * ref_sw);
@@ -2289,15 +2571,27 @@ const AnalyzerCtx = struct {
 
         if (best_v) |vc| {
             if (vc.gap >= col_gutter_thresh and vc.y_overlap) {
-                // Prefer horizontal cut only when it is a major cross-column section break.
+                var left_count: usize = 0;
+                var right_count: usize = 0;
+                for (elem_indices) |ei| {
+                    const eb = self.elements.items[ei].bbox;
+                    if (0.5 * (eb[0] + eb[2]) < vc.coord) left_count += 1 else right_count += 1;
+                }
+                // Avoid column-first transposition of 1-2 line wide-TJ rows
+                // (e.g. "[(A) -1000 (B) -5000 (C)] TJ" / "[(Hello) -20000 (World)] TJ").
+                const is_sparse_row = (left_count <= 2 and right_count <= 2);
                 if (best_h) |hc| {
-                    if (hc.gap >= section_h_thresh and hc.gap > vc.gap * 1.4) {
+                    if ((hc.gap >= section_h_thresh and hc.gap > vc.gap * 1.4) or
+                        (is_sparse_row and hc.gap > 0.0))
+                    {
                         try self.splitAndRecurseHorizontal(elem_indices, hc.coord, depth);
                         return;
                     }
                 }
-                try self.splitAndRecurseVertical(elem_indices, vc.coord, false, depth);
-                return;
+                if (!is_sparse_row) {
+                    try self.splitAndRecurseVertical(elem_indices, vc.coord, false, depth);
+                    return;
+                }
             }
         }
 
@@ -2808,6 +3102,8 @@ const AnalyzerCtx = struct {
         var col_numeric_cells = [_]usize{0} ** 16;
         var col_all_words = [_]usize{0} ** 16;
         var col_all_cells = [_]usize{0} ** 16;
+        var col_left_min = [_]f32{std.math.inf(f32)} ** 16;
+        var col_left_max = [_]f32{-std.math.inf(f32)} ** 16;
         var col_right_min = [_]f32{std.math.inf(f32)} ** 16;
         var col_right_max = [_]f32{-std.math.inf(f32)} ** 16;
 
@@ -2830,6 +3126,8 @@ const AnalyzerCtx = struct {
                     if (ri > 0) {
                         col_data_cells[col_idx] += 1;
                         if (is_num) col_numeric_cells[col_idx] += 1;
+                        if (run.bbox[0] < col_left_min[col_idx]) col_left_min[col_idx] = run.bbox[0];
+                        if (run.bbox[0] > col_left_max[col_idx]) col_left_max[col_idx] = run.bbox[0];
                         if (run.bbox[2] < col_right_min[col_idx]) col_right_min[col_idx] = run.bbox[2];
                         if (run.bbox[2] > col_right_max[col_idx]) col_right_max[col_idx] = run.bbox[2];
                     }
@@ -2868,8 +3166,12 @@ const AnalyzerCtx = struct {
                 return true;
             }
         }
-        // Check right-aligned value column with genuinely short key/value cells (never justified prose).
-        if (col_data_cells[1] >= 2 and (col_right_max[1] - col_right_min[1]) <= 3.0 and
+        // Check genuinely right-aligned value column (right edge tight, left edge varies)
+        // so two left-aligned equal-width prose columns ("Left Line 1..3" / "Right Line 1..3")
+        // stay prose instead of becoming a 2-column GFM table.
+        if (col_data_cells[1] >= 2 and
+            (col_right_max[1] - col_right_min[1]) <= 3.0 and
+            (col_left_max[1] - col_left_min[1]) > 3.0 and
             avg_words <= 3.0 and avg_chars <= 22.0 and max_cell_words <= 5)
         {
             return true;
@@ -3618,6 +3920,14 @@ fn cmpGlyphXAscYDesc(its: []const GlyphItem, a: u32, b: u32) bool {
     const ga = its[a];
     const gb = its[b];
     if (ga.origin_x != gb.origin_x) return ga.origin_x < gb.origin_x;
+    if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
+    return ga.glyph_idx < gb.glyph_idx;
+}
+
+fn cmpGlyphXDescYDesc(its: []const GlyphItem, a: u32, b: u32) bool {
+    const ga = its[a];
+    const gb = its[b];
+    if (ga.origin_x != gb.origin_x) return ga.origin_x > gb.origin_x;
     if (ga.origin_y != gb.origin_y) return ga.origin_y > gb.origin_y;
     return ga.glyph_idx < gb.glyph_idx;
 }
@@ -4678,4 +4988,136 @@ test "Regression: CJK paragraph line-wrap joining, GFM backslash-pipe escaping, 
         try std.testing.expect(std.mem.startsWith(u8, pl.markdown, "令和11年月日作15成済令和19年月日作23成済25"));
         try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "第12条") != null);
     }
+}
+
+test "layout keeps negative-X advance runs in logical order" {
+    const gpa = std.testing.allocator;
+    var tb = TestTapeBuilder.init(gpa);
+    defer tb.deinit();
+
+    const stream = core.ObjRef{ .num = 1, .gen = 0 };
+    const word = "RotatedText";
+    var x: f32 = 200.0;
+    for (word) |ch| {
+        const buf = [_]u8{ch};
+        const adv: f32 = 6.0;
+        const off: u32 = @intCast(tb.utf8.items.len);
+        try tb.utf8.appendSlice(gpa, &buf);
+        try tb.glyphs.append(gpa, .{
+            .bbox = .{ x - adv, 718.0, x, 730.0 },
+            .origin_x = x,
+            .origin_y = 720.0,
+            .end_x = x - adv,
+            .end_y = 720.0,
+            .font_size = 12.0,
+            .space_width = 3.0,
+            .utf8_offset = off,
+            .utf8_len = 1,
+            .source_stream = stream,
+            .writing_mode = 0,
+            .flags = 0,
+        });
+        tb.non_ws_count += 1;
+        x -= adv;
+    }
+
+    const tape = tb.build();
+    var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 612, 792 }, &tape);
+    defer pl.deinit(gpa);
+    try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+    try std.testing.expectEqualStrings("RotatedText", std.mem.trim(u8, pl.markdown, " \n"));
+}
+
+test "layout separates overlapping text layers from distinct source streams" {
+    const gpa = std.testing.allocator;
+    var tb = TestTapeBuilder.init(gpa);
+    defer tb.deinit();
+
+    try tb.addHorizontalText("Hidden text", 72.0, 720.0, 12.0, .{ .num = 4, .gen = 0 });
+    try tb.addHorizontalText("AP text", 72.0, 720.0, 12.0, .{ .num = 7, .gen = 0 });
+
+    const tape = tb.build();
+    var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 612, 792 }, &tape);
+    defer pl.deinit(gpa);
+    try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+    try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "Hidden text") != null);
+    try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "AP text") != null);
+}
+
+test "layout keeps borderless 2-column equal-width prose as prose not a table" {
+    const gpa = std.testing.allocator;
+    var tb = TestTapeBuilder.init(gpa);
+    defer tb.deinit();
+
+    const s = core.ObjRef{ .num = 1, .gen = 0 };
+    try tb.addHorizontalText("Left Line 1", 72.0, 720.0, 12.0, s);
+    try tb.addHorizontalText("Left Line 2", 72.0, 706.0, 12.0, s);
+    try tb.addHorizontalText("Left Line 3", 72.0, 692.0, 12.0, s);
+    try tb.addHorizontalText("Right Line 1", 320.0, 720.0, 12.0, s);
+    try tb.addHorizontalText("Right Line 2", 320.0, 706.0, 12.0, s);
+    try tb.addHorizontalText("Right Line 3", 320.0, 692.0, 12.0, s);
+
+    const tape = tb.build();
+    var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 612, 792 }, &tape);
+    defer pl.deinit(gpa);
+    try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+    try std.testing.expect(std.mem.indexOfScalar(u8, pl.markdown, '|') == null);
+}
+
+test "layout separates parallel 45-degree diagonal watermark lines" {
+    const gpa = std.testing.allocator;
+    var tb = TestTapeBuilder.init(gpa);
+    defer tb.deinit();
+
+    const s = core.ObjRef{ .num = 1, .gen = 0 };
+    const line1 = "SANDBOX";
+    const line2 = "watermark";
+    const step: f32 = 8.0;
+    for (line1, 0..) |ch, idx| {
+        const off: u32 = @intCast(tb.utf8.items.len);
+        try tb.utf8.append(gpa, ch);
+        const x = 100.0 + @as(f32, @floatFromInt(idx)) * step;
+        const y = 200.0 + @as(f32, @floatFromInt(idx)) * step;
+        try tb.glyphs.append(gpa, .{
+            .bbox = .{ x, y, x + step, y + step },
+            .origin_x = x,
+            .origin_y = y,
+            .end_x = x + step,
+            .end_y = y + step,
+            .font_size = 12.0,
+            .space_width = 3.0,
+            .utf8_offset = off,
+            .utf8_len = 1,
+            .source_stream = s,
+            .writing_mode = 0,
+            .flags = 0,
+        });
+    }
+    for (line2, 0..) |ch, idx| {
+        const off: u32 = @intCast(tb.utf8.items.len);
+        try tb.utf8.append(gpa, ch);
+        const x = 100.0 + @as(f32, @floatFromInt(idx)) * step;
+        const y = 240.0 + @as(f32, @floatFromInt(idx)) * step;
+        try tb.glyphs.append(gpa, .{
+            .bbox = .{ x, y, x + step, y + step },
+            .origin_x = x,
+            .origin_y = y,
+            .end_x = x + step,
+            .end_y = y + step,
+            .font_size = 12.0,
+            .space_width = 3.0,
+            .utf8_offset = off,
+            .utf8_len = 1,
+            .source_stream = s,
+            .writing_mode = 0,
+            .flags = 0,
+        });
+    }
+
+    const tape = tb.build();
+    var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 612, 792 }, &tape);
+    defer pl.deinit(gpa);
+    try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+    try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "SANDBOX") != null);
+    try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "watermark") != null);
 }

@@ -1051,7 +1051,6 @@ fn isGfmSeparatorLine(line: []const u8) bool {
 }
 
 fn hasBalancedGfmTables(md_text: []const u8) bool {
-    var lines: std.ArrayListUnmanaged([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, md_text, '\n');
     // Streaming check with zero allocations for large docs:
     var prev_cells: ?usize = null;
@@ -1072,7 +1071,6 @@ fn hasBalancedGfmTables(md_text: []const u8) bool {
         }
         prev_cells = cur_cells;
     }
-    _ = &lines;
     return true;
 }
 
@@ -1188,6 +1186,13 @@ pub fn validateJsonOutput(gpa: std.mem.Allocator, md_text: []const u8, json_text
             return res;
         },
     };
+    const md_has_content = !isAllIgnoredPageWhitespace(md_text);
+    if (md_has_content and pages.len == 0) {
+        res.schema_error = true;
+        res.passed = false;
+        return res;
+    }
+    var any_non_empty_page_md = false;
 
     for (pages) |page_val| {
         const page_obj = switch (page_val) {
@@ -1249,7 +1254,15 @@ pub fn validateJsonOutput(gpa: std.mem.Allocator, md_text: []const u8, json_text
             },
         };
 
-        if (page_obj.get("spans")) |spans_val| {
+        const page_has_content = !isAllIgnoredPageWhitespace(page_md);
+        if (page_has_content) any_non_empty_page_md = true;
+
+        const spans_val = page_obj.get("spans") orelse {
+            res.span_error = true;
+            res.passed = false;
+            continue;
+        };
+        if (true) {
             const spans = switch (spans_val) {
                 .array => |a| a.items,
                 else => {
@@ -1258,6 +1271,11 @@ pub fn validateJsonOutput(gpa: std.mem.Allocator, md_text: []const u8, json_text
                     continue;
                 },
             };
+            if (page_has_content and spans.len == 0) {
+                res.span_error = true;
+                res.passed = false;
+                continue;
+            }
             for (spans) |span_val| {
                 res.spans_checked += 1;
                 const span_obj = switch (span_val) {
@@ -1345,7 +1363,12 @@ pub fn validateJsonOutput(gpa: std.mem.Allocator, md_text: []const u8, json_text
                     }
                 }
 
-                if (span_obj.get("bbox_pt")) |bbox_v| {
+                const bbox_v = span_obj.get("bbox_pt") orelse {
+                    res.span_error = true;
+                    res.passed = false;
+                    continue;
+                };
+                if (true) {
                     const bbox = switch (bbox_v) {
                         .array => |a| a.items,
                         else => {
@@ -1386,6 +1409,11 @@ pub fn validateJsonOutput(gpa: std.mem.Allocator, md_text: []const u8, json_text
                 }
             }
         }
+    }
+
+    if (md_has_content and !any_non_empty_page_md) {
+        res.schema_error = true;
+        res.passed = false;
     }
 
     return res;

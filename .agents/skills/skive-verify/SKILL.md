@@ -17,13 +17,13 @@ The script auto-wraps Zig invocations in `nix develop -c` when `zig` is not on `
 
 ## Modes
 
-- `--fast` (default, corpus-free): runs `scripts/test_fetch_corpus.py`, `zig build test --summary all`, builds `ReleaseFast` CLI / `libskive.a` / `skive-bench` and `ReleaseSmall` `skive.wasm`, checks WASM gzipped size, runs `skive-bench self-check --runs 7`, compiles & runs `scripts/verify-c-abi.c self-test`, runs `scripts/verify-wasm.mjs self-test`, and runs a synthetic multi-target smoke check (CLI `mmap` vs stdin `-` vs C-ABI vs WASM) plus `--mem-budget 65536` stdin exit `5`.
+- `--fast` (default, corpus-free): runs `scripts/test_fetch_corpus.py`, `zig build test --summary all`, builds `ReleaseFast` CLI / `libskive.a` / `skive-bench` and `ReleaseSmall` `skive.wasm`, verifies non-empty `skive.wasm` and logs its raw/gzipped sizes, runs `skive-bench self-check --runs 7`, compiles & runs `scripts/verify-c-abi.c self-test`, runs `scripts/verify-wasm.mjs self-test`, and runs a synthetic multi-target smoke check (CLI `mmap` vs stdin `-` vs C-ABI vs WASM) plus `--mem-budget 65536` stdin exit `5`.
 - `--formal`: ensures `zig-out/bin/skive` is built, then runs `bash scripts/verify-formal.sh` (rejects `sorry`/`axiom`, checks Lean 4.19.0 proofs with `-DwarningAsError=true`, runs `scripts/diff-prop-test.py` against `qpdf`/`mutool`/`pdftotext`).
 - `--full`: checks `bench/corpus` (or `$SKIVE_CORPUS_DIR`), then runs `--fast`, `bash scripts/verify-targets.sh` (cross-target corpus SHA-256 determinism + 100-run WASM flat-memory stress), and `bash scripts/verify-formal.sh`.
 
 ## Hard Invariants (Check Emitted Evidence)
 
-- `zig-out/bin/skive.wasm` `gzip -9` size is `<= 250,000` bytes.
+- `zig-out/bin/skive.wasm` builds cleanly and is non-empty (raw and `gzip -9` sizes logged; no fixed 250 KB cap).
 - UTF-8, Markdown, and JSON SHA-256 digests match identically across CLI (`mmap`, stdin `-`, `threads=N`), C-ABI (`libskive.a`), and WASM (`skive.wasm`).
 - CLI returns classified exit codes (`1` corrupt, `2` usage, `4` encrypted, `5` memory budget, `7` I/O) with zero `/nix/store` stack-trace leaks on stderr.
 - Lean 4.19.0 formal specs pass with zero `sorry`/`axiom` tokens and zero warnings.

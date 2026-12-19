@@ -282,6 +282,24 @@ def extract_single_zip_member(zip_path: Path, member: str, dest: Path) -> None:
     os.replace(tmp, dest)
 
 
+def resolve_safe_dest(base_dir: Path, raw_name: str) -> Path:
+    """Resolve raw_name strictly inside base_dir, rejecting absolute paths, '..', or escaping symlinks."""
+    norm = raw_name.replace("\\", "/").strip()
+    parts = [part for part in norm.split("/") if part not in ("", ".")]
+    if not norm or norm.startswith("/") or ".." in parts or not parts:
+        raise ValueError(f"Unsafe relative path rejected: {raw_name!r}")
+    base_resolved = base_dir.resolve()
+    candidate = base_dir.joinpath(*parts)
+    if candidate.is_symlink():
+        raise ValueError(f"Symlink target rejected: {raw_name!r}")
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(base_resolved)
+    except ValueError as exc:
+        raise ValueError(f"Path escapes base directory: {raw_name!r}") from exc
+    return resolved
+
+
 def fetch_http_files(source: dict[str, Any], corpus_dir: Path) -> dict[str, str]:
     """Fetch individual HTTP files (with optional zip archive_member extraction).
 
@@ -293,11 +311,12 @@ def fetch_http_files(source: dict[str, Any], corpus_dir: Path) -> dict[str, str]
     archives_dir = corpus_dir / "archives"
     explicit_categories: dict[str, str] = {}
 
+    corpus_resolved = corpus_dir.resolve()
     for item in source["files"]:
-        dest = src_dir / item["name"]
+        dest = resolve_safe_dest(src_dir, item["name"])
         expected_sha = item.get("sha256")
         if item.get("category"):
-            explicit_categories[dest.relative_to(corpus_dir).as_posix()] = item["category"]
+            explicit_categories[dest.relative_to(corpus_resolved).as_posix()] = item["category"]
 
         needs_fetch = True
         if dest.is_file() and dest.stat().st_size > 0:
@@ -452,33 +471,17 @@ def parse_provenance_languages(csv_path: Path) -> dict[str, str]:
 
 
 def parse_tika_languages(csv_path: Path) -> dict[str, str]:
-    """Map PDF basenames to language categories from a Tika metadata CSV (.csv or .csv.gz)."""
+    """Map PDF basenames to language categories from a Digital Corpora Tika metadata CSV (.csv or .csv.gz)."""
     lang_map: dict[str, str] = {}
     opener = gzip.open if csv_path.suffix == ".gz" else open
     try:
         with opener(csv_path, "rt", encoding="utf-8-sig", errors="replace", newline="") as fh:
             reader = csv.DictReader(fh)
             for row in reader:
-                fname = (
-                    row.get("key")
-                    or row.get("file_name")
-                    or row.get("filename")
-                    or row.get("name")
-                    or row.get("file")
-                    or ""
-                ).strip()
+                fname = (row.get("file_name") or "").strip()
                 if not fname:
                     continue
-                raw_lang = (
-                    row.get("tika_eval_lang")
-                    or row.get("lang")
-                    or row.get("language")
-                    or row.get("detected_language")
-                    or row.get("tika_language")
-                    or row.get("langs")
-                    or ""
-                )
-                cat = classify_language_code(raw_lang)
+                cat = classify_language_code(row.get("tika_eval_lang") or "")
                 if cat:
                     lang_map[Path(fname).name] = cat
     except OSError:
@@ -486,13 +489,8 @@ def parse_tika_languages(csv_path: Path) -> dict[str, str]:
     return lang_map
 
 
-def parse_jp_provenance(csv_path: Path) -> set[str]:
-    """Return PDF basenames whose provenance URL host ends with .jp."""
-    return {k for k, v in parse_provenance_languages(csv_path).items() if v == "japanese_cjk_vertical"}
-
-
 def http_range_get(url: str, range_header: str, timeout: float = 60.0) -> tuple[bytes, str]:
-    """Perform an HTTP GET with a Range header using stdlib urllib and descriptive User-Agent."""
+    """Perform an HTTP GET with a Range header, requiring 206 Partial Content before reading body."""
     last_err: Exception | None = None
     for attempt in range(3):
         req = urllib.request.Request(
@@ -504,9 +502,20 @@ def http_range_get(url: str, range_header: str, timeout: float = 60.0) -> tuple[
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", None) or resp.getcode()
+                if status != 206:
+                    raise ValueError(
+                        f"Server did not honor HTTP Range request for {url} ({range_header}): got HTTP {status}, expected 206"
+                    )
                 data = resp.read()
                 content_range = resp.headers.get("Content-Range", "")
                 return data, content_range
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            if 400 <= exc.code < 500 and exc.code != 429:
+                break
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_err = exc
             if attempt == 2:
@@ -620,20 +629,6 @@ def _extract_remote_zip_member(
     os.replace(tmp, dest)
 
 
-def load_source_members(source: dict[str, Any], config_path: Path | None) -> list[dict[str, Any]]:
-    if "members" in source and isinstance(source["members"], list):
-        return source["members"]
-    members_file = source.get("members_file")
-    if members_file:
-        base = config_path.parent if config_path else REPO_ROOT / "bench"
-        data = json.loads((base / members_file).read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return data
-        if isinstance(data, dict) and isinstance(data.get("members"), list):
-            return data["members"]
-    return []
-
-
 def fetch_http_zip_members(
     source: dict[str, Any],
     corpus_dir: Path,
@@ -645,18 +640,26 @@ def fetch_http_zip_members(
     Returns mapping of rel_path -> explicit category.
     """
     src_id = source["id"]
-    src_dir = corpus_dir / "sources" / src_id
+    corpus_resolved = corpus_dir.resolve()
+    src_dir = corpus_resolved / "sources" / src_id
     src_dir.mkdir(parents=True, exist_ok=True)
     explicit_categories: dict[str, str] = {}
     url_template = source.get("zip_url_template", "")
-    members = load_source_members(source, config_path)
+    if isinstance(source.get("members"), list):
+        members: list[dict[str, Any]] = source["members"]
+    elif source.get("members_file"):
+        base = config_path.parent if config_path else REPO_ROOT / "bench"
+        members_path = resolve_safe_dest(base, str(source["members_file"]))
+        members = json.loads(members_path.read_text(encoding="utf-8"))
+    else:
+        members = []
 
-    pending_by_zip: dict[str, list[dict[str, Any]]] = {}
+    pending_by_zip: dict[str, list[tuple[dict[str, Any], Path]]] = {}
     for item in members:
-        dest = src_dir / item["name"]
+        dest = resolve_safe_dest(src_dir, item["name"])
         expected_sha = item.get("sha256")
         if item.get("category"):
-            explicit_categories[dest.relative_to(corpus_dir).as_posix()] = item["category"]
+            explicit_categories[dest.relative_to(corpus_resolved).as_posix()] = item["category"]
 
         needs_fetch = True
         if dest.is_file() and dest.stat().st_size > 0:
@@ -675,22 +678,22 @@ def fetch_http_zip_members(
             zip_url = url_template.format(shard=shard, shard_group=shard_group)
         if not zip_url:
             raise ValueError(f"Missing zip_url for member {item.get('name')} in {src_id}")
-        pending_by_zip.setdefault(zip_url, []).append(item)
+        pending_by_zip.setdefault(zip_url, []).append((item, dest))
 
     if not pending_by_zip:
         return explicit_categories
 
     # Read each unique shard's EOCD + Central Directory once, then fetch member ranges in parallel
-    def fetch_shard(args: tuple[str, list[dict[str, Any]]]) -> list[tuple[str, int, int, int, int, Path, str | None]]:
+    def fetch_shard(args: tuple[str, list[tuple[dict[str, Any], Path]]]) -> list[tuple[str, int, int, int, int, Path, str | None]]:
         zip_url, items = args
         total_size, cd = _read_remote_zip_directory(zip_url)
         jobs = []
-        for item in items:
+        for item, dest in items:
             member_name = item["member"].replace("\\", "/")
             if member_name not in cd:
                 raise RuntimeError(f"Member {member_name} not found in central directory of {zip_url}")
             local_offset, comp_size, _uncomp_size, method = cd[member_name]
-            jobs.append((zip_url, total_size, local_offset, comp_size, method, src_dir / item["name"], item.get("sha256")))
+            jobs.append((zip_url, total_size, local_offset, comp_size, method, dest, item.get("sha256")))
         return jobs
 
     member_jobs: list[tuple[str, int, int, int, int, Path, str | None]] = []
@@ -787,7 +790,7 @@ def classify_pdf(
     source_cfg: dict[str, Any],
     probe: ProbeResult,
     explicit_category: str | None,
-    jp_filenames: set[str] | dict[str, str],
+    lang_categories: dict[str, str],
 ) -> str:
     """Assign a deterministic category to a PDF from explicit tags, probe signals, and path rules."""
     if explicit_category:
@@ -798,11 +801,8 @@ def classify_pdf(
     lower_name = name.lower()
     default_cat = source_cfg["default_category"]
 
-    if isinstance(jp_filenames, dict):
-        if name in jp_filenames:
-            return jp_filenames[name]
-    elif name in jp_filenames:
-        return "japanese_cjk_vertical"
+    if name in lang_categories:
+        return lang_categories[name]
 
     if default_cat == "malformed_fuzz":
         return "malformed_fuzz"
@@ -871,7 +871,7 @@ def build_entries(
     active_sources: list[dict[str, Any]],
     corpus_dir: Path,
     explicit_categories: dict[str, str],
-    jp_filenames_by_source: dict[str, set[str] | dict[str, str]],
+    lang_categories_by_source: dict[str, dict[str, str]],
     probe_timeout: float,
     workers: int,
 ) -> list[ManifestEntry]:
@@ -905,7 +905,7 @@ def build_entries(
             source_cfg=src,
             probe=probe,
             explicit_category=explicit_categories.get(rel_path),
-            jp_filenames=jp_filenames_by_source.get(src["id"], set()),
+            lang_categories=lang_categories_by_source.get(src["id"], {}),
         )
         entry = ManifestEntry(
             sha256=digest,
@@ -1097,7 +1097,7 @@ def main(argv: list[str] | None = None) -> int:
 
     active_sources = [s for s in cfg["sources"] if args.tier in s["tiers"]]
     explicit_categories: dict[str, str] = {}
-    jp_filenames_by_source: dict[str, set[str] | dict[str, str]] = {}
+    lang_categories_by_source: dict[str, dict[str, str]] = {}
 
     for src in active_sources:
         stype = src["type"]
@@ -1105,7 +1105,7 @@ def main(argv: list[str] | None = None) -> int:
         if stype == "http_files":
             explicit_categories.update(fetch_http_files(src, corpus_dir))
         elif stype in ("http_zip", "s3_or_http_zip"):
-            jp_filenames_by_source[src["id"]] = fetch_zip_source(src, corpus_dir, workers=args.workers)
+            lang_categories_by_source[src["id"]] = fetch_zip_source(src, corpus_dir, workers=args.workers)
         elif stype == "http_zip_members":
             explicit_categories.update(
                 fetch_http_zip_members(src, corpus_dir, workers=args.workers, config_path=args.config)
@@ -1120,7 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
         active_sources=active_sources,
         corpus_dir=corpus_dir,
         explicit_categories=explicit_categories,
-        jp_filenames_by_source=jp_filenames_by_source,
+        lang_categories_by_source=lang_categories_by_source,
         probe_timeout=args.probe_timeout,
         workers=args.workers,
     )

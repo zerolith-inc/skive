@@ -593,8 +593,6 @@ class TestFetchCorpusEndToEnd(unittest.TestCase):
             self.assertEqual(by_name_flip["case_02.fuzz"]["sha256"], sha256_bytes(self.malformed_fuzz))
             self.assertEqual(int(by_name_flip["case_02.fuzz"]["bytes"]), len(self.malformed_fuzz))
 
-
-
     def test_http_zip_members_range_fetch_idempotency_and_repair(self) -> None:
         ko_pdf = make_minimal_pdf("korean-hancom-member")
         zh_pdf = make_minimal_pdf("zh-simp-member")
@@ -677,6 +675,69 @@ class TestFetchCorpusEndToEnd(unittest.TestCase):
             self.assertEqual(server.full_get_counts.get("/shard_0042.zip", 0), 0)
             self.assertGreater(server.request_counts["/shard_0042.zip"], counts_before["/shard_0042.zip"])
 
+    def test_http_zip_members_rejects_path_traversal_and_non_206_server(self) -> None:
+        member_pdf = make_minimal_pdf("safe-member")
+        remote_zip = self.http_dir / "shard_sec.zip"
+        with zipfile.ZipFile(remote_zip, "w") as zf:
+            zf.writestr("0001.pdf", member_pdf, compress_type=zipfile.ZIP_DEFLATED)
+
+        with LocalFileServer(self.http_dir) as server:
+            bad_extra = [
+                {
+                    "id": "evil-members",
+                    "tiers": ["fast", "full"],
+                    "type": "http_zip_members",
+                    "default_category": "multilingual_non_latin",
+                    "members": [
+                        {
+                            "name": "../../escaped_member.pdf",
+                            "zip_url": f"{server.base_url}/shard_sec.zip",
+                            "member": "0001.pdf",
+                            "sha256": sha256_bytes(member_pdf),
+                        }
+                    ],
+                }
+            ]
+            cfg_bad = self.write_config(server.base_url, extra_sources=bad_extra)
+            res_bad = self.run_fetcher(cfg_bad, "fast")
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertFalse((self.corpus_dir / "escaped_member.pdf").exists())
+            self.assertFalse((self.corpus_dir / "sources" / "escaped_member.pdf").exists())
+
+        no_range_httpd = socketserver.TCPServer(
+            ("127.0.0.1", 0),
+            lambda *a, **kw: http.server.SimpleHTTPRequestHandler(*a, directory=str(self.http_dir), **kw),
+        )
+        t = threading.Thread(target=no_range_httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            nr_url = f"http://127.0.0.1:{no_range_httpd.server_address[1]}"
+            with LocalFileServer(self.http_dir) as server:
+                nr_extra = [
+                    {
+                        "id": "no-range-members",
+                        "tiers": ["fast", "full"],
+                        "type": "http_zip_members",
+                        "default_category": "multilingual_non_latin",
+                        "members": [
+                            {
+                                "name": "ok_0001.pdf",
+                                "zip_url": f"{nr_url}/shard_sec.zip",
+                                "member": "0001.pdf",
+                                "sha256": sha256_bytes(member_pdf),
+                            }
+                        ],
+                    }
+                ]
+                cfg_nr = self.write_config(server.base_url, extra_sources=nr_extra)
+                res_nr = self.run_fetcher(cfg_nr, "fast")
+                self.assertNotEqual(res_nr.returncode, 0)
+                self.assertIn("206", res_nr.stderr)
+        finally:
+            no_range_httpd.shutdown()
+            no_range_httpd.server_close()
+            t.join(timeout=5)
+
 
 class TestMultilingualClassification(unittest.TestCase):
     @classmethod
@@ -711,7 +772,7 @@ class TestMultilingualClassification(unittest.TestCase):
 
             tika = Path(td) / "tika.csv"
             tika.write_text(
-                "key,lang\n"
+                "file_name,tika_eval_lang\n"
                 "0000010.pdf,jpn\n"
                 "0000011.pdf,zho-simp\n"
                 "0000012.pdf,kor\n"
@@ -732,24 +793,24 @@ class TestMultilingualClassification(unittest.TestCase):
         probe = self.mod.ProbeResult(pages=5, encrypted_empty_pw=False, probe_error=False)
         src = {"default_category": "wild_general"}
         self.assertEqual(
-            self.mod.classify_pdf("sources/x/arabic_invoice.pdf", src, probe, None, set()),
+            self.mod.classify_pdf("sources/x/arabic_invoice.pdf", src, probe, None, {}),
             "multilingual_non_latin",
         )
         self.assertEqual(
-            self.mod.classify_pdf("sources/x/hangul_test.pdf", src, probe, None, set()),
+            self.mod.classify_pdf("sources/x/hangul_test.pdf", src, probe, None, {}),
             "multilingual_non_latin",
         )
         self.assertEqual(
-            self.mod.classify_pdf("sources/x/cyrillic_report.pdf", src, probe, None, set()),
+            self.mod.classify_pdf("sources/x/cyrillic_report.pdf", src, probe, None, {}),
             "multilingual_non_latin",
         )
         self.assertEqual(
-            self.mod.classify_pdf("sources/x/adobe-japan1-sample.pdf", src, probe, None, set()),
+            self.mod.classify_pdf("sources/x/adobe-japan1-sample.pdf", src, probe, None, {}),
             "japanese_cjk_vertical",
         )
         # Ensure short language codes do NOT trigger false positives on English words
         self.assertEqual(
-            self.mod.classify_pdf("sources/x/paper_benchmark_summary_panel.pdf", src, probe, None, set()),
+            self.mod.classify_pdf("sources/x/paper_benchmark_summary_panel.pdf", src, probe, None, {}),
             "wild_general",
         )
 

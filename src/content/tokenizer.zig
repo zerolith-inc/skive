@@ -666,14 +666,19 @@ pub const Tokenizer = struct {
         const data = self.input;
         var p = self.pos;
         var first_candidate: ?usize = null;
+        var search_end: usize = data.len;
+        const max_post_candidate_lookahead: usize = 4096;
 
-        while (p + 2 <= data.len) : (p += 1) {
+        while (p + 2 <= search_end) : (p += 1) {
             if (data[p] == 'E' and data[p + 1] == 'I') {
                 const prev_ok = (p == self.pos) or isWhitespace(data[p - 1]);
                 const after = p + 2;
                 const next_ok = (after == data.len) or isWhitespace(data[after]) or isDelimiter(data[after]);
                 if (prev_ok and next_ok) {
-                    if (first_candidate == null) first_candidate = after;
+                    if (first_candidate == null) {
+                        first_candidate = after;
+                        search_end = @min(data.len, after + max_post_candidate_lookahead);
+                    }
                     if (looksLikePdfContentAfter(data[after..])) {
                         self.pos = after;
                         return dims;
@@ -874,4 +879,40 @@ test "Tokenizer handles numbers, names, literal/hex strings, TJ arrays, BDC inli
     try std.testing.expectEqualStrings("EMC", (try tok.next()).operator);
     try std.testing.expectEqualStrings("ET", (try tok.next()).operator);
     try std.testing.expectEqual(Token.eof, try tok.next());
+}
+
+test "Tokenizer skipInlineImageWithDims avoids O(N^2) blowup on invalid EI tails" {
+    const gpa = std.testing.allocator;
+    const unit = "BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID \x80 EI \x81\n";
+    const count: usize = 16000;
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(gpa);
+    try buf.ensureTotalCapacity(gpa, unit.len * count);
+    for (0..count) |_| {
+        buf.appendSliceAssumeCapacity(unit);
+    }
+
+    const start_ts = std.Io.Clock.Timestamp.now(std.testing.io, .awake);
+    var pools = ScratchPools.init(gpa);
+    defer pools.deinit();
+    var tok = Tokenizer.init(buf.items, &pools);
+    var bi_count: usize = 0;
+
+    while (true) {
+        const t = try tok.next();
+        switch (t) {
+            .eof => break,
+            .operator => |op| {
+                if (std.mem.eql(u8, op, "BI")) {
+                    bi_count += 1;
+                    _ = try tok.skipInlineImageWithDims();
+                }
+            },
+            .operand => {},
+        }
+    }
+    const end_ts = std.Io.Clock.Timestamp.now(std.testing.io, .awake);
+    const elapsed_ns = start_ts.durationTo(end_ts).raw.nanoseconds;
+    try std.testing.expectEqual(count, bi_count);
+    try std.testing.expect(elapsed_ns < 500_000_000);
 }

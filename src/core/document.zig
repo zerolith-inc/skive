@@ -169,6 +169,10 @@ pub const Document = struct {
     /// `#XX` hex-escaped names. Any ambiguous, huge, encrypted-in-file, or non-Link object
     /// returns `false` so callers fall back to full parsing.
     pub fn isLinkAnnotWithoutAp(self: *const Document, scratch: *PageScratch, ref: ObjRef) bool {
+        return self.isLinkAnnotWithoutApChecked(scratch, ref) catch false;
+    }
+
+    pub fn isLinkAnnotWithoutApChecked(self: *const Document, scratch: *PageScratch, ref: ObjRef) std.mem.Allocator.Error!bool {
         if (ref.num >= self.xref.len) return false;
         const entry = self.xref[ref.num];
         switch (entry.kind) {
@@ -193,6 +197,7 @@ pub const Document = struct {
                         const stm_entry = lctx.doc.getXRefEntry(stm_num) orelse return error.InvalidObjStm;
                         if (stm_entry.kind != .in_file) return error.InvalidObjStm;
                         const stm_abs = std.math.add(u64, lctx.doc.xref_offset_base, stm_entry.payload_a) catch return error.InvalidObjStm;
+                        if (stm_abs >= lctx.doc.source.len()) return error.InvalidObjStm;
                         const stm_val = try lctx.doc.parseInFileObject(lctx.scratch, &lctx.scratch.local_names, stm_abs, 1, lctx.visited);
                         const st = stm_val.asStream() orelse return error.InvalidObjStm;
                         const n_val = try lctx.doc.resolveIndirectInternal(lctx.scratch, &lctx.scratch.local_names, st.dict.get(.N) orelse return error.InvalidObjStm, 1, lctx.visited);
@@ -209,8 +214,14 @@ pub const Document = struct {
                     }
                 };
                 var loader = ObjStmLoader{ .doc = self, .scratch = scratch, .visited = &visited };
-                const cached = objstm_mod.getOrLoad(scratch, objstm_num, &loader, ObjStmLoader.load) catch return false;
-                const slice = objstm_mod.findObjectSlice(cached, entry.payload_b, ref.objNum()) catch return false;
+                const cached = objstm_mod.getOrLoad(scratch, objstm_num, &loader, ObjStmLoader.load) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return false,
+                };
+                const slice = objstm_mod.findObjectSlice(cached, entry.payload_b, ref.objNum()) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return false,
+                };
                 return sliceIsLinkAnnotWithoutAp(slice);
             },
             .in_file => {
@@ -220,8 +231,9 @@ pub const Document = struct {
                     .paged => return false,
                 };
                 const abs_off = std.math.add(u64, self.xref_offset_base, entry.payload_a) catch return false;
-                if (abs_off >= mem.len) return false;
-                const body = skipIndirectObjHeader(mem[@intCast(abs_off)..]) orelse return false;
+                const off = std.math.cast(usize, abs_off) orelse return false;
+                if (off >= mem.len) return false;
+                const body = skipIndirectObjHeader(mem[off..]) orelse return false;
                 return sliceIsLinkAnnotWithoutAp(body);
             },
         }
@@ -314,6 +326,7 @@ pub const Document = struct {
                         const stm_abs = std.math.add(u64, lctx.doc.xref_offset_base, stm_entry.payload_a) catch {
                             return error.InvalidObjStm;
                         };
+                        if (stm_abs >= lctx.doc.source.len()) return error.InvalidObjStm;
                         const stm_val = try lctx.doc.parseInFileObject(
                             lctx.scratch,
                             lctx.names,
@@ -429,7 +442,11 @@ pub const Document = struct {
             defer if (heap_view) |hv| hv.deinit(scratch.backing_allocator);
 
             const slice: []const u8 = switch (self.source) {
-                .memory => |m| m[@intCast(abs_off)..],
+                .memory => |m| blk: {
+                    const off = std.math.cast(usize, abs_off) orelse return error.InvalidIndirectObject;
+                    if (off >= m.len) return error.InvalidIndirectObject;
+                    break :blk m[off..];
+                },
                 .paged => blk: {
                     if (window_size <= stack_buf.len) {
                         const got = try self.source.readRange(abs_off, &stack_buf);
@@ -913,6 +930,11 @@ pub const Document = struct {
                     },
                 };
                 const kids_arr = kids_val.asArray() orelse {
+                    if (node_type != .Pages and (dict.contains(.Contents) or dict.contains(.MediaBox))) {
+                        if (out_pages.items.len >= self.max_pages) return error.TooManyPages;
+                        try self.appendPageMeta(node_ref, dict, attrs, out_pages);
+                        continue;
+                    }
                     outcome.had_issue = true;
                     if (kids_entry == .indirect) outcome.had_broken_ref = true;
                     continue;
@@ -2062,4 +2084,87 @@ test "Document.decodeStream resolves indirect Filter, DecodeParms, and nested De
     defer cyc_scratch.deinit();
     const cyc_st = (try cyc_doc.resolveObject(&cyc_scratch, ObjRef.init(5, 0))).asStream().?;
     try std.testing.expectError(error.CyclicReference, cyc_doc.decodeStream(&cyc_scratch, cyc_st));
+}
+
+test "Document guards out-of-bounds ObjStm offsets and propagates OOM in isLinkAnnotWithoutApChecked" {
+    const gpa = std.testing.allocator;
+
+    // 1. Out-of-bounds /ObjStm offset in xref must return error cleanly (no ReleaseSafe slice panic).
+    {
+        const pdf =
+            "%PDF-1.5\n" ++
+            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" ++
+            "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n" ++
+            "3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n" ++
+            "trailer << /Size 6 /Root 1 0 R >>\n%%EOF\n";
+        var doc = try Document.open(gpa, ByteSource.fromMemory(pdf), .{});
+        defer doc.close();
+
+        var patched = try gpa.alloc(XRefEntry, 6);
+        @memset(patched, XRefEntry{});
+        for (doc.xref, 0..) |e, i| patched[i] = e;
+        // Obj 4 is an in_file ObjStm with an out-of-bounds offset; Obj 5 is compressed inside Obj 4.
+        patched[4] = .{ .payload_a = pdf.len + 1024, .payload_b = 0, .gen = 0, .kind = .in_file, ._flags = XRefEntry.flag_populated };
+        patched[5] = .{ .payload_a = 4, .payload_b = 0, .gen = 0, .kind = .compressed, ._flags = XRefEntry.flag_populated };
+        gpa.free(doc.xref);
+        doc.xref = patched;
+
+        var scratch = doc.createScratch(gpa);
+        defer scratch.deinit();
+        try std.testing.expectError(error.InvalidObjStm, doc.resolveObject(&scratch, ObjRef.init(5, 0)));
+    }
+
+    // 2. OOM propagation in isLinkAnnotWithoutApChecked over an ObjStm link annotation.
+    {
+        const objstm_body = "5 0 << /Subtype /Link /Rect [0 0 10 10] >>";
+        const first_off = "5 0 ".len;
+        var buf: std.ArrayListUnmanaged(u8) = .empty;
+        defer buf.deinit(gpa);
+        try buf.appendSlice(gpa, "%PDF-1.5\n");
+        try buf.appendSlice(gpa, "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        try buf.appendSlice(gpa, "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+        try buf.appendSlice(gpa, "3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n");
+        const stm_off = buf.items.len;
+        try buf.print(gpa, "4 0 obj\n<< /Type /ObjStm /N 1 /First {d} /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ first_off, objstm_body.len, objstm_body });
+        try buf.appendSlice(gpa, "trailer << /Size 6 /Root 1 0 R >>\n%%EOF\n");
+
+        var doc = try Document.open(gpa, ByteSource.fromMemory(buf.items), .{});
+        defer doc.close();
+
+        var patched = try gpa.alloc(XRefEntry, 6);
+        @memset(patched, XRefEntry{});
+        for (doc.xref, 0..) |e, i| patched[i] = e;
+        patched[4] = .{ .payload_a = stm_off, .payload_b = 0, .gen = 0, .kind = .in_file, ._flags = XRefEntry.flag_populated };
+        patched[5] = .{ .payload_a = 4, .payload_b = 0, .gen = 0, .kind = .compressed, ._flags = XRefEntry.flag_populated };
+        gpa.free(doc.xref);
+        doc.xref = patched;
+
+        const OomCheck = struct {
+            fn run(alloc: std.mem.Allocator, d: *const Document) !void {
+                var sc = d.createScratch(alloc);
+                defer sc.deinit();
+                const is_link = try d.isLinkAnnotWithoutApChecked(&sc, ObjRef.init(5, 0));
+                try std.testing.expect(is_link);
+            }
+        };
+        try std.testing.checkAllAllocationFailures(gpa, OomCheck.run, .{&doc});
+    }
+}
+
+test "Document recovers Page leaf whose indirect /Kids resolves to a non-array (PagesDocument07)" {
+    const gpa = std.testing.allocator;
+    const pdf =
+        "%PDF-1.7\n" ++
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" ++
+        "2 0 obj << /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >> endobj\n" ++
+        "4 0 obj << /Contents 5 0 R /MediaBox [0 0 612 792] /Parent 2 0 R >> endobj\n" ++
+        "6 0 obj << /Contents 7 0 R /MediaBox [0 0 612 792] /Parent 2 0 R /Kids 8 0 R >> endobj\n" ++
+        "8 0 obj << /Contents 9 0 R /MediaBox [0 0 612 792] /Parent 6 0 R >> endobj\n" ++
+        "5 0 obj << /Length 0 >> stream\n\nendstream endobj\n" ++
+        "7 0 obj << /Length 0 >> stream\n\nendstream endobj\n" ++
+        "9 0 obj << /Length 0 >> stream\n\nendstream endobj\n" ++
+        "trailer << /Size 10 /Root 1 0 R >>\n%%EOF\n";
+    var doc = try Document.open(gpa, ByteSource.fromMemory(pdf), .{});
+    defer doc.close();
+    try std.testing.expectEqual(@as(usize, 2), doc.pageCount());
 }

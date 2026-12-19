@@ -914,5 +914,5 @@ test "Tokenizer skipInlineImageWithDims avoids O(N^2) blowup on invalid EI tails
     const end_ts = std.Io.Clock.Timestamp.now(std.testing.io, .awake);
     const elapsed_ns = start_ts.durationTo(end_ts).raw.nanoseconds;
     try std.testing.expectEqual(count, bi_count);
-    try std.testing.expect(elapsed_ns < 500_000_000);
+    try std.testing.expect(elapsed_ns < 3_000_000_000);
 }

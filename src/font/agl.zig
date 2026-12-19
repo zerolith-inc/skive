@@ -960,6 +960,30 @@ pub fn lookupZapfDingbats(name: []const u8) ?u21 {
     return cp;
 }
 
+fn lookupAfiiCyrillic(comp: []const u8) ?u21 {
+    if (comp.len != 9 or !std.mem.startsWith(u8, comp, "afii10")) return null;
+    const d0 = comp[6];
+    const d1 = comp[7];
+    const d2 = comp[8];
+    if (d0 < '0' or d0 > '9' or d1 < '0' or d1 > '9' or d2 < '0' or d2 > '9') return null;
+    const n: u16 = 10000 + @as(u16, d0 - '0') * 100 + @as(u16, d1 - '0') * 10 + @as(u16, d2 - '0');
+    if (n >= 10017 and n <= 10022) return @as(u21, 0x0410 + (n - 10017));
+    if (n == 10023) return 0x0401;
+    if (n >= 10024 and n <= 10049) return @as(u21, 0x0416 + (n - 10024));
+    if (n == 10050) return 0x0490;
+    if (n >= 10051 and n <= 10061) return @as(u21, 0x0402 + (n - 10051));
+    if (n == 10062) return 0x040E;
+    if (n >= 10065 and n <= 10070) return @as(u21, 0x0430 + (n - 10065));
+    if (n == 10071) return 0x0451;
+    if (n >= 10072 and n <= 10097) return @as(u21, 0x0436 + (n - 10072));
+    if (n == 10098) return 0x0491;
+    if (n >= 10099 and n <= 10109) return @as(u21, 0x0452 + (n - 10099));
+    if (n == 10110) return 0x045E;
+    if (n == 10145) return 0x040F;
+    if (n == 10193) return 0x045F;
+    return null;
+}
+
 fn appendComponent(out: *UnicodeMapping, comp: []const u8) bool {
     if (comp.len == 0) return false;
 
@@ -980,6 +1004,12 @@ fn appendComponent(out: *UnicodeMapping, comp: []const u8) bool {
 
     // 3. ZapfDingbats "a1".."a206".
     if (lookupZapfDingbats(comp)) |cp| {
+        out.appendCodepoint(cp);
+        return true;
+    }
+
+    // 3b. Cyrillic AGL names "afii10017".."afii10193".
+    if (lookupAfiiCyrillic(comp)) |cp| {
         out.appendCodepoint(cp);
         return true;
     }
@@ -1144,4 +1174,18 @@ test "agl resolves TeX, Computer Modern, and sized math delimiter glyph names" {
     try std.testing.expectEqual(@as(?u21, 0x27E8), lookupGlyphName("angbracketleftbig").firstCodepoint());
     // Must not falsely strip suffixes down to single ASCII letters
     try std.testing.expect(lookupGlyphName("abig").isEmpty());
+}
+
+test "agl resolves Cyrillic afii10017..afii10193 glyph names" {
+    try std.testing.expectEqualStrings("А", lookupGlyphName("afii10017").utf8Slice());
+    try std.testing.expectEqualStrings("Е", lookupGlyphName("afii10022").utf8Slice());
+    try std.testing.expectEqualStrings("Ё", lookupGlyphName("afii10023").utf8Slice());
+    try std.testing.expectEqualStrings("Ж", lookupGlyphName("afii10024").utf8Slice());
+    try std.testing.expectEqualStrings("Я", lookupGlyphName("afii10049").utf8Slice());
+    try std.testing.expectEqualStrings("а", lookupGlyphName("afii10065").utf8Slice());
+    try std.testing.expectEqualStrings("ё", lookupGlyphName("afii10071").utf8Slice());
+    try std.testing.expectEqualStrings("я", lookupGlyphName("afii10097").utf8Slice());
+    try std.testing.expectEqualStrings("Џ", lookupGlyphName("afii10145").utf8Slice());
+    try std.testing.expectEqualStrings("џ", lookupGlyphName("afii10193").utf8Slice());
+    try std.testing.expect(lookupGlyphName("afii10999").isEmpty());
 }

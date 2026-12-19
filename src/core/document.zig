@@ -168,10 +168,6 @@ pub const Document = struct {
     /// is proven to be a `/Subtype /Link` dictionary with no top-level `/AP` entry and no
     /// `#XX` hex-escaped names. Any ambiguous, huge, encrypted-in-file, or non-Link object
     /// returns `false` so callers fall back to full parsing.
-    pub fn isLinkAnnotWithoutAp(self: *const Document, scratch: *PageScratch, ref: ObjRef) bool {
-        return self.isLinkAnnotWithoutApChecked(scratch, ref) catch false;
-    }
-
     pub fn isLinkAnnotWithoutApChecked(self: *const Document, scratch: *PageScratch, ref: ObjRef) std.mem.Allocator.Error!bool {
         if (ref.num >= self.xref.len) return false;
         const entry = self.xref[ref.num];

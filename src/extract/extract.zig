@@ -3144,3 +3144,42 @@ test "Regression: Rotate 180/-90, UseCMap stream, PageTriage image grid/pixel di
         try std.testing.expect(std.mem.indexOf(u8, txt.utf8, "HelloV4Aes128WithTopLen40") != null);
     }
 }
+
+test "StructParents ParentTree resolves sparse non-index /K MCID via elem_scratch local_names" {
+    const gpa = std.testing.allocator;
+    const mcid_cs =
+        "BT /F1 12 Tf 72 720 Td (Body ) Tj ET\n" ++
+        "/H1 << /MCID 7 >> BDC 72 650 100 20 re f EMC";
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(gpa);
+    try buf.appendSlice(gpa, "%PDF-1.7\n");
+
+    var offs: [10]usize = @splat(0);
+    offs[1] = buf.items.len;
+    try buf.appendSlice(gpa, "1 0 obj << /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >> endobj\n");
+    offs[2] = buf.items.len;
+    try buf.appendSlice(gpa, "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >> endobj\n");
+    offs[3] = buf.items.len;
+    try buf.appendSlice(gpa, "3 0 obj << /Type /Page /Parent 2 0 R /StructParents 0 /Resources << /Font << /F1 4 0 R >> >> /Contents 8 0 R >> endobj\n");
+    offs[4] = buf.items.len;
+    try buf.appendSlice(gpa, "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
+    offs[5] = buf.items.len;
+    try buf.appendSlice(gpa, "5 0 obj << /Type /StructTreeRoot /ParentTree 6 0 R >> endobj\n");
+    offs[6] = buf.items.len;
+    try buf.appendSlice(gpa, "6 0 obj << /Nums [0 [7 0 R]] >> endobj\n");
+    offs[7] = buf.items.len;
+    try buf.appendSlice(gpa, "7 0 obj << /Type /StructElem /S /H1 /P 5 0 R /Pg 3 0 R /K 7 /ActualText (SparseMcidHeading) >> endobj\n");
+    offs[8] = buf.items.len;
+    try buf.print(gpa, "8 0 obj << /Length {d} >>\nstream\n{s}\nendstream\nendobj\n", .{ mcid_cs.len, mcid_cs });
+
+    const xref_off = buf.items.len;
+    try buf.appendSlice(gpa, "xref\n0 9\n0000000000 65535 f \n");
+    for (1..9) |i| {
+        try buf.print(gpa, "{d:0>10} 00000 n \n", .{offs[i]});
+    }
+    try buf.print(gpa, "trailer << /Size 9 /Root 1 0 R >>\nstartxref\n{d}\n%%EOF\n", .{xref_off});
+
+    var txt = try extractUtf8(gpa, core.ByteSource.fromMemory(buf.items), .{ .threads = 1 });
+    defer txt.deinit(gpa);
+    try std.testing.expect(std.mem.indexOf(u8, txt.utf8, "SparseMcidHeading") != null);
+}

@@ -170,21 +170,51 @@ static int run_self_test(void) {
         return 1;
     }
 
+    SkiveExtractOptions no_spans_opts = { .threads = 1, .flags = SKIVE_EXTRACT_FLAG_NO_SPANS, .mem_budget_bytes = 0 };
+    rc = skive_extract_utf8_with_options((const uint8_t *)minimal_pdf, strlen(minimal_pdf), &no_spans_opts, &ptr, &len);
+    if (rc != SKIVE_ERR_INVALID_ARG) {
+        fprintf(stderr, "self-test FAIL: utf8 NO_SPANS expected INVALID_ARG, got rc=%d\n", rc);
+        return 1;
+    }
+    rc = skive_extract_markdown_with_options((const uint8_t *)minimal_pdf, strlen(minimal_pdf), &no_spans_opts, &ptr, &len);
+    if (rc != SKIVE_ERR_INVALID_ARG) {
+        fprintf(stderr, "self-test FAIL: markdown NO_SPANS expected INVALID_ARG, got rc=%d\n", rc);
+        return 1;
+    }
+
     const SkiveEngineVTable *vt = skive_bench_vtable();
-    if (!vt || vt->abi_version != SKIVE_ABI_VERSION || !vt->extract_utf8) {
+    if (!vt || vt->abi_version != SKIVE_ABI_VERSION || !vt->extract_utf8 || !vt->extract_markdown || !vt->extract_json) {
         fprintf(stderr, "self-test FAIL: invalid skive_bench_vtable\n");
         return 1;
     }
     DynBuf dyn = {0};
     SkiveOutBuf out_buf = { .ctx = &dyn, .append = dynbuf_append };
     SkiveBenchStats stats = {0};
-    rc = vt->extract_utf8((const uint8_t *)minimal_pdf, strlen(minimal_pdf), 1, 64u * 1024u * 1024u, &out_buf, &stats);
+    rc = vt->extract_utf8((const uint8_t *)minimal_pdf, strlen(minimal_pdf), 1, 0, &out_buf, &stats);
     free(dyn.data);
     if (rc != SKIVE_OK || stats.pages_processed != 1 || stats.glyphs_extracted != 9) {
         fprintf(stderr, "self-test FAIL: vtable stats mismatch rc=%d pages=%llu glyphs=%llu\n",
                 rc, (unsigned long long)stats.pages_processed, (unsigned long long)stats.glyphs_extracted);
         return 1;
     }
+    DynBuf dyn_md = {0};
+    SkiveOutBuf out_md = { .ctx = &dyn_md, .append = dynbuf_append };
+    rc = vt->extract_markdown((const uint8_t *)minimal_pdf, strlen(minimal_pdf), 1, 0, &out_md, &stats);
+    if (rc != SKIVE_OK || dyn_md.len == 0) {
+        fprintf(stderr, "self-test FAIL: vtable extract_markdown failed rc=%d len=%zu\n", rc, dyn_md.len);
+        free(dyn_md.data);
+        return 1;
+    }
+    free(dyn_md.data);
+    DynBuf dyn_js = {0};
+    SkiveOutBuf out_js = { .ctx = &dyn_js, .append = dynbuf_append };
+    rc = vt->extract_json((const uint8_t *)minimal_pdf, strlen(minimal_pdf), 1, 0, &out_js, &stats);
+    if (rc != SKIVE_OK || dyn_js.len == 0) {
+        fprintf(stderr, "self-test FAIL: vtable extract_json failed rc=%d len=%zu\n", rc, dyn_js.len);
+        free(dyn_js.data);
+        return 1;
+    }
+    free(dyn_js.data);
 
     printf("PASS C-ABI self-test (v%s, >1KiB header, non-null 0B sentinel, with_options, budget, vtable)\n",
            SKIVE_VERSION_STRING);

@@ -196,15 +196,11 @@ pub const SkiveBenchStats = extern struct {
 };
 
 pub const SkiveEngineVTable = extern struct {
+    abi_version: u32 = 1,
     name: [*:0]const u8,
-    extract_utf8: *const fn (
-        pdf_ptr: [*]const u8,
-        pdf_len: usize,
-        threads: u32,
-        mem_budget_bytes: usize,
-        out_buf: *std.ArrayListUnmanaged(u8),
-        out_stats: *SkiveBenchStats,
-    ) callconv(.c) i32, // 0 = ok, >0 = classified error code
+    extract_utf8: ExtractFn,
+    extract_markdown: ?ExtractFn = null,
+    extract_json: ?ExtractFn = null,
 };
 ```
 
@@ -218,7 +214,8 @@ Every run records `SkiveBenchStats` alongside timing so skipped work or silent e
 2. **Gate 2 (container and stream bit-exact parity, 100.0% required on valid PDFs):** For every file opened cleanly by `qpdf` or `mutool`, `page_count`, `MediaBox`/`CropBox`/`Rotate`, and decompressed stream SHA-256 match `qpdf --qdf` or `mutool clean -d` bit-for-bit.
 3. **Gate 3 (character-multiset agreement oracle):** Compute Unicode NFKC plus whitespace-stripped codepoint and character 3-gram multiset F1 per page.
    - Consensus subset (`pdftotext -raw` and `mutool draw -F txt` agree at >= 99.0%): `skive` must reach F1 >= 99.5% with zero regressed files compared to baseline.
-   - Divergent subset (Poppler and MuPDF disagree): record similarity to both and flag any >1% drop in non-whitespace characters (excluding documented fake-bold deduplication and off-clip filtering).
+   - Zero-reward-hacking & multi-encoding parity: Gate 1 strictly validates raw UTF-8 and rejects NUL/disallowed C0 control bytes and lone surrogates across `extract`, `markdown`, and `json` (covering UTF-8, UTF-16BE/LE, ISO-2022-JP, CJK CID, and legacy encodings). Gate 3 reports raw un-clamped scores (no `sanitizeUtf8`, no score clamping, no `U+FFFD == U+FFFD` matching credit, no fake-bold/envelope waivers), flags `ufffd_regressions` when a clean reference oracle exists (ignoring C0-polluted oracle output), enforces word-boundary `word_f1` & line-shattering checks, and evaluates `markdown` (GFM table pipe balance, cross-mode character & order conservation) and `json` (`triage`/`needs_ocr` consistency and 100% `GroundedSpan` UTF-8 boundary invariants).
+   - Divergent/single-oracle subset: require honest non-`U+FFFD` character recall (`>= 0.85`) against the reference union (rejecting `"a" * N` / `U+FFFD * N` garbage) and flag any >1% drop in non-whitespace characters.
    - Synthetic and golden fixtures (tables, multi-column layouts, Japanese vertical/CID, redaction): 100% exact match required.
 4. **Gate 4 (edit and render round-trip, Slices 3 and 4):** Edited PDFs pass `qpdf --check` with exit 0; redacted tokens disappear completely (0 matches) from both `qpdf --qdf` raw streams and `pdftotext` while non-redacted text remains 100% intact; rendered pages meet per-page SSIM thresholds against `mutool draw -r 150`.
 

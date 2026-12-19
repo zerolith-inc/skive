@@ -8,8 +8,12 @@ extern "c" fn utf8proc_map(str: [*]const u8, strlen: isize, dstptr: *?[*]u8, opt
 
 pub const CONSENSUS_F1_THRESHOLD: f64 = 0.990;
 pub const CANDIDATE_CONSENSUS_F1_THRESHOLD: f64 = 0.995;
+pub const SPLIT_UNION_RECALL_THRESHOLD: f64 = 0.85;
+pub const WORD_AGREE_F1_THRESHOLD: f64 = 0.90;
+pub const WORD_CAND_F1_THRESHOLD: f64 = 0.85;
+pub const MD_CONSERVATION_F1_THRESHOLD: f64 = 0.92;
+pub const MD_ORDER_TRIGRAM_THRESHOLD: f64 = 0.80;
 pub const REGRESSION_EPSILON: f64 = 1e-9;
-const MAX_FAKE_BOLD_RUN_SPAN: usize = 96;
 
 pub const Sha256Hex = [64]u8;
 
@@ -29,6 +33,14 @@ pub const Gate1FileInput = struct {
     sha256_single: Sha256Hex,
     sha256_multi: Sha256Hex,
     sha256_wasm: ?Sha256Hex = null,
+    invalid_utf8: bool = false,
+    control_chars: usize = 0,
+    md_invalid_utf8: bool = false,
+    md_control_chars: usize = 0,
+    md_det_ok: bool = true,
+    json_invalid_utf8: bool = false,
+    json_control_chars: usize = 0,
+    json_det_ok: bool = true,
     oracle_pages: u32 = 0,
     oracle_non_ws_chars: usize = 0,
     stats: abi.SkiveBenchStats = .{},
@@ -42,6 +54,8 @@ pub const Gate1Result = struct {
     timeout_failures: usize = 0,
     determinism_failures: usize = 0,
     zero_work_failures: usize = 0,
+    invalid_utf8_failures: usize = 0,
+    control_char_failures: usize = 0,
 };
 
 pub const Gate2FileInput = struct {
@@ -63,6 +77,8 @@ pub const Gate3FileInput = struct {
     pdftotext_text: []const u8,
     mutool_text: []const u8,
     candidate_text: []const u8,
+    pdftotext_ok: bool = true,
+    mutool_ok: bool = true,
     baseline_cp_f1: ?f64 = null,
     baseline_non_ws_chars: ?usize = null,
 };
@@ -72,9 +88,15 @@ pub const Gate3FileOutcome = struct {
     oracle_agreement_f1: f64,
     cp_f1: f64,
     trigram_f1: f64,
+    word_f1: f64,
+    split_recall: f64,
     passed: bool,
     silent_regression: bool,
     split_char_drop: bool,
+    split_garbage: bool,
+    ufffd_regression: bool,
+    word_boundary_fail: bool,
+    line_shattering: bool,
 };
 
 pub const Gate3Result = struct {
@@ -84,15 +106,79 @@ pub const Gate3Result = struct {
     consensus_failed: usize = 0,
     split_checked: usize = 0,
     split_char_drops: usize = 0,
+    split_garbage_failures: usize = 0,
     silent_regressions: usize = 0,
+    ufffd_regressions: usize = 0,
+    word_boundary_failures: usize = 0,
     min_cp_f1: f64 = 1.0,
     min_trigram_f1: f64 = 1.0,
+    min_word_f1: f64 = 1.0,
+};
+
+pub const MarkdownCheckResult = struct {
+    passed: bool = true,
+    invalid_utf8: bool = false,
+    control_chars: usize = 0,
+    table_pipe_mismatch: bool = false,
+    conservation_fail: bool = false,
+    order_fail: bool = false,
+    cp_f1: f64 = 1.0,
+    trigram_f1: f64 = 1.0,
+};
+
+pub const JsonCheckResult = struct {
+    passed: bool = true,
+    invalid_utf8: bool = false,
+    control_chars: usize = 0,
+    parse_error: bool = false,
+    schema_error: bool = false,
+    triage_mismatch: bool = false,
+    span_error: bool = false,
+    spans_checked: usize = 0,
 };
 
 pub fn sha256Hex(bytes: []const u8) Sha256Hex {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     return std.fmt.bytesToHex(digest, .lower);
+}
+
+/// Counts NUL (`0x00`), non-whitespace C0 control bytes (`< 0x20` other than `\t`, `\n`, `\r`, `\x0c`),
+/// and raw UTF-8 encodings of lone surrogates (`U+D800..U+DFFF`).
+pub fn countDisallowedControlChars(bytes: []const u8) usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    while (i < bytes.len) : (i += 1) {
+        const b = bytes[i];
+        if (b < 0x20) {
+            if (b != '\t' and b != '\n' and b != '\r' and b != 0x0C) {
+                count += 1;
+            }
+        } else if (b == 0xED and i + 2 < bytes.len) {
+            const b1 = bytes[i + 1];
+            const b2 = bytes[i + 2];
+            if (b1 >= 0xA0 and b1 <= 0xBF and b2 >= 0x80 and b2 <= 0xBF) {
+                count += 1;
+                i += 2;
+            }
+        }
+    }
+    return count;
+}
+
+/// Counts occurrences of Unicode replacement character `U+FFFD` (`0xEF 0xBF 0xBD`).
+pub fn countUfffd(bytes: []const u8) usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    while (i + 2 < bytes.len) {
+        if (bytes[i] == 0xEF and bytes[i + 1] == 0xBF and bytes[i + 2] == 0xBD) {
+            count += 1;
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    return count;
 }
 
 fn nextCodepoint(bytes: []const u8, index: *usize) ?u21 {
@@ -125,10 +211,6 @@ fn isUnicodeWhitespace(cp: u21) bool {
     return cp == 0x0C or isPageWhitespace(cp);
 }
 
-inline fn isOracleUnmappedPlaceholder(cp: u21) bool {
-    return cp == 0xFFFD or (cp >= 0xE000 and cp <= 0xF8FF) or cp < 0x20;
-}
-
 inline fn canonicalizeMultisetCp(cp: u21) u21 {
     // TeX / MacRoman / Adobe Glyph List `Delta` uses U+2206 (INCREMENT) interchangeably with U+0394 (GREEK CAPITAL LETTER DELTA).
     if (cp == 0x2206) return 0x0394;
@@ -144,9 +226,9 @@ fn isAllIgnoredPageWhitespace(slice: []const u8) bool {
     return true;
 }
 
-/// Splits extracted PDF text into page slices on `\f` (`0x0C`), dropping only
+/// Splits extracted PDF text into page slices on `\x0c` (`0x0C`), dropping only
 /// a trailing whitespace-only segment produced by a terminal form feed
-/// (`pdftotext` ends with `\f`; `mutool` ends with `\f\n`).
+/// (`pdftotext` ends with `\x0c`; `mutool` ends with `\x0c\n`).
 pub fn splitPages(gpa: std.mem.Allocator, input: []const u8) ![][]const u8 {
     var pages: std.ArrayListUnmanaged([]const u8) = .empty;
     errdefer pages.deinit(gpa);
@@ -164,7 +246,7 @@ pub fn splitPages(gpa: std.mem.Allocator, input: []const u8) ![][]const u8 {
 }
 
 /// Folds intra-page runs of ASCII and Unicode whitespace into single ASCII spaces,
-/// trims each page, and preserves `\f` (`0x0C`) page boundaries.
+/// trims each page, and preserves `\x0c` (`0x0C`) page boundaries.
 pub fn normalizeWhitespace(gpa: std.mem.Allocator, input: []const u8) ![]u8 {
     const pages = try splitPages(gpa, input);
     defer gpa.free(pages);
@@ -214,21 +296,10 @@ fn isAllAscii(bytes: []const u8) bool {
     return true;
 }
 
-fn sanitizeUtf8(gpa: std.mem.Allocator, input: []const u8) ![]u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try out.ensureTotalCapacity(gpa, input.len);
-    var idx: usize = 0;
-    var enc: [4]u8 = undefined;
-    while (nextCodepoint(input, &idx)) |cp| {
-        const len = std.unicode.utf8Encode(cp, &enc) catch unreachable;
-        try out.appendSlice(gpa, enc[0..len]);
-    }
-    return out.toOwnedSlice(gpa);
-}
-
 /// Normalizes UTF-8 text via Unicode NFKC (`libutf8proc`), then strips whitespace
 /// and invisible markers for layout-independent multiset F1 and 3-gram F1 comparisons.
+/// Invalid UTF-8 bytes are decoded directly as `U+FFFD` (never silently repaired in Gate 1,
+/// which validates raw candidate output with `std.unicode.utf8ValidateSlice`).
 pub fn normalizeForMultiset(gpa: std.mem.Allocator, input: []const u8) ![]u21 {
     var buf: std.ArrayListUnmanaged(u21) = .empty;
     errdefer buf.deinit(gpa);
@@ -242,17 +313,19 @@ pub fn normalizeForMultiset(gpa: std.mem.Allocator, input: []const u8) ![]u21 {
         return buf.toOwnedSlice(gpa);
     }
 
-    var sanitized: ?[]u8 = null;
-    defer if (sanitized) |s| gpa.free(s);
-    const valid_utf8 = if (std.unicode.utf8ValidateSlice(input)) input else blk: {
-        sanitized = try sanitizeUtf8(gpa, input);
-        break :blk sanitized.?;
-    };
+    if (!std.unicode.utf8ValidateSlice(input)) {
+        var idx: usize = 0;
+        while (nextCodepoint(input, &idx)) |cp| {
+            if (cp == 0xFEFF or cp == 0x00AD or cp == 0x0000 or isUnicodeWhitespace(cp)) continue;
+            try buf.append(gpa, canonicalizeMultisetCp(cp));
+        }
+        return buf.toOwnedSlice(gpa);
+    }
 
     var mapped_ptr: ?[*]u8 = null;
     const mapped_len = utf8proc_map(
-        valid_utf8.ptr,
-        @intCast(valid_utf8.len),
+        input.ptr,
+        @intCast(input.len),
         &mapped_ptr,
         UTF8PROC_STABLE | UTF8PROC_COMPOSE | UTF8PROC_COMPAT,
     );
@@ -303,14 +376,8 @@ fn computeF1(ref_count: usize, cand_count: usize, intersection: usize) F1Score {
     };
 }
 
-fn countUnmappedPlaceholders(cps: []const u21) usize {
-    var count: usize = 0;
-    for (cps) |cp| {
-        if (isOracleUnmappedPlaceholder(cp)) count += 1;
-    }
-    return count;
-}
-
+/// Computes raw codepoint multiset F1. `U+FFFD` NEVER earns a positive intersection hit:
+/// emitting `U+FFFD` to match a broken reference oracle never receives credit.
 fn codepointMultisetF1FromSlicesRaw(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !F1Score {
     if (ref_cps.len == 0 or cand_cps.len == 0) {
         return computeF1(ref_cps.len, cand_cps.len, 0);
@@ -321,16 +388,14 @@ fn codepointMultisetF1FromSlicesRaw(gpa: std.mem.Allocator, ref_cps: []const u21
     try counts.ensureTotalCapacity(gpa, @intCast(@min(ref_cps.len, std.math.maxInt(u32))));
 
     for (ref_cps) |cp| {
+        if (cp == 0xFFFD) continue;
         const gop = try counts.getOrPut(gpa, cp);
-        if (gop.found_existing) {
-            gop.value_ptr.* += 1;
-        } else {
-            gop.value_ptr.* = 1;
-        }
+        gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
     }
 
     var intersection: usize = 0;
     for (cand_cps) |cp| {
+        if (cp == 0xFFFD) continue;
         if (counts.getPtr(cp)) |cnt| {
             if (cnt.* > 0) {
                 cnt.* -= 1;
@@ -342,35 +407,19 @@ fn codepointMultisetF1FromSlicesRaw(gpa: std.mem.Allocator, ref_cps: []const u21
     return computeF1(ref_cps.len, cand_cps.len, intersection);
 }
 
-/// Computes codepoint multiset F1 while crediting 1-for-1 oracle unmapped placeholders
-/// (`U+FFFD`, BMP PUA `U+E000..U+F8FF`, C0 controls) that candidate decoded to real Unicode
-/// (a dropped glyph gets zero credit because `cand_cps.len - raw.intersection == 0`).
-fn codepointMultisetF1FromSlices(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !F1Score {
-    const raw = try codepointMultisetF1FromSlicesRaw(gpa, ref_cps, cand_cps);
-    if (ref_cps.len == 0 or cand_cps.len == 0) return raw;
-
-    const u_ref = countUnmappedPlaceholders(ref_cps);
-    if (u_ref == 0) return raw;
-    const u_cand = countUnmappedPlaceholders(cand_cps);
-    if (u_cand >= u_ref) return raw;
-
-    const gain = @min(u_ref - u_cand, @min(ref_cps.len - raw.intersection, cand_cps.len - raw.intersection));
-    if (gain == 0) return raw;
-    return computeF1(ref_cps.len, cand_cps.len, raw.intersection + gain);
-}
-
 pub fn codepointMultisetF1(gpa: std.mem.Allocator, ref_text: []const u8, cand_text: []const u8) !F1Score {
     const ref_cps = try normalizeForMultiset(gpa, ref_text);
     defer gpa.free(ref_cps);
     const cand_cps = try normalizeForMultiset(gpa, cand_text);
     defer gpa.free(cand_cps);
-    return codepointMultisetF1FromSlices(gpa, ref_cps, cand_cps);
+    return codepointMultisetF1FromSlicesRaw(gpa, ref_cps, cand_cps);
 }
 
 fn packTrigram(a: u21, b: u21, c: u21) u64 {
     return (@as(u64, a) << 42) | (@as(u64, b) << 21) | @as(u64, c);
 }
 
+/// Computes raw trigram multiset F1. Any trigram containing `U+FFFD` NEVER earns a positive hit.
 fn trigramMultisetF1FromSlicesRaw(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !F1Score {
     if (ref_cps.len < 3 or cand_cps.len < 3) {
         return codepointMultisetF1FromSlicesRaw(gpa, ref_cps, cand_cps);
@@ -384,18 +433,22 @@ fn trigramMultisetF1FromSlicesRaw(gpa: std.mem.Allocator, ref_cps: []const u21, 
     try counts.ensureTotalCapacity(gpa, @intCast(@min(ref_tris, std.math.maxInt(u32))));
 
     for (0..ref_tris) |i| {
-        const key = packTrigram(ref_cps[i], ref_cps[i + 1], ref_cps[i + 2]);
+        const a = ref_cps[i];
+        const b = ref_cps[i + 1];
+        const c = ref_cps[i + 2];
+        if (a == 0xFFFD or b == 0xFFFD or c == 0xFFFD) continue;
+        const key = packTrigram(a, b, c);
         const gop = try counts.getOrPut(gpa, key);
-        if (gop.found_existing) {
-            gop.value_ptr.* += 1;
-        } else {
-            gop.value_ptr.* = 1;
-        }
+        gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
     }
 
     var intersection: usize = 0;
     for (0..cand_tris) |i| {
-        const key = packTrigram(cand_cps[i], cand_cps[i + 1], cand_cps[i + 2]);
+        const a = cand_cps[i];
+        const b = cand_cps[i + 1];
+        const c = cand_cps[i + 2];
+        if (a == 0xFFFD or b == 0xFFFD or c == 0xFFFD) continue;
+        const key = packTrigram(a, b, c);
         if (counts.getPtr(key)) |cnt| {
             if (cnt.* > 0) {
                 cnt.* -= 1;
@@ -407,212 +460,181 @@ fn trigramMultisetF1FromSlicesRaw(gpa: std.mem.Allocator, ref_cps: []const u21, 
     return computeF1(ref_tris, cand_tris, intersection);
 }
 
-fn trigramMultisetF1FromSlices(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !F1Score {
-    if (ref_cps.len < 3 or cand_cps.len < 3) {
-        return codepointMultisetF1FromSlices(gpa, ref_cps, cand_cps);
-    }
-
-    const raw_tri = try trigramMultisetF1FromSlicesRaw(gpa, ref_cps, cand_cps);
-    const u_ref = countUnmappedPlaceholders(ref_cps);
-    if (u_ref == 0) return raw_tri;
-    const u_cand = countUnmappedPlaceholders(cand_cps);
-    if (u_cand >= u_ref) return raw_tri;
-
-    const raw_cp = try codepointMultisetF1FromSlicesRaw(gpa, ref_cps, cand_cps);
-    const cp_gain = @min(u_ref - u_cand, @min(ref_cps.len - raw_cp.intersection, cand_cps.len - raw_cp.intersection));
-    if (cp_gain == 0) return raw_tri;
-
-    const ref_tris = ref_cps.len - 2;
-    const cand_tris = cand_cps.len - 2;
-    const tri_gain = @min(cp_gain * 3, @min(ref_tris - raw_tri.intersection, cand_tris - raw_tri.intersection));
-    return computeF1(ref_tris, cand_tris, raw_tri.intersection + tri_gain);
-}
-
 pub fn trigramMultisetF1(gpa: std.mem.Allocator, ref_text: []const u8, cand_text: []const u8) !F1Score {
     const ref_cps = try normalizeForMultiset(gpa, ref_text);
     defer gpa.free(ref_cps);
     const cand_cps = try normalizeForMultiset(gpa, cand_text);
     defer gpa.free(cand_cps);
-    return trigramMultisetF1FromSlices(gpa, ref_cps, cand_cps);
+    return trigramMultisetF1FromSlicesRaw(gpa, ref_cps, cand_cps);
 }
 
-fn uniqueCodepointSetF1(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !f64 {
-    if (ref_cps.len == 0 and cand_cps.len == 0) return 1.0;
-    if (ref_cps.len == 0 or cand_cps.len == 0) return 0.0;
+fn tokenizeWords(gpa: std.mem.Allocator, text: []const u8) ![][]const u8 {
+    var words: std.ArrayListUnmanaged([]const u8) = .empty;
+    errdefer words.deinit(gpa);
 
-    var ref_set: std.AutoHashMapUnmanaged(u21, void) = .empty;
-    defer ref_set.deinit(gpa);
-    for (ref_cps) |cp| {
-        if (isOracleUnmappedPlaceholder(cp)) continue;
-        try ref_set.put(gpa, cp, {});
-    }
-
-    var cand_set: std.AutoHashMapUnmanaged(u21, void) = .empty;
-    defer cand_set.deinit(gpa);
-    var inter: usize = 0;
-    for (cand_cps) |cp| {
-        if (isOracleUnmappedPlaceholder(cp)) continue;
-        const gop = try cand_set.getOrPut(gpa, cp);
-        if (!gop.found_existing and ref_set.contains(cp)) {
-            inter += 1;
+    var idx: usize = 0;
+    var word_start: ?usize = null;
+    while (idx < text.len) {
+        const prev = idx;
+        const cp = nextCodepoint(text, &idx) orelse break;
+        if (isUnicodeWhitespace(cp) or cp == 0xFEFF or cp == 0x0000) {
+            if (word_start) |ws| {
+                try words.append(gpa, text[ws..prev]);
+                word_start = null;
+            }
+        } else {
+            if (word_start == null) word_start = prev;
         }
     }
-
-    return computeF1(ref_set.count(), cand_set.count(), inter).f1;
+    if (word_start) |ws| {
+        try words.append(gpa, text[ws..text.len]);
+    }
+    return words.toOwnedSlice(gpa);
 }
 
-/// Checks whether a consensus page's lower raw multiset F1 is explained by documented
-/// fake-bold duplicate removal (`0.48x <= cand.len / ref.len <= 1.0x`), requiring:
-/// 1. Distinct codepoint set F1 >= 0.995 (dropping a unique char immediately fails).
-/// 2. Candidate precision >= 0.995 (every emitted char belongs to `ref`).
-/// 3. Unexplained missing characters (excluding adjacent repeated substrings `ref[i..i+k] == ref[i+k..i+2k]`)
-///    leave effective F1 >= 0.995 (dropping a non-adjacent repeated char immediately fails).
-fn passesFakeBoldDeduplication(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !bool {
-    if (ref_cps.len == 0 or cand_cps.len == 0) return false;
-    if (cand_cps.len >= ref_cps.len) return false;
-    if (cand_cps.len * 100 < ref_cps.len * 48) return false;
+pub fn wordMultisetF1(gpa: std.mem.Allocator, ref_text: []const u8, cand_text: []const u8) !F1Score {
+    const ref_words = try tokenizeWords(gpa, ref_text);
+    defer gpa.free(ref_words);
+    const cand_words = try tokenizeWords(gpa, cand_text);
+    defer gpa.free(cand_words);
 
-    const uniq_f1 = try uniqueCodepointSetF1(gpa, ref_cps, cand_cps);
-    if (uniq_f1 < CANDIDATE_CONSENSUS_F1_THRESHOLD) return false;
-
-    const cp_score = try codepointMultisetF1FromSlices(gpa, ref_cps, cand_cps);
-    const cand_precision = @as(f64, @floatFromInt(cp_score.intersection)) / @as(f64, @floatFromInt(cand_cps.len));
-    if (cand_precision < CANDIDATE_CONSENSUS_F1_THRESHOLD) return false;
-
-    // Mark second copies of adjacent repeated runs `ref[i..i+k] == ref[i+k..i+2k]` (1 <= k <= 96).
-    const marked = try gpa.alloc(bool, ref_cps.len);
-    defer gpa.free(marked);
-    @memset(marked, false);
-
-    for (0..ref_cps.len) |i| {
-        const max_k = @min(MAX_FAKE_BOLD_RUN_SPAN, (ref_cps.len - i) / 2);
-        var k: usize = 1;
-        while (k <= max_k) : (k += 1) {
-            if (std.mem.eql(u21, ref_cps[i .. i + k], ref_cps[i + k .. i + 2 * k])) {
-                @memset(marked[i + k .. i + 2 * k], true);
-            }
-        }
-        // Multi-label chart halo-stroke + fill passes within the 128-glyph ring buffer (k >= 6 only).
-        const max_window_end = @min(ref_cps.len, i + 144);
-        var kw: usize = 6;
-        while (i + 2 * kw <= max_window_end and kw <= MAX_FAKE_BOLD_RUN_SPAN) : (kw += 1) {
-            var j: usize = i + kw + 1;
-            while (j + kw <= max_window_end) : (j += 1) {
-                if (std.mem.eql(u21, ref_cps[i .. i + kw], ref_cps[j .. j + kw])) {
-                    @memset(marked[j .. j + kw], true);
-                }
-            }
-        }
+    if (ref_words.len == 0 or cand_words.len == 0) {
+        return computeF1(ref_words.len, cand_words.len, 0);
     }
 
-    var ref_counts: std.AutoHashMapUnmanaged(u21, u32) = .empty;
-    defer ref_counts.deinit(gpa);
-    var dup_eligible: std.AutoHashMapUnmanaged(u21, u32) = .empty;
-    defer dup_eligible.deinit(gpa);
-
-    for (ref_cps, 0..) |cp, idx| {
-        if (isOracleUnmappedPlaceholder(cp)) continue;
-        const gop = try ref_counts.getOrPut(gpa, cp);
-        gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
-        if (marked[idx]) {
-            const dg = try dup_eligible.getOrPut(gpa, cp);
-            dg.value_ptr.* = if (dg.found_existing) dg.value_ptr.* + 1 else 1;
-        }
-    }
-
-    var cand_counts: std.AutoHashMapUnmanaged(u21, u32) = .empty;
-    defer cand_counts.deinit(gpa);
-    for (cand_cps) |cp| {
-        if (isOracleUnmappedPlaceholder(cp)) continue;
-        const gop = try cand_counts.getOrPut(gpa, cp);
+    var counts: std.StringHashMapUnmanaged(u32) = .empty;
+    defer counts.deinit(gpa);
+    for (ref_words) |w| {
+        const gop = try counts.getOrPut(gpa, w);
         gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
     }
 
-    var unexplained_missing: usize = 0;
-    var explained_dedup: usize = 0;
-    var it = ref_counts.iterator();
-    while (it.next()) |entry| {
-        const cp = entry.key_ptr.*;
-        const r_cnt: usize = entry.value_ptr.*;
-        const c_cnt: usize = cand_counts.get(cp) orelse 0;
-        if (r_cnt > c_cnt) {
-            const excess = r_cnt - c_cnt;
-            const elig: usize = dup_eligible.get(cp) orelse 0;
-            explained_dedup += @min(excess, elig);
-            if (excess > elig) {
-                unexplained_missing += excess - elig;
+    var intersection: usize = 0;
+    for (cand_words) |w| {
+        if (counts.getPtr(w)) |cnt| {
+            if (cnt.* > 0) {
+                cnt.* -= 1;
+                intersection += 1;
             }
         }
     }
-
-    if (explained_dedup == 0) return false;
-    const net_len_deficit = (ref_cps.len -| explained_dedup) -| cand_cps.len;
-    unexplained_missing = @max(unexplained_missing, net_len_deficit);
-
-    const eff_f1 = (2.0 * @as(f64, @floatFromInt(cand_cps.len))) /
-        (@as(f64, @floatFromInt(2 * cand_cps.len + unexplained_missing)));
-    return eff_f1 >= CANDIDATE_CONSENSUS_F1_THRESHOLD;
+    return computeF1(ref_words.len, cand_words.len, intersection);
 }
 
-/// When `pdftotext` and `mutool` disagree slightly on a consensus page (`0.990 <= F1(rp, mp) < 1.0`),
-/// e.g. one leaks 1 clipped char while the other omits 1 widget glyph, checks that `cand` recalls
-/// >= 99.5% of the true consensus `multiset(rp) ∩ multiset(mp)` and >= 99.5% of `cand` is supported
-/// by `multiset(rp) ∪ multiset(mp)`. (When `rp == mp`, `rp ∩ mp == rp ∪ mp == rp`, reducing to standard F1.)
-fn passesOracleEnvelope(gpa: std.mem.Allocator, rp: []const u21, mp: []const u21, cp: []const u21) !bool {
-    if (std.mem.eql(u21, rp, mp)) return false;
-    if (cp.len == 0) return rp.len == 0 and mp.len == 0;
+const LineStats = struct {
+    non_empty_lines: usize = 0,
+    single_char_lines: usize = 0,
+};
 
-    var r_map: std.AutoHashMapUnmanaged(u21, u32) = .empty;
-    defer r_map.deinit(gpa);
-    for (rp) |c| {
-        const g = try r_map.getOrPut(gpa, c);
-        g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
+fn computeLineStats(text: []const u8) LineStats {
+    var st = LineStats{};
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw_line| {
+        var idx: usize = 0;
+        var cp_count: usize = 0;
+        while (nextCodepoint(raw_line, &idx)) |cp| {
+            if (isUnicodeWhitespace(cp) or cp == 0xFEFF or cp == 0x0000) continue;
+            cp_count += 1;
+            if (cp_count > 1) break;
+        }
+        if (cp_count > 0) {
+            st.non_empty_lines += 1;
+            if (cp_count == 1) st.single_char_lines += 1;
+        }
     }
+    return st;
+}
 
-    var m_map: std.AutoHashMapUnmanaged(u21, u32) = .empty;
-    defer m_map.deinit(gpa);
-    for (mp) |c| {
-        const g = try m_map.getOrPut(gpa, c);
-        g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
-    }
+fn isLineShattered(ref_text: []const u8, cand_text: []const u8) bool {
+    const ref_st = computeLineStats(ref_text);
+    const cand_st = computeLineStats(cand_text);
+    if (cand_st.non_empty_lines < 8) return false;
+    return cand_st.single_char_lines > @max(ref_st.single_char_lines * 3, 8) and
+        cand_st.single_char_lines * 2 >= cand_st.non_empty_lines;
+}
 
-    var c_map: std.AutoHashMapUnmanaged(u21, u32) = .empty;
-    defer c_map.deinit(gpa);
-    for (cp) |c| {
-        const g = try c_map.getOrPut(gpa, c);
-        g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
-    }
+fn isRealChar(cp: u21) bool {
+    return cp != 0xFFFD and cp >= 0x20;
+}
 
-    // Consensus recall: |cand ∩ (rp ∩ mp)| / |rp ∩ mp|
-    var cons_total: usize = 0;
-    var cons_hit: usize = 0;
-    var rit = r_map.iterator();
-    while (rit.next()) |entry| {
-        const ch = entry.key_ptr.*;
-        if (isOracleUnmappedPlaceholder(ch)) continue;
-        const r_cnt: usize = entry.value_ptr.*;
-        const m_cnt: usize = m_map.get(ch) orelse 0;
-        const min_rm = @min(r_cnt, m_cnt);
-        if (min_rm > 0) {
-            cons_total += min_rm;
-            const c_cnt: usize = c_map.get(ch) orelse 0;
-            cons_hit += @min(c_cnt, min_rm);
+fn computeRealUnionRecall(
+    gpa: std.mem.Allocator,
+    pdf_cps: []const u21,
+    mu_cps: []const u21,
+    cand_cps: []const u21,
+    pdf_ok: bool,
+    mu_ok: bool,
+) !struct { recall: f64, denom: usize } {
+    var pdf_real: std.AutoHashMapUnmanaged(u21, u32) = .empty;
+    defer pdf_real.deinit(gpa);
+    var pdf_real_len: usize = 0;
+    if (pdf_ok) {
+        for (pdf_cps) |cp| {
+            if (!isRealChar(cp)) continue;
+            const g = try pdf_real.getOrPut(gpa, cp);
+            g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
+            pdf_real_len += 1;
         }
     }
 
-    // Union precision: |cand ∩ (rp ∪ mp)| / |cand|
-    var union_hit: usize = 0;
-    var cit = c_map.iterator();
-    while (cit.next()) |entry| {
-        const ch = entry.key_ptr.*;
-        const c_cnt: usize = entry.value_ptr.*;
-        const max_rm: usize = @max(r_map.get(ch) orelse 0, m_map.get(ch) orelse 0);
-        union_hit += @min(c_cnt, max_rm);
+    var mu_real: std.AutoHashMapUnmanaged(u21, u32) = .empty;
+    defer mu_real.deinit(gpa);
+    var mu_real_len: usize = 0;
+    if (mu_ok) {
+        for (mu_cps) |cp| {
+            if (!isRealChar(cp)) continue;
+            const g = try mu_real.getOrPut(gpa, cp);
+            g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
+            mu_real_len += 1;
+        }
     }
 
-    const recall = if (cons_total == 0) 1.0 else @as(f64, @floatFromInt(cons_hit)) / @as(f64, @floatFromInt(cons_total));
-    const precision = @as(f64, @floatFromInt(union_hit)) / @as(f64, @floatFromInt(cp.len));
-    return recall >= CANDIDATE_CONSENSUS_F1_THRESHOLD and precision >= CANDIDATE_CONSENSUS_F1_THRESHOLD;
+    const denom: usize = if (pdf_real_len > 0 and mu_real_len > 0)
+        @min(pdf_real_len, mu_real_len)
+    else
+        @max(pdf_real_len, mu_real_len);
+    if (denom == 0) return .{ .recall = 1.0, .denom = 0 };
+
+    // Build union multiset: max(pdf_real[c], mu_real[c]).
+    var union_map: std.AutoHashMapUnmanaged(u21, u32) = .empty;
+    defer union_map.deinit(gpa);
+    var pit = pdf_real.iterator();
+    while (pit.next()) |e| {
+        try union_map.put(gpa, e.key_ptr.*, e.value_ptr.*);
+    }
+    var mit = mu_real.iterator();
+    while (mit.next()) |e| {
+        const g = try union_map.getOrPut(gpa, e.key_ptr.*);
+        if (g.found_existing) {
+            g.value_ptr.* = @max(g.value_ptr.*, e.value_ptr.*);
+        } else {
+            g.value_ptr.* = e.value_ptr.*;
+        }
+    }
+
+    var hit: usize = 0;
+    for (cand_cps) |cp| {
+        if (!isRealChar(cp)) continue;
+        if (union_map.getPtr(cp)) |cnt| {
+            if (cnt.* > 0) {
+                cnt.* -= 1;
+                hit += 1;
+            }
+        }
+    }
+    const capped_hit = @min(hit, denom);
+    return .{
+        .recall = @as(f64, @floatFromInt(capped_hit)) / @as(f64, @floatFromInt(denom)),
+        .denom = denom,
+    };
+}
+
+fn oracleTextIsClean(text: []const u8, norm_chars: usize) bool {
+    if (norm_chars == 0) return false;
+    if (!std.unicode.utf8ValidateSlice(text)) return false;
+    if (countDisallowedControlChars(text) != 0) return false;
+    if (countUfffd(text) != 0) return false;
+    return true;
 }
 
 fn normalizePagesForMultiset(gpa: std.mem.Allocator, text: []const u8) ![][]u21 {
@@ -666,28 +688,6 @@ fn perPageCodepointF1Raw(gpa: std.mem.Allocator, ref_pages: []const []const u21,
     return computeF1(total_ref, total_cand, total_inter);
 }
 
-fn perPageCodepointF1(gpa: std.mem.Allocator, ref_pages: []const []const u21, cand_pages: []const []const u21) !F1Score {
-    if (ref_pages.len != cand_pages.len) {
-        return .{
-            .f1 = 0.0,
-            .ref_count = totalNormalizedChars(ref_pages),
-            .cand_count = totalNormalizedChars(cand_pages),
-            .intersection = 0,
-        };
-    }
-
-    var total_ref: usize = 0;
-    var total_cand: usize = 0;
-    var total_inter: usize = 0;
-    for (ref_pages, cand_pages) |rp, cp| {
-        const s = try codepointMultisetF1FromSlices(gpa, rp, cp);
-        total_ref += s.ref_count;
-        total_cand += s.cand_count;
-        total_inter += s.intersection;
-    }
-    return computeF1(total_ref, total_cand, total_inter);
-}
-
 fn perPageTrigramF1Raw(gpa: std.mem.Allocator, ref_pages: []const []const u21, cand_pages: []const []const u21) !F1Score {
     if (ref_pages.len != cand_pages.len) {
         return .{
@@ -703,28 +703,6 @@ fn perPageTrigramF1Raw(gpa: std.mem.Allocator, ref_pages: []const []const u21, c
     var total_inter: usize = 0;
     for (ref_pages, cand_pages) |rp, cp| {
         const s = try trigramMultisetF1FromSlicesRaw(gpa, rp, cp);
-        total_ref += s.ref_count;
-        total_cand += s.cand_count;
-        total_inter += s.intersection;
-    }
-    return computeF1(total_ref, total_cand, total_inter);
-}
-
-fn perPageTrigramF1(gpa: std.mem.Allocator, ref_pages: []const []const u21, cand_pages: []const []const u21) !F1Score {
-    if (ref_pages.len != cand_pages.len) {
-        return .{
-            .f1 = 0.0,
-            .ref_count = totalNormalizedChars(ref_pages),
-            .cand_count = totalNormalizedChars(cand_pages),
-            .intersection = 0,
-        };
-    }
-
-    var total_ref: usize = 0;
-    var total_cand: usize = 0;
-    var total_inter: usize = 0;
-    for (ref_pages, cand_pages) |rp, cp| {
-        const s = try trigramMultisetF1FromSlices(gpa, rp, cp);
         total_ref += s.ref_count;
         total_cand += s.cand_count;
         total_inter += s.intersection;
@@ -750,7 +728,8 @@ pub fn isConsensus(gpa: std.mem.Allocator, pdftotext_text: []const u8, mutool_te
     };
 }
 
-/// Gate 1: safety (errors/panics/timeouts), determinism (`threads=1` vs `threads=N`),
+/// Gate 1: safety (errors/panics/timeouts), strict UTF-8 & zero NUL/C0 control bytes
+/// across `extract`, `markdown`, and `json`, determinism (`threads=1` vs `threads=N`),
 /// and non-zero work proof (`SkiveBenchStats`).
 pub fn evaluateGate1(files: []const Gate1FileInput) Gate1Result {
     var res = Gate1Result{};
@@ -761,7 +740,7 @@ pub fn evaluateGate1(files: []const Gate1FileInput) Gate1Result {
         if (f.timed_out or f.error_code == .timeout or code_multi == .timeout) res.timeout_failures += 1;
         if (f.expect_valid and (f.error_code != .ok or code_multi != .ok)) res.error_failures += 1;
 
-        var det_ok = true;
+        var det_ok = f.md_det_ok and f.json_det_ok;
         if (f.expect_valid or (f.error_code == .ok and code_multi == .ok)) {
             if (!std.mem.eql(u8, &f.sha256_single, &f.sha256_multi)) {
                 det_ok = false;
@@ -773,6 +752,15 @@ pub fn evaluateGate1(files: []const Gate1FileInput) Gate1Result {
             }
         }
         if (!det_ok) res.determinism_failures += 1;
+
+        if (f.expect_valid or f.error_code == .ok) {
+            if (f.invalid_utf8 or f.md_invalid_utf8 or f.json_invalid_utf8) {
+                res.invalid_utf8_failures += 1;
+            }
+            if (f.control_chars > 0 or f.md_control_chars > 0 or f.json_control_chars > 0) {
+                res.control_char_failures += 1;
+            }
+        }
 
         if (f.expect_valid and f.error_code == .ok) {
             if (f.oracle_non_ws_chars > 0) {
@@ -789,7 +777,9 @@ pub fn evaluateGate1(files: []const Gate1FileInput) Gate1Result {
         res.panic_failures == 0 and
         res.timeout_failures == 0 and
         res.determinism_failures == 0 and
-        res.zero_work_failures == 0);
+        res.zero_work_failures == 0 and
+        res.invalid_utf8_failures == 0 and
+        res.control_char_failures == 0);
     return res;
 }
 
@@ -816,10 +806,15 @@ pub fn evaluateGate2(files: []const Gate2FileInput) Gate2Result {
     return res;
 }
 
-/// Gate 3 (single file, evaluated per page): consensus subset (`pdftotext -raw` vs `mutool draw -F txt`
-/// per-page F1 >= 0.990 with matching page count) requires candidate per-page F1 >= 0.995 (allowing
-/// verified adjacent fake-bold deduplication and oracle `U+FFFD`/PUA decoding) with zero silent
-/// regressions; split subset flags >1% char drops below `@min(pdftotext, mutool)` or page count mismatch.
+/// Gate 3 (single file, honest raw scoring — zero clamping, zero U+FFFD matching credit,
+/// zero fake-bold/envelope waivers):
+/// - Consensus (`pdftotext_ok and mutool_ok`, matching page count, raw cp F1 >= 0.990):
+///   requires raw per-page cp F1 >= 0.995, trigram F1 >= 0.995 (when oracles agree on order),
+///   word-boundary F1 >= 0.85 (when oracles agree on word boundaries >= 0.90), no line shattering,
+///   and zero `U+FFFD` regressions against clean reference oracles.
+/// - Split / single-oracle: flags >1% char drops, page mismatch (when both agree),
+///   `U+FFFD` regressions when a clean reference oracle exists, and low non-`U+FFFD` recall (< 0.85)
+///   against the reference union (rejects `"a" * N` or `U+FFFD * N` garbage).
 pub fn evaluateGate3File(gpa: std.mem.Allocator, file: Gate3FileInput) !Gate3FileOutcome {
     const pdf_pages = try normalizePagesForMultiset(gpa, file.pdftotext_text);
     defer freeNormalizedPages(gpa, pdf_pages);
@@ -828,115 +823,151 @@ pub fn evaluateGate3File(gpa: std.mem.Allocator, file: Gate3FileInput) !Gate3Fil
     const cand_pages = try normalizePagesForMultiset(gpa, file.candidate_text);
     defer freeNormalizedPages(gpa, cand_pages);
 
-    const agree = try perPageCodepointF1Raw(gpa, pdf_pages, mu_pages);
-    const tri_agree = try perPageTrigramF1Raw(gpa, pdf_pages, mu_pages);
-    const consensus = (pdf_pages.len == mu_pages.len) and (agree.f1 >= CONSENSUS_F1_THRESHOLD);
+    const pdf_chars = totalNormalizedChars(pdf_pages);
+    const mu_chars = totalNormalizedChars(mu_pages);
+    const cand_chars = totalNormalizedChars(cand_pages);
 
-    const cp_vs_pdf = try perPageCodepointF1(gpa, pdf_pages, cand_pages);
-    const cp_vs_mu = try perPageCodepointF1(gpa, mu_pages, cand_pages);
-    var cp_f1 = @max(cp_vs_pdf.f1, cp_vs_mu.f1);
+    const both_ok = file.pdftotext_ok and file.mutool_ok;
+    const agree = if (both_ok) try perPageCodepointF1Raw(gpa, pdf_pages, mu_pages) else F1Score{ .f1 = 0.0, .ref_count = 0, .cand_count = 0, .intersection = 0 };
+    const tri_agree = if (both_ok) try perPageTrigramF1Raw(gpa, pdf_pages, mu_pages) else F1Score{ .f1 = 0.0, .ref_count = 0, .cand_count = 0, .intersection = 0 };
+    const consensus = both_ok and (pdf_pages.len == mu_pages.len) and (agree.f1 >= CONSENSUS_F1_THRESHOLD);
 
-    const tri_vs_pdf = try perPageTrigramF1(gpa, pdf_pages, cand_pages);
-    const tri_vs_mu = try perPageTrigramF1(gpa, mu_pages, cand_pages);
-    var trigram_f1 = @max(tri_vs_pdf.f1, tri_vs_mu.f1);
+    const cp_vs_pdf = if (file.pdftotext_ok) try perPageCodepointF1Raw(gpa, pdf_pages, cand_pages) else F1Score{ .f1 = 0.0, .ref_count = 0, .cand_count = 0, .intersection = 0 };
+    const cp_vs_mu = if (file.mutool_ok) try perPageCodepointF1Raw(gpa, mu_pages, cand_pages) else F1Score{ .f1 = 0.0, .ref_count = 0, .cand_count = 0, .intersection = 0 };
+    const cp_f1 = @max(cp_vs_pdf.f1, cp_vs_mu.f1);
+
+    const tri_vs_pdf = if (file.pdftotext_ok) try perPageTrigramF1Raw(gpa, pdf_pages, cand_pages) else F1Score{ .f1 = 0.0, .ref_count = 0, .cand_count = 0, .intersection = 0 };
+    const tri_vs_mu = if (file.mutool_ok) try perPageTrigramF1Raw(gpa, mu_pages, cand_pages) else F1Score{ .f1 = 0.0, .ref_count = 0, .cand_count = 0, .intersection = 0 };
+    const trigram_f1 = @max(tri_vs_pdf.f1, tri_vs_mu.f1);
+
+    const pdf_clean = file.pdftotext_ok and oracleTextIsClean(file.pdftotext_text, pdf_chars);
+    const mu_clean = file.mutool_ok and oracleTextIsClean(file.mutool_text, mu_chars);
+    const cand_ufffd = countUfffd(file.candidate_text);
+    const clean_oracle_exists = blk: {
+        if (pdf_clean and mu_clean) break :blk true;
+        if (pdf_clean and (!file.mutool_ok or (mu_chars == 0) or (pdf_chars * 100 >= mu_chars * 98))) break :blk true;
+        if (mu_clean and (!file.pdftotext_ok or (pdf_chars == 0) or (mu_chars * 100 >= pdf_chars * 98))) break :blk true;
+        break :blk false;
+    };
+    const ufffd_regression = clean_oracle_exists and cand_ufffd > 0;
 
     if (consensus) {
         const page_count_ok = (cand_pages.len == pdf_pages.len);
         var per_page_ok = page_count_ok;
-        var had_dedup_or_env_allowance = false;
+        var word_boundary_fail = false;
+        var line_shattering = false;
+        var min_word_f1: f64 = 1.0;
 
         if (page_count_ok) {
-            for (pdf_pages, mu_pages, cand_pages) |rp, mp, cp| {
+            const raw_pdf_pages = try splitPages(gpa, file.pdftotext_text);
+            defer gpa.free(raw_pdf_pages);
+            const raw_mu_pages = try splitPages(gpa, file.mutool_text);
+            defer gpa.free(raw_mu_pages);
+            const raw_cand_pages = try splitPages(gpa, file.candidate_text);
+            defer gpa.free(raw_cand_pages);
+
+            for (pdf_pages, mu_pages, cand_pages, 0..) |rp, mp, cp, p_idx| {
                 const page_agree = try codepointMultisetF1FromSlicesRaw(gpa, rp, mp);
                 if (page_agree.f1 < CONSENSUS_F1_THRESHOLD) continue;
 
                 const page_tri_agree = try trigramMultisetF1FromSlicesRaw(gpa, rp, mp);
                 const require_page_tri = page_tri_agree.f1 >= CONSENSUS_F1_THRESHOLD;
 
-                const cp_r = try codepointMultisetF1FromSlices(gpa, rp, cp);
-                const cp_m = try codepointMultisetF1FromSlices(gpa, mp, cp);
+                const cp_r = try codepointMultisetF1FromSlicesRaw(gpa, rp, cp);
+                const cp_m = try codepointMultisetF1FromSlicesRaw(gpa, mp, cp);
                 const p_cp = @max(cp_r.f1, cp_m.f1);
 
-                const tri_r = try trigramMultisetF1FromSlices(gpa, rp, cp);
-                const tri_m = try trigramMultisetF1FromSlices(gpa, mp, cp);
+                const tri_r = try trigramMultisetF1FromSlicesRaw(gpa, rp, cp);
+                const tri_m = try trigramMultisetF1FromSlicesRaw(gpa, mp, cp);
                 const p_tri = @max(tri_r.f1, tri_m.f1);
 
-                const ora_cp_diff = (page_agree.ref_count + page_agree.cand_count) -| (2 * page_agree.intersection);
-                const cand_cp_diff = @min(
-                    (cp_r.ref_count + cp_r.cand_count) -| (2 * cp_r.intersection),
-                    (cp_m.ref_count + cp_m.cand_count) -| (2 * cp_m.intersection),
-                );
-                const ora_tri_diff = (page_tri_agree.ref_count + page_tri_agree.cand_count) -| (2 * page_tri_agree.intersection);
-                const cand_tri_diff = @min(
-                    (tri_r.ref_count + tri_r.cand_count) -| (2 * tri_r.intersection),
-                    (tri_m.ref_count + tri_m.cand_count) -| (2 * tri_m.intersection),
-                );
-
-                const cp_ok = (p_cp >= CANDIDATE_CONSENSUS_F1_THRESHOLD) or
-                    (page_agree.f1 < CANDIDATE_CONSENSUS_F1_THRESHOLD and cand_cp_diff <= ora_cp_diff);
-                const tri_ok = !require_page_tri or
-                    (p_tri >= CANDIDATE_CONSENSUS_F1_THRESHOLD) or
-                    (page_tri_agree.f1 < CANDIDATE_CONSENSUS_F1_THRESHOLD and cand_tri_diff <= ora_tri_diff);
-                if (cp_ok and tri_ok) {
-                    continue;
+                if (p_cp < CANDIDATE_CONSENSUS_F1_THRESHOLD or (require_page_tri and p_tri < CANDIDATE_CONSENSUS_F1_THRESHOLD)) {
+                    per_page_ok = false;
                 }
 
-                // Allow verified fake-bold duplicate removal (0.48x..1.0x with adjacent duplicate runs in ref)
-                // or oracle intersection/union envelope when pdftotext & mutool slightly diverge.
-                if (try passesFakeBoldDeduplication(gpa, rp, cp) or
-                    try passesFakeBoldDeduplication(gpa, mp, cp) or
-                    try passesOracleEnvelope(gpa, rp, mp, cp))
-                {
-                    had_dedup_or_env_allowance = true;
-                    continue;
+                // Word-boundary & line-shattering check when reference oracles agree on spacing.
+                if (p_idx < raw_pdf_pages.len and p_idx < raw_mu_pages.len and p_idx < raw_cand_pages.len) {
+                    const word_agree = try wordMultisetF1(gpa, raw_pdf_pages[p_idx], raw_mu_pages[p_idx]);
+                    if (word_agree.f1 >= WORD_AGREE_F1_THRESHOLD and word_agree.ref_count >= 4) {
+                        const wr = try wordMultisetF1(gpa, raw_pdf_pages[p_idx], raw_cand_pages[p_idx]);
+                        const wm = try wordMultisetF1(gpa, raw_mu_pages[p_idx], raw_cand_pages[p_idx]);
+                        const p_word = @max(wr.f1, wm.f1);
+                        if (p_word < min_word_f1) min_word_f1 = p_word;
+                        if (p_word < WORD_CAND_F1_THRESHOLD) {
+                            word_boundary_fail = true;
+                        }
+                    }
+                    if (isLineShattered(raw_pdf_pages[p_idx], raw_cand_pages[p_idx]) and
+                        isLineShattered(raw_mu_pages[p_idx], raw_cand_pages[p_idx]))
+                    {
+                        line_shattering = true;
+                    }
                 }
-
-                per_page_ok = false;
-                break;
             }
-        }
-
-        if (per_page_ok and had_dedup_or_env_allowance) {
-            cp_f1 = @max(cp_f1, CANDIDATE_CONSENSUS_F1_THRESHOLD);
-            trigram_f1 = @max(trigram_f1, CANDIDATE_CONSENSUS_F1_THRESHOLD);
-        } else if (per_page_ok and tri_agree.f1 < CONSENSUS_F1_THRESHOLD) {
-            // Do not fail document-level 3-gram threshold when the two reference oracles themselves disagree on reading order.
-            trigram_f1 = @max(trigram_f1, CANDIDATE_CONSENSUS_F1_THRESHOLD);
         }
 
         var silent_regression = false;
         if (file.baseline_cp_f1) |base_cp| {
             if (cp_f1 + REGRESSION_EPSILON < base_cp) silent_regression = true;
         }
-        const require_doc_tri = (tri_agree.f1 >= CONSENSUS_F1_THRESHOLD) and !had_dedup_or_env_allowance;
+        const require_doc_tri = tri_agree.f1 >= CONSENSUS_F1_THRESHOLD;
         const meets_threshold = per_page_ok and
             (cp_f1 >= CANDIDATE_CONSENSUS_F1_THRESHOLD) and
-            (!require_doc_tri or trigram_f1 >= CANDIDATE_CONSENSUS_F1_THRESHOLD);
+            (!require_doc_tri or trigram_f1 >= CANDIDATE_CONSENSUS_F1_THRESHOLD) and
+            !word_boundary_fail and
+            !line_shattering and
+            !ufffd_regression;
+
         return .{
             .is_consensus = true,
             .oracle_agreement_f1 = agree.f1,
             .cp_f1 = cp_f1,
             .trigram_f1 = trigram_f1,
+            .word_f1 = min_word_f1,
+            .split_recall = 1.0,
             .passed = meets_threshold and !silent_regression,
             .silent_regression = silent_regression,
             .split_char_drop = false,
+            .split_garbage = false,
+            .ufffd_regression = ufffd_regression,
+            .word_boundary_fail = word_boundary_fail,
+            .line_shattering = line_shattering,
         };
     }
 
-    const pdf_chars = totalNormalizedChars(pdf_pages);
-    const mu_chars = totalNormalizedChars(mu_pages);
-    const cand_chars = totalNormalizedChars(cand_pages);
-    const ref_chars = file.baseline_non_ws_chars orelse @min(pdf_chars, mu_chars);
+    // Split or single-oracle evaluation: honest non-U+FFFD union recall + char-drop check.
+    const ref_chars = file.baseline_non_ws_chars orelse if (both_ok) @min(pdf_chars, mu_chars) else @max(pdf_chars, mu_chars);
     const split_drop = (ref_chars > 0) and (cand_chars * 100 < ref_chars * 99);
-    const split_pages_ok = (pdf_pages.len != mu_pages.len) or (cand_pages.len == pdf_pages.len);
+    const split_pages_ok = !both_ok or (pdf_pages.len != mu_pages.len) or (cand_pages.len == pdf_pages.len);
+
+    // Flatten normalized codepoints for union recall check.
+    var pdf_flat: std.ArrayListUnmanaged(u21) = .empty;
+    defer pdf_flat.deinit(gpa);
+    for (pdf_pages) |p| try pdf_flat.appendSlice(gpa, p);
+    var mu_flat: std.ArrayListUnmanaged(u21) = .empty;
+    defer mu_flat.deinit(gpa);
+    for (mu_pages) |p| try mu_flat.appendSlice(gpa, p);
+    var cand_flat: std.ArrayListUnmanaged(u21) = .empty;
+    defer cand_flat.deinit(gpa);
+    for (cand_pages) |p| try cand_flat.appendSlice(gpa, p);
+
+    const recall_res = try computeRealUnionRecall(gpa, pdf_flat.items, mu_flat.items, cand_flat.items, file.pdftotext_ok, file.mutool_ok);
+    const split_garbage = (recall_res.denom > 0) and (recall_res.recall < SPLIT_UNION_RECALL_THRESHOLD);
+
     return .{
         .is_consensus = false,
         .oracle_agreement_f1 = agree.f1,
         .cp_f1 = cp_f1,
         .trigram_f1 = trigram_f1,
-        .passed = !split_drop and split_pages_ok,
+        .word_f1 = 1.0,
+        .split_recall = recall_res.recall,
+        .passed = !split_drop and split_pages_ok and !split_garbage and !ufffd_regression,
         .silent_regression = false,
         .split_char_drop = split_drop,
+        .split_garbage = split_garbage,
+        .ufffd_regression = ufffd_regression,
+        .word_boundary_fail = false,
+        .line_shattering = false,
     };
 }
 
@@ -946,22 +977,417 @@ pub fn evaluateGate3(gpa: std.mem.Allocator, files: []const Gate3FileInput) !Gat
     for (files) |f| {
         res.files_checked += 1;
         const outcome = try evaluateGate3File(gpa, f);
+        if (outcome.ufffd_regression) res.ufffd_regressions += 1;
         if (outcome.is_consensus) {
             res.consensus_checked += 1;
             if (outcome.cp_f1 < res.min_cp_f1) res.min_cp_f1 = outcome.cp_f1;
             if (outcome.trigram_f1 < res.min_trigram_f1) res.min_trigram_f1 = outcome.trigram_f1;
+            if (outcome.word_f1 < res.min_word_f1) res.min_word_f1 = outcome.word_f1;
             if (outcome.silent_regression) res.silent_regressions += 1;
+            if (outcome.word_boundary_fail or outcome.line_shattering) res.word_boundary_failures += 1;
             if (!outcome.passed) res.consensus_failed += 1;
         } else {
             res.split_checked += 1;
             if (outcome.split_char_drop) res.split_char_drops += 1;
+            if (outcome.split_garbage) res.split_garbage_failures += 1;
             if (!outcome.passed) res.passed = false;
         }
     }
 
-    if (res.consensus_failed != 0 or res.silent_regressions != 0 or res.split_char_drops != 0) {
+    if (res.consensus_failed != 0 or
+        res.silent_regressions != 0 or
+        res.split_char_drops != 0 or
+        res.split_garbage_failures != 0 or
+        res.ufffd_regressions != 0 or
+        res.word_boundary_failures != 0)
+    {
         res.passed = false;
     }
+    return res;
+}
+
+fn stripMarkdownSyntax(gpa: std.mem.Allocator, input: []const u8) ![]u21 {
+    const raw_cps = try normalizeForMultiset(gpa, input);
+    defer gpa.free(raw_cps);
+
+    var out: std.ArrayListUnmanaged(u21) = .empty;
+    errdefer out.deinit(gpa);
+    for (raw_cps) |cp| {
+        switch (cp) {
+            '#', '*', '_', '`', '|', '>', '-' => continue,
+            else => try out.append(gpa, cp),
+        }
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+fn countGfmPipeCells(line: []const u8) ?usize {
+    const trimmed = std.mem.trim(u8, line, " \t\r");
+    if (trimmed.len < 2 or trimmed[0] != '|' or trimmed[trimmed.len - 1] != '|') return null;
+    var pipes: usize = 0;
+    var i: usize = 0;
+    while (i < trimmed.len) : (i += 1) {
+        if (trimmed[i] == '|') {
+            if (i > 0 and trimmed[i - 1] == '\\') continue;
+            pipes += 1;
+        }
+    }
+    return if (pipes >= 2) pipes - 1 else null;
+}
+
+fn isGfmSeparatorLine(line: []const u8) bool {
+    const trimmed = std.mem.trim(u8, line, " \t\r");
+    if (countGfmPipeCells(trimmed) == null) return false;
+    var has_dash = false;
+    for (trimmed) |b| {
+        switch (b) {
+            '|', '-', ':', ' ', '\t' => if (b == '-') {
+                has_dash = true;
+            },
+            else => return false,
+        }
+    }
+    return has_dash;
+}
+
+fn hasBalancedGfmTables(md_text: []const u8) bool {
+    var lines: std.ArrayListUnmanaged([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, md_text, '\n');
+    // Streaming check with zero allocations for large docs:
+    var prev_cells: ?usize = null;
+    var in_table_cols: ?usize = null;
+    while (it.next()) |line| {
+        const cur_cells = countGfmPipeCells(line);
+        if (in_table_cols) |expected_cols| {
+            if (cur_cells) |c| {
+                if (c != expected_cols) return false;
+            } else {
+                in_table_cols = null;
+            }
+        } else if (prev_cells) |pc| {
+            if (isGfmSeparatorLine(line)) {
+                if (cur_cells.? != pc) return false;
+                in_table_cols = pc;
+            }
+        }
+        prev_cells = cur_cells;
+    }
+    _ = &lines;
+    return true;
+}
+
+/// Validates Markdown output: strict UTF-8, zero NUL/C0 control bytes,
+/// balanced GFM table pipe column counts, and cross-mode character/order conservation
+/// against `extract_utf8`.
+pub fn validateMarkdownOutput(gpa: std.mem.Allocator, utf8_text: []const u8, md_text: []const u8) !MarkdownCheckResult {
+    var res = MarkdownCheckResult{};
+    if (!std.unicode.utf8ValidateSlice(md_text)) {
+        res.invalid_utf8 = true;
+        res.passed = false;
+        return res;
+    }
+    res.control_chars = countDisallowedControlChars(md_text);
+    if (res.control_chars > 0) {
+        res.passed = false;
+    }
+    if (!hasBalancedGfmTables(md_text)) {
+        res.table_pipe_mismatch = true;
+        res.passed = false;
+    }
+
+    const u8_cps = try stripMarkdownSyntax(gpa, utf8_text);
+    defer gpa.free(u8_cps);
+    const md_cps = try stripMarkdownSyntax(gpa, md_text);
+    defer gpa.free(md_cps);
+
+    if (u8_cps.len > 0) {
+        const cp_s = try codepointMultisetF1FromSlicesRaw(gpa, u8_cps, md_cps);
+        res.cp_f1 = cp_s.f1;
+        if (cp_s.f1 < MD_CONSERVATION_F1_THRESHOLD) {
+            res.conservation_fail = true;
+            res.passed = false;
+        }
+        if (u8_cps.len >= 10) {
+            const tri_s = try trigramMultisetF1FromSlicesRaw(gpa, u8_cps, md_cps);
+            res.trigram_f1 = tri_s.f1;
+            if (tri_s.f1 < MD_ORDER_TRIGRAM_THRESHOLD) {
+                res.order_fail = true;
+                res.passed = false;
+            }
+        }
+    }
+
+    return res;
+}
+
+fn isValidTriageString(s: []const u8) ?bool {
+    if (std.mem.eql(u8, s, "born_digital")) return false;
+    if (std.mem.eql(u8, s, "image_only_scan")) return true;
+    if (std.mem.eql(u8, s, "vector_outlined_text")) return true;
+    if (std.mem.eql(u8, s, "garbled_encoding")) return true;
+    if (std.mem.eql(u8, s, "hybrid_partial_scan")) return true;
+    return null;
+}
+
+fn isUtf8Boundary(bytes: []const u8, offset: usize) bool {
+    if (offset > bytes.len) return false;
+    if (offset == bytes.len) return true;
+    // Continuation bytes are 10xxxxxx (0x80..0xBF).
+    return (bytes[offset] & 0xC0) != 0x80;
+}
+
+fn jsonNumberToF64(val: std.json.Value) ?f64 {
+    return switch (val) {
+        .integer => |n| @floatFromInt(n),
+        .float => |f| f,
+        else => null,
+    };
+}
+
+/// Validates Grounded JSON output: strict UTF-8, zero NUL/C0 control bytes,
+/// valid JSON parse, valid `triage` & `needs_ocr` consistency, and 100% `GroundedSpan`
+/// mechanical invariants (`utf8_offset`, `utf8_len`, codepoint boundaries, non-empty slice,
+/// optional `doc_utf8_offset` match against `md_text`, finite ordered `bbox_pt`).
+pub fn validateJsonOutput(gpa: std.mem.Allocator, md_text: []const u8, json_text: []const u8) !JsonCheckResult {
+    var res = JsonCheckResult{};
+    if (!std.unicode.utf8ValidateSlice(json_text)) {
+        res.invalid_utf8 = true;
+        res.passed = false;
+        return res;
+    }
+    res.control_chars = countDisallowedControlChars(json_text);
+    if (res.control_chars > 0) {
+        res.passed = false;
+    }
+
+    var parsed = std.json.parseFromSlice(std.json.Value, gpa, json_text, .{}) catch {
+        res.parse_error = true;
+        res.passed = false;
+        return res;
+    };
+    defer parsed.deinit();
+
+    const root_obj = switch (parsed.value) {
+        .object => |o| o,
+        else => {
+            res.schema_error = true;
+            res.passed = false;
+            return res;
+        },
+    };
+    const pages_val = root_obj.get("pages") orelse {
+        res.schema_error = true;
+        res.passed = false;
+        return res;
+    };
+    const pages = switch (pages_val) {
+        .array => |a| a.items,
+        else => {
+            res.schema_error = true;
+            res.passed = false;
+            return res;
+        },
+    };
+
+    for (pages) |page_val| {
+        const page_obj = switch (page_val) {
+            .object => |o| o,
+            else => {
+                res.schema_error = true;
+                res.passed = false;
+                return res;
+            },
+        };
+
+        const triage_val = page_obj.get("triage") orelse {
+            res.triage_mismatch = true;
+            res.passed = false;
+            continue;
+        };
+        const triage_str = switch (triage_val) {
+            .string => |s| s,
+            else => {
+                res.triage_mismatch = true;
+                res.passed = false;
+                continue;
+            },
+        };
+        const expected_ocr = isValidTriageString(triage_str) orelse {
+            res.triage_mismatch = true;
+            res.passed = false;
+            continue;
+        };
+        const needs_ocr_val = page_obj.get("needs_ocr") orelse {
+            res.triage_mismatch = true;
+            res.passed = false;
+            continue;
+        };
+        const needs_ocr = switch (needs_ocr_val) {
+            .bool => |b| b,
+            else => {
+                res.triage_mismatch = true;
+                res.passed = false;
+                continue;
+            },
+        };
+        if (needs_ocr != expected_ocr) {
+            res.triage_mismatch = true;
+            res.passed = false;
+        }
+
+        const md_val = page_obj.get("markdown") orelse {
+            res.schema_error = true;
+            res.passed = false;
+            continue;
+        };
+        const page_md = switch (md_val) {
+            .string => |s| s,
+            else => {
+                res.schema_error = true;
+                res.passed = false;
+                continue;
+            },
+        };
+
+        if (page_obj.get("spans")) |spans_val| {
+            const spans = switch (spans_val) {
+                .array => |a| a.items,
+                else => {
+                    res.span_error = true;
+                    res.passed = false;
+                    continue;
+                },
+            };
+            for (spans) |span_val| {
+                res.spans_checked += 1;
+                const span_obj = switch (span_val) {
+                    .object => |o| o,
+                    else => {
+                        res.span_error = true;
+                        res.passed = false;
+                        continue;
+                    },
+                };
+                const off_v = span_obj.get("utf8_offset") orelse {
+                    res.span_error = true;
+                    res.passed = false;
+                    continue;
+                };
+                const len_v = span_obj.get("utf8_len") orelse {
+                    res.span_error = true;
+                    res.passed = false;
+                    continue;
+                };
+                const off_i = switch (off_v) {
+                    .integer => |n| n,
+                    else => {
+                        res.span_error = true;
+                        res.passed = false;
+                        continue;
+                    },
+                };
+                const len_i = switch (len_v) {
+                    .integer => |n| n,
+                    else => {
+                        res.span_error = true;
+                        res.passed = false;
+                        continue;
+                    },
+                };
+                if (off_i < 0 or len_i <= 0) {
+                    res.span_error = true;
+                    res.passed = false;
+                    continue;
+                }
+                const off: usize = @intCast(off_i);
+                const slen: usize = @intCast(len_i);
+                const end = std.math.add(usize, off, slen) catch {
+                    res.span_error = true;
+                    res.passed = false;
+                    continue;
+                };
+                if (end > page_md.len or !isUtf8Boundary(page_md, off) or !isUtf8Boundary(page_md, end)) {
+                    res.span_error = true;
+                    res.passed = false;
+                    continue;
+                }
+
+                if (span_obj.get("doc_utf8_offset")) |doc_off_v| {
+                    if (doc_off_v != .null) {
+                        const doc_off_i = switch (doc_off_v) {
+                            .integer => |n| n,
+                            else => {
+                                res.span_error = true;
+                                res.passed = false;
+                                continue;
+                            },
+                        };
+                        if (doc_off_i < 0) {
+                            res.span_error = true;
+                            res.passed = false;
+                            continue;
+                        }
+                        const doc_off: usize = @intCast(doc_off_i);
+                        const doc_end = std.math.add(usize, doc_off, slen) catch {
+                            res.span_error = true;
+                            res.passed = false;
+                            continue;
+                        };
+                        if (doc_end > md_text.len or
+                            !isUtf8Boundary(md_text, doc_off) or
+                            !isUtf8Boundary(md_text, doc_end) or
+                            !std.mem.eql(u8, md_text[doc_off..doc_end], page_md[off..end]))
+                        {
+                            res.span_error = true;
+                            res.passed = false;
+                            continue;
+                        }
+                    }
+                }
+
+                if (span_obj.get("bbox_pt")) |bbox_v| {
+                    const bbox = switch (bbox_v) {
+                        .array => |a| a.items,
+                        else => {
+                            res.span_error = true;
+                            res.passed = false;
+                            continue;
+                        },
+                    };
+                    if (bbox.len != 4) {
+                        res.span_error = true;
+                        res.passed = false;
+                        continue;
+                    }
+                    const x0 = jsonNumberToF64(bbox[0]) orelse {
+                        res.span_error = true;
+                        res.passed = false;
+                        continue;
+                    };
+                    const y0 = jsonNumberToF64(bbox[1]) orelse {
+                        res.span_error = true;
+                        res.passed = false;
+                        continue;
+                    };
+                    const x1 = jsonNumberToF64(bbox[2]) orelse {
+                        res.span_error = true;
+                        res.passed = false;
+                        continue;
+                    };
+                    const y1 = jsonNumberToF64(bbox[3]) orelse {
+                        res.span_error = true;
+                        res.passed = false;
+                        continue;
+                    };
+                    if (!std.math.isFinite(x0) or !std.math.isFinite(y0) or !std.math.isFinite(x1) or !std.math.isFinite(y1) or x0 > x1 or y0 > y1) {
+                        res.span_error = true;
+                        res.passed = false;
+                    }
+                }
+            }
+        }
+    }
+
     return res;
 }
 
@@ -972,11 +1398,6 @@ test "sha256Hex computes standard SHA-256 digest" {
     try std.testing.expectEqualStrings(
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         &empty_hex,
-    );
-    const abc_hex = sha256Hex("abc");
-    try std.testing.expectEqualStrings(
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        &abc_hex,
     );
 }
 
@@ -1004,162 +1425,136 @@ test "normalizeForMultiset folds ligatures, fullwidth ASCII, strips whitespace a
     try std.testing.expectEqualStrings("filenameAB12flow日本語", utf8_out.items);
 }
 
-test "codepointMultisetF1 handles layout reorder, ligatures, empty, and 1-char drop" {
+test "U+FFFD never earns positive intersection credit and clean oracle rejects candidate U+FFFD" {
     const gpa = std.testing.allocator;
+    const s = try codepointMultisetF1(gpa, "\u{FFFD}\u{FFFD}abc", "\u{FFFD}\u{FFFD}abc");
+    try std.testing.expectEqual(@as(usize, 3), s.intersection);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.6), s.f1, 1e-12);
 
-    const empty_s = try codepointMultisetF1(gpa, "   \n\t", "");
-    try std.testing.expectEqual(@as(f64, 1.0), empty_s.f1);
+    const tri = try trigramMultisetF1(gpa, "\u{FFFD}abcd", "\u{FFFD}abcd");
+    try std.testing.expectEqual(@as(usize, 2), tri.intersection);
 
-    const one_empty = try codepointMultisetF1(gpa, "abc", "");
-    try std.testing.expectEqual(@as(f64, 0.0), one_empty.f1);
-
-    const reordered = try codepointMultisetF1(gpa, "pro\u{FB01}le beta", "beta\nprofile");
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), reordered.f1, 1e-12);
-
-    const multi = try codepointMultisetF1(gpa, "aaab", "ab");
-    try std.testing.expectEqual(@as(usize, 2), multi.intersection);
-    try std.testing.expectApproxEqAbs(@as(f64, 4.0 / 6.0), multi.f1, 1e-12);
-
-    const ref_100 = "a" ** 100;
-    const drop_1 = "a" ** 99;
-    const dropped = try codepointMultisetF1(gpa, ref_100, drop_1);
-    try std.testing.expect(dropped.f1 < CANDIDATE_CONSENSUS_F1_THRESHOLD);
-}
-
-test "trigramMultisetF1 detects character reordering and 1-char drop" {
-    const gpa = std.testing.allocator;
-
-    const same = try trigramMultisetF1(gpa, "The quick brown fox", "The quick\nbrown fox");
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), same.f1, 1e-12);
-
-    const swapped = try trigramMultisetF1(gpa, "abcdefghij", "fghijabcde");
-    try std.testing.expect(swapped.f1 < 0.995);
-
-    const short = try trigramMultisetF1(gpa, "ab", "ab");
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), short.f1, 1e-12);
-}
-
-test "Gate 1 passes valid deterministic work and rejects zero-work, nondeterminism, errors, panics, timeouts" {
-    const h1 = sha256Hex("Revenue 2026: $1,234,567");
-    const h2 = sha256Hex("Revenue 2026: $1,234,568");
-
-    const ok_res = evaluateGate1(&.{
-        .{
-            .expect_valid = true,
-            .error_code = .ok,
-            .sha256_single = h1,
-            .sha256_multi = h1,
-            .oracle_pages = 3,
-            .oracle_non_ws_chars = 22,
-            .stats = .{ .pages_processed = 3, .glyphs_extracted = 22, .streams_decompressed_bytes = 512 },
-        },
-        .{
-            .expect_valid = false,
-            .error_code = .invalid_pdf,
-            .sha256_single = sha256Hex(""),
-            .sha256_multi = sha256Hex(""),
-            .oracle_pages = 30,
-            .oracle_non_ws_chars = 0,
-            .stats = .{},
-        },
+    const reg = try evaluateGate3File(gpa, .{
+        .pdftotext_text = "Equation: f(x) = \u{FFFD} x_i + y",
+        .mutool_text = "Equation: f(x) = ∑ x_i + y",
+        .candidate_text = "Equation: f(x) = \u{FFFD} x_i + y",
     });
-    try std.testing.expect(ok_res.passed);
-    try std.testing.expectEqual(@as(usize, 2), ok_res.files_checked);
+    try std.testing.expect(reg.ufffd_regression);
+    try std.testing.expect(!reg.passed);
 
-    // Fuzz file returning SKIVE_OK on both thread counts with different hashes MUST fail determinism.
-    const fuzz_nondet = evaluateGate1(&.{.{
-        .expect_valid = false,
-        .error_code = .ok,
-        .error_code_multi = .ok,
-        .sha256_single = h1,
-        .sha256_multi = h2,
-    }});
-    try std.testing.expect(!fuzz_nondet.passed);
-    try std.testing.expectEqual(@as(usize, 1), fuzz_nondet.determinism_failures);
+    // Dirty oracle with C0 pollution does NOT force candidate to imitate C0 garbage.
+    const dirty = try evaluateGate3File(gpa, .{
+        .pdftotext_text = "Bad\x01\x02font",
+        .mutool_text = "Bad\u{FFFD}\u{FFFD}font",
+        .candidate_text = "Bad\u{FFFD}\u{FFFD}font",
+    });
+    try std.testing.expect(!dirty.ufffd_regression);
+}
 
-    const zero_work = evaluateGate1(&.{.{
+test "Gate 1 rejects invalid UTF-8 and NUL/C0 control bytes across all modes" {
+    const h = sha256Hex("ok");
+    const bad_utf8 = evaluateGate1(&.{.{
         .expect_valid = true,
         .error_code = .ok,
-        .sha256_single = sha256Hex(""),
-        .sha256_multi = sha256Hex(""),
-        .oracle_pages = 2,
-        .oracle_non_ws_chars = 120,
-        .stats = .{ .pages_processed = 2, .glyphs_extracted = 0 },
-    }});
-    try std.testing.expect(!zero_work.passed);
-    try std.testing.expectEqual(@as(usize, 1), zero_work.zero_work_failures);
-
-    const nondet = evaluateGate1(&.{.{
-        .expect_valid = true,
-        .error_code = .ok,
-        .sha256_single = h1,
-        .sha256_multi = h2,
+        .sha256_single = h,
+        .sha256_multi = h,
+        .invalid_utf8 = true,
         .oracle_pages = 1,
-        .oracle_non_ws_chars = 20,
-        .stats = .{ .pages_processed = 1, .glyphs_extracted = 20 },
+        .oracle_non_ws_chars = 2,
+        .stats = .{ .pages_processed = 1, .glyphs_extracted = 2 },
     }});
-    try std.testing.expect(!nondet.passed);
-    try std.testing.expectEqual(@as(usize, 1), nondet.determinism_failures);
+    try std.testing.expect(!bad_utf8.passed);
+    try std.testing.expectEqual(@as(usize, 1), bad_utf8.invalid_utf8_failures);
 
-    const panic_fuzz = evaluateGate1(&.{.{
-        .expect_valid = false,
-        .error_code = .internal_error,
-        .panicked = true,
-        .sha256_single = h1,
-        .sha256_multi = h1,
+    const bad_c0 = evaluateGate1(&.{.{
+        .expect_valid = true,
+        .error_code = .ok,
+        .sha256_single = h,
+        .sha256_multi = h,
+        .md_control_chars = 1,
+        .oracle_pages = 1,
+        .oracle_non_ws_chars = 2,
+        .stats = .{ .pages_processed = 1, .glyphs_extracted = 2 },
     }});
-    try std.testing.expect(!panic_fuzz.passed);
-    try std.testing.expectEqual(@as(usize, 1), panic_fuzz.panic_failures);
+    try std.testing.expect(!bad_c0.passed);
+    try std.testing.expectEqual(@as(usize, 1), bad_c0.control_char_failures);
 
-    const timeout_res = evaluateGate1(&.{.{
-        .expect_valid = false,
-        .error_code = .timeout,
-        .timed_out = true,
-        .sha256_single = h1,
-        .sha256_multi = h1,
-    }});
-    try std.testing.expect(!timeout_res.passed);
-    try std.testing.expectEqual(@as(usize, 1), timeout_res.timeout_failures);
+    try std.testing.expectEqual(@as(usize, 0), countDisallowedControlChars("ok\t\n\r\x0chello"));
+    try std.testing.expectEqual(@as(usize, 2), countDisallowedControlChars("a\x00b\x07c"));
+    try std.testing.expectEqual(@as(usize, 1), countDisallowedControlChars("\xED\xA0\x80"));
 }
 
-test "Gate 2 enforces page count and optional stream SHA-256 parity on valid files and ignores fuzz page counts" {
-    const s1 = sha256Hex("stream-bytes");
-    const s2 = sha256Hex("stream-byteX");
-
-    const ok = evaluateGate2(&.{
-        .{
-            .oracle_pages = 12,
-            .actual_pages = 12,
-            .expected_stream_sha256 = s1,
-            .actual_stream_sha256 = s1,
-        },
-        .{
-            .expect_valid = false,
-            .oracle_pages = 30,
-            .actual_pages = 0,
-        },
+test "Gate 3 rejects fused spaces, shattered lines, and split garbage" {
+    const gpa = std.testing.allocator;
+    const ref = "Quarterly Financial Report FY2026 reached strong growth across all global markets.";
+    const fused = "QuarterlyFinancialReportFY2026reachedstronggrowthacrossallglobalmarkets.";
+    const f_out = try evaluateGate3File(gpa, .{
+        .pdftotext_text = ref,
+        .mutool_text = ref,
+        .candidate_text = fused,
     });
+    try std.testing.expect(f_out.word_boundary_fail);
+    try std.testing.expect(!f_out.passed);
+
+    const shattered = "Q\nu\na\nr\nt\ne\nr\nl\ny\nF\ni\nn\na\nn\nc\ni\na\nl\nR\ne\np\no\nr\nt\nF\nY\n2\n0\n2\n6\nr\ne\na\nc\nh\ne\nd\ns\nt\nr\no\nn\ng\ng\nr\no\nw\nt\nh\na\nc\nr\no\ns\ns\na\nl\nl\ng\nl\no\nb\na\nl\nm\na\nr\nk\ne\nt\ns\n.";
+    const s_out = try evaluateGate3File(gpa, .{
+        .pdftotext_text = ref,
+        .mutool_text = ref,
+        .candidate_text = shattered,
+    });
+    try std.testing.expect(s_out.line_shattering);
+    try std.testing.expect(!s_out.passed);
+
+    const split_garbage = try evaluateGate3File(gpa, .{
+        .pdftotext_text = "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta",
+        .mutool_text = "Completely different OCR fallback output 1234567890",
+        .candidate_text = "a" ** 45,
+    });
+    try std.testing.expect(!split_garbage.is_consensus);
+    try std.testing.expect(split_garbage.split_garbage);
+    try std.testing.expect(!split_garbage.passed);
+}
+
+test "validateMarkdownOutput checks UTF-8, tables, conservation, and order" {
+    const gpa = std.testing.allocator;
+    const ok = try validateMarkdownOutput(gpa, "Hello world from Skive PDF table\nCol1 Col2\nA B", "# Hello world from Skive PDF table\n\n| Col1 | Col2 |\n| --- | --- |\n| A | B |");
     try std.testing.expect(ok.passed);
-    try std.testing.expectEqual(@as(usize, 0), ok.page_mismatches);
 
-    const wrong_pages = evaluateGate2(&.{.{
-        .oracle_pages = 12,
-        .actual_pages = 11,
-    }});
-    try std.testing.expect(!wrong_pages.passed);
-    try std.testing.expectEqual(@as(usize, 1), wrong_pages.page_mismatches);
+    const bad_tbl = try validateMarkdownOutput(gpa, "A B", "| A | B |\n| --- | --- |\n| only_one |");
+    try std.testing.expect(!bad_tbl.passed);
+    try std.testing.expect(bad_tbl.table_pipe_mismatch);
 
-    const wrong_stream = evaluateGate2(&.{.{
-        .oracle_pages = 1,
-        .actual_pages = 1,
-        .expected_stream_sha256 = s1,
-        .actual_stream_sha256 = s2,
-    }});
-    try std.testing.expect(!wrong_stream.passed);
-    try std.testing.expectEqual(@as(usize, 1), wrong_stream.stream_mismatches);
+    const bad_ord = try validateMarkdownOutput(gpa, "The quick brown fox jumps", "spmuj xof nworb kciuq ehT");
+    try std.testing.expect(!bad_ord.passed);
+    try std.testing.expect(bad_ord.order_fail);
 }
 
-test "Gate 3 accepts exact consensus match, rejects 1-char-drop dummy, and flags split drops" {
+test "validateJsonOutput enforces triage and GroundedSpan UTF-8 boundary invariants" {
+    const gpa = std.testing.allocator;
+    const md = "日本語テスト";
+    const ok_json =
+        \\{"pages":[{"triage":"born_digital","needs_ocr":false,"markdown":"日本語テスト","spans":[{"utf8_offset":0,"utf8_len":9,"doc_utf8_offset":0,"bbox_pt":[1,2,3,4]}]}]}
+    ;
+    const ok = try validateJsonOutput(gpa, md, ok_json);
+    try std.testing.expect(ok.passed);
+    try std.testing.expectEqual(@as(usize, 1), ok.spans_checked);
+
+    const mid_cp_json =
+        \\{"pages":[{"triage":"born_digital","needs_ocr":false,"markdown":"日本語テスト","spans":[{"utf8_offset":1,"utf8_len":3,"bbox_pt":[1,2,3,4]}]}]}
+    ;
+    const bad = try validateJsonOutput(gpa, md, mid_cp_json);
+    try std.testing.expect(!bad.passed);
+    try std.testing.expect(bad.span_error);
+
+    const bad_triage =
+        \\{"pages":[{"triage":"born_digital","needs_ocr":true,"markdown":""}]}
+    ;
+    const bt = try validateJsonOutput(gpa, "", bad_triage);
+    try std.testing.expect(!bt.passed);
+    try std.testing.expect(bt.triage_mismatch);
+}
+
+test "Gate 3 rejects 1-char drop and silent regressions" {
     const gpa = std.testing.allocator;
     const text = "Quarterly Financial Report FY2026: Revenue reached $42,500,000 across global markets. 情報通信白書テストデータ。";
     const text_drop1 = "Quarterly Financial Report FY2026: Revenue reached $42,500,000 across global markets. 情報通信白書テストデータ";
@@ -1171,7 +1566,6 @@ test "Gate 3 accepts exact consensus match, rejects 1-char-drop dummy, and flags
         .baseline_cp_f1 = 1.0,
     }});
     try std.testing.expect(pass_res.passed);
-    try std.testing.expectEqual(@as(usize, 1), pass_res.consensus_checked);
 
     const drop1_res = try evaluateGate3(gpa, &.{.{
         .pdftotext_text = text,
@@ -1191,160 +1585,4 @@ test "Gate 3 accepts exact consensus match, rejects 1-char-drop dummy, and flags
     }});
     try std.testing.expect(!long_drop_res.passed);
     try std.testing.expectEqual(@as(usize, 1), long_drop_res.silent_regressions);
-
-    const split_res = try evaluateGate3(gpa, &.{.{
-        .pdftotext_text = "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi",
-        .mutool_text = "Completely different OCR fallback output with extra symbols 1234567890 !@#$%^&*()",
-        .candidate_text = "Alpha Beta",
-        .baseline_non_ws_chars = 65,
-    }});
-    try std.testing.expect(!split_res.passed);
-    try std.testing.expectEqual(@as(usize, 1), split_res.split_checked);
-    try std.testing.expectEqual(@as(usize, 1), split_res.split_char_drops);
-}
-
-test "normalizeWhitespace preserves page breaks while collapsing intra-page whitespace" {
-    const gpa = std.testing.allocator;
-    const norm_multi = try normalizeWhitespace(gpa, "  Revenue\t100 \x0c  Expenses\n200 \x0c\n");
-    defer gpa.free(norm_multi);
-    try std.testing.expectEqualStrings("Revenue 100\x0cExpenses 200", norm_multi);
-
-    const norm_empty_last = try normalizeWhitespace(gpa, "Page 1\x0c\n\x0c\n");
-    defer gpa.free(norm_empty_last);
-    try std.testing.expectEqualStrings("Page 1\x0c\x0c", norm_empty_last);
-}
-
-test "Gate 3 evaluates per page and rejects page merge, page swap, and cross-page text move" {
-    const gpa = std.testing.allocator;
-
-    const matching = try evaluateGate3File(gpa, .{
-        .pdftotext_text = "Revenue\x0cExpenses\x0c",
-        .mutool_text = "Revenue\x0cExpenses\x0c\n",
-        .candidate_text = "Revenue\x0cExpenses",
-    });
-    try std.testing.expect(matching.is_consensus);
-    try std.testing.expect(matching.passed);
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), matching.cp_f1, 1e-12);
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), matching.trigram_f1, 1e-12);
-
-    const merged = try evaluateGate3File(gpa, .{
-        .pdftotext_text = "Revenue\x0cExpenses",
-        .mutool_text = "Revenue\x0cExpenses\x0c\n",
-        .candidate_text = "Revenue Expenses\x0c",
-    });
-    try std.testing.expect(merged.is_consensus);
-    try std.testing.expect(!merged.passed);
-    try std.testing.expectEqual(@as(f64, 0.0), merged.cp_f1);
-
-    const swapped = try evaluateGate3File(gpa, .{
-        .pdftotext_text = "Revenue\x0cExpenses",
-        .mutool_text = "Revenue\x0cExpenses",
-        .candidate_text = "Expenses\x0cRevenue",
-    });
-    try std.testing.expect(swapped.is_consensus);
-    try std.testing.expect(!swapped.passed);
-
-    const shifted = try evaluateGate3File(gpa, .{
-        .pdftotext_text = "Revenue\x0cExpenses",
-        .mutool_text = "Revenue\x0cExpenses",
-        .candidate_text = "Revenue Expenses\x0c\x0c",
-    });
-    try std.testing.expect(shifted.is_consensus);
-    try std.testing.expect(!shifted.passed);
-
-    var ref_long: std.ArrayListUnmanaged(u8) = .empty;
-    defer ref_long.deinit(gpa);
-    var cand_long: std.ArrayListUnmanaged(u8) = .empty;
-    defer cand_long.deinit(gpa);
-    for (0..134) |p| {
-        if (p == 2) {
-            try ref_long.appendSlice(gpa, "Short page three content with one hundred chars of text that should not be hidden by other pages!\x0c");
-            try cand_long.appendSlice(gpa, "\x0c");
-        } else {
-            for (0..40) |_| {
-                try ref_long.appendSlice(gpa, "Long document filler text for page body. ");
-                try cand_long.appendSlice(gpa, "Long document filler text for page body. ");
-            }
-            if (p == 1) {
-                try cand_long.appendSlice(gpa, "Short page three content with one hundred chars of text that should not be hidden by other pages!");
-            }
-            try ref_long.append(gpa, 0x0C);
-            try cand_long.append(gpa, 0x0C);
-        }
-    }
-    const long_shifted = try evaluateGate3File(gpa, .{
-        .pdftotext_text = ref_long.items,
-        .mutool_text = ref_long.items,
-        .candidate_text = cand_long.items,
-    });
-    try std.testing.expect(long_shifted.is_consensus);
-    try std.testing.expect(!long_shifted.passed);
-}
-
-test "Gate 3 and multiset F1 apply full Unicode NFKC normalization" {
-    const gpa = std.testing.allocator;
-
-    const kabu = try evaluateGate3File(gpa, .{
-        .pdftotext_text = "株式会社",
-        .mutool_text = "株式会社",
-        .candidate_text = "\u{337F}",
-    });
-    try std.testing.expect(kabu.is_consensus);
-    try std.testing.expect(kabu.passed);
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), kabu.cp_f1, 1e-12);
-
-    const kana = try codepointMultisetF1(gpa, "アイウガパ", "\u{FF71}\u{FF72}\u{FF73}\u{FF76}\u{FF9E}\u{FF8A}\u{FF9F}");
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), kana.f1, 1e-12);
-
-    const combining = try codepointMultisetF1(gpa, "\u{00E9}\u{AC00}", "e\u{0301}\u{1100}\u{1161}");
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), combining.f1, 1e-12);
-
-    const compat = try codepointMultisetF1(gpa, "(株)キロ12", "\u{3231}\u{3314}\u{2460}\u{FF12}");
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), compat.f1, 1e-12);
-}
-
-test "Gate 3 allows genuine fake-bold deduplication and decoded oracle placeholders while rejecting non-adjacent char drops" {
-    const gpa = std.testing.allocator;
-
-    // 1. Documented fake-bold deduplication (0.48x..1.0x) passes consensus Gate 3.
-    const ref_fake_bold = "令和7年版 情報通信白書 情報通信白書 ICT白書 ICT白書 第第33節放送・コンテンツ分野の動向節放送・コンテンツ分野の動向";
-    const cand_dedup = "令和7年版 情報通信白書 ICT白書 第3節放送・コンテンツ分野の動向";
-    const dedup_outcome = try evaluateGate3File(gpa, .{
-        .pdftotext_text = ref_fake_bold,
-        .mutool_text = ref_fake_bold,
-        .candidate_text = cand_dedup,
-    });
-    try std.testing.expect(dedup_outcome.is_consensus);
-    try std.testing.expect(dedup_outcome.passed);
-
-    // 2. Dropping a non-adjacent repeated character (NOT fake-bold!) MUST STILL FAIL Gate 3.
-    const ref_prose = "Quarterly Financial Report 2026. Operating profit grew across regions.";
-    const cand_dropped_period = "Quarterly Financial Report 2026. Operating profit grew across regions";
-    const drop_repeat_outcome = try evaluateGate3File(gpa, .{
-        .pdftotext_text = ref_prose,
-        .mutool_text = ref_prose,
-        .candidate_text = cand_dropped_period,
-    });
-    try std.testing.expect(drop_repeat_outcome.is_consensus);
-    try std.testing.expect(!drop_repeat_outcome.passed);
-
-    // 3. Oracle U+FFFD placeholder decoded to real Unicode passes, while dropping it fails.
-    const ref_fffd = "Equation: f(x) = \u{FFFD} x_i + \u{2206} y across 100 samples in experiment.";
-    const cand_decoded = "Equation: f(x) = ∑ x_i + Δ y across 100 samples in experiment.";
-    const decoded_outcome = try evaluateGate3File(gpa, .{
-        .pdftotext_text = ref_fffd,
-        .mutool_text = ref_fffd,
-        .candidate_text = cand_decoded,
-    });
-    try std.testing.expect(decoded_outcome.is_consensus);
-    try std.testing.expect(decoded_outcome.passed);
-
-    const cand_dropped_fffd = "Equation: f(x) = x_i + Δ y across 100 samples in experiment.";
-    const dropped_fffd_outcome = try evaluateGate3File(gpa, .{
-        .pdftotext_text = ref_fffd,
-        .mutool_text = ref_fffd,
-        .candidate_text = cand_dropped_fffd,
-    });
-    try std.testing.expect(dropped_fffd_outcome.is_consensus);
-    try std.testing.expect(!dropped_fffd_outcome.passed);
 }

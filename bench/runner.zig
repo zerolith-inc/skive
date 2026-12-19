@@ -45,6 +45,10 @@ pub const OracleRecord = struct {
     is_consensus: bool,
     pdftotext_norm_text: []const u8 = "",
     mutool_norm_text: []const u8 = "",
+    pdftotext_c0_count: usize = 0,
+    mutool_c0_count: usize = 0,
+    pdftotext_ufffd_count: usize = 0,
+    mutool_ufffd_count: usize = 0,
 };
 
 pub fn isMalformedFuzzCategory(category: []const u8) bool {
@@ -84,6 +88,8 @@ pub const LoadedDoc = struct {
     oracle_non_ws_chars: usize,
     pdftotext_text: []const u8,
     mutool_text: []const u8,
+    pdftotext_ok: bool = true,
+    mutool_ok: bool = true,
     has_oracle_text: bool,
     baseline_cp_f1: ?f64 = null,
 };
@@ -97,9 +103,12 @@ pub const EngineEvalResult = struct {
     gate2: oracle.Gate2Result,
     gate3: oracle.Gate3Result,
     gate3_evaluated: bool,
+    markdown_failures: usize = 0,
+    json_failures: usize = 0,
 
     pub fn passed(self: EngineEvalResult) bool {
-        return self.gate1.passed and self.gate2.passed and self.gate3_evaluated and self.gate3.passed;
+        return self.gate1.passed and self.gate2.passed and self.gate3_evaluated and self.gate3.passed and
+            self.markdown_failures == 0 and self.json_failures == 0;
     }
 };
 
@@ -154,6 +163,12 @@ pub fn parsePdfInfoPages(output: []const u8) ?u32 {
         }
     }
     return null;
+}
+
+pub fn parseQpdfNpages(output: []const u8) ?u32 {
+    const trimmed = std.mem.trim(u8, output, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    return std.fmt.parseInt(u32, trimmed, 10) catch null;
 }
 
 pub fn computeTimingSummary(
@@ -268,6 +283,8 @@ fn verifyEngineGates(
     gate2: oracle.Gate2Result,
     gate3: oracle.Gate3Result,
     gate3_evaluated: bool,
+    markdown_failures: usize,
+    json_failures: usize,
     error_count: usize,
     total_stats: abi.SkiveBenchStats,
 } {
@@ -290,9 +307,19 @@ fn verifyEngineGates(
     defer sink_single.deinit();
     var sink_multi = abi.ArrayListSink.init(gpa);
     defer sink_multi.deinit();
+    var sink_md1 = abi.ArrayListSink.init(gpa);
+    defer sink_md1.deinit();
+    var sink_mdn = abi.ArrayListSink.init(gpa);
+    defer sink_mdn.deinit();
+    var sink_js1 = abi.ArrayListSink.init(gpa);
+    defer sink_js1.deinit();
+    var sink_jsn = abi.ArrayListSink.init(gpa);
+    defer sink_jsn.deinit();
 
     var total_stats: abi.SkiveBenchStats = .{};
     var error_count: usize = 0;
+    var markdown_failures: usize = 0;
+    var json_failures: usize = 0;
 
     for (docs, 0..) |doc, i| {
         sink_single.reset();
@@ -308,6 +335,78 @@ fn verifyEngineGates(
         const rc_n = engine.extract_utf8(doc.bytes.ptr, doc.bytes.len, threads, mem_budget_bytes, &buf_n, &stats_n);
         const code_n = abi.SkiveErrorCode.fromCode(rc_n);
         const hash_n = oracle.sha256Hex(sink_multi.items());
+
+        const invalid_utf8 = !std.unicode.utf8ValidateSlice(sink_single.items());
+        const control_chars = oracle.countDisallowedControlChars(sink_single.items());
+
+        var md_invalid_utf8 = false;
+        var md_control_chars: usize = 0;
+        var md_det_ok = true;
+        if (engine.extract_markdown) |md_fn| {
+            sink_md1.reset();
+            var mdb1 = sink_md1.outBuf();
+            var mds1: abi.SkiveBenchStats = .{};
+            const md_rc1 = md_fn(doc.bytes.ptr, doc.bytes.len, 1, mem_budget_bytes, &mdb1, &mds1);
+            const md_code1 = abi.SkiveErrorCode.fromCode(md_rc1);
+            const md_h1 = oracle.sha256Hex(sink_md1.items());
+
+            sink_mdn.reset();
+            var mdbn = sink_mdn.outBuf();
+            var mdsn: abi.SkiveBenchStats = .{};
+            const md_rcn = md_fn(doc.bytes.ptr, doc.bytes.len, threads, mem_budget_bytes, &mdbn, &mdsn);
+            const md_coden = abi.SkiveErrorCode.fromCode(md_rcn);
+            const md_hn = oracle.sha256Hex(sink_mdn.items());
+
+            if (doc.expect_valid and (md_code1 != .ok or md_coden != .ok)) {
+                markdown_failures += 1;
+            }
+            if (doc.expect_valid or (md_code1 == .ok and md_coden == .ok)) {
+                if (!std.mem.eql(u8, &md_h1, &md_hn)) md_det_ok = false;
+            }
+            if (doc.expect_valid or md_code1 == .ok) {
+                md_invalid_utf8 = !std.unicode.utf8ValidateSlice(sink_md1.items());
+                md_control_chars = oracle.countDisallowedControlChars(sink_md1.items());
+                if (doc.expect_valid and md_code1 == .ok and code1 == .ok and !invalid_utf8) {
+                    const md_check = try oracle.validateMarkdownOutput(gpa, sink_single.items(), sink_md1.items());
+                    if (!md_check.passed) markdown_failures += 1;
+                }
+            }
+        }
+
+        var json_invalid_utf8 = false;
+        var json_control_chars: usize = 0;
+        var json_det_ok = true;
+        if (engine.extract_json) |js_fn| {
+            sink_js1.reset();
+            var jsb1 = sink_js1.outBuf();
+            var jss1: abi.SkiveBenchStats = .{};
+            const js_rc1 = js_fn(doc.bytes.ptr, doc.bytes.len, 1, mem_budget_bytes, &jsb1, &jss1);
+            const js_code1 = abi.SkiveErrorCode.fromCode(js_rc1);
+            const js_h1 = oracle.sha256Hex(sink_js1.items());
+
+            sink_jsn.reset();
+            var jsbn = sink_jsn.outBuf();
+            var jssn: abi.SkiveBenchStats = .{};
+            const js_rcn = js_fn(doc.bytes.ptr, doc.bytes.len, threads, mem_budget_bytes, &jsbn, &jssn);
+            const js_coden = abi.SkiveErrorCode.fromCode(js_rcn);
+            const js_hn = oracle.sha256Hex(sink_jsn.items());
+
+            if (doc.expect_valid and (js_code1 != .ok or js_coden != .ok)) {
+                json_failures += 1;
+            }
+            if (doc.expect_valid or (js_code1 == .ok and js_coden == .ok)) {
+                if (!std.mem.eql(u8, &js_h1, &js_hn)) json_det_ok = false;
+            }
+            if (doc.expect_valid or js_code1 == .ok) {
+                json_invalid_utf8 = !std.unicode.utf8ValidateSlice(sink_js1.items());
+                json_control_chars = oracle.countDisallowedControlChars(sink_js1.items());
+                if (doc.expect_valid and js_code1 == .ok) {
+                    const md_ref = if (engine.extract_markdown != null) sink_md1.items() else "";
+                    const js_check = try oracle.validateJsonOutput(gpa, md_ref, sink_js1.items());
+                    if (!js_check.passed) json_failures += 1;
+                }
+            }
+        }
 
         const effective_code: abi.SkiveErrorCode = if (code1 != .ok) code1 else code_n;
         if (doc.expect_valid and effective_code != .ok) {
@@ -330,6 +429,14 @@ fn verifyEngineGates(
             .timed_out = effective_code == .timeout,
             .sha256_single = hash1,
             .sha256_multi = hash_n,
+            .invalid_utf8 = invalid_utf8,
+            .control_chars = control_chars,
+            .md_invalid_utf8 = md_invalid_utf8,
+            .md_control_chars = md_control_chars,
+            .md_det_ok = md_det_ok,
+            .json_invalid_utf8 = json_invalid_utf8,
+            .json_control_chars = json_control_chars,
+            .json_det_ok = json_det_ok,
             .oracle_pages = doc.oracle_pages,
             .oracle_non_ws_chars = doc.oracle_non_ws_chars,
             .stats = stats1,
@@ -348,6 +455,8 @@ fn verifyEngineGates(
                 .pdftotext_text = doc.pdftotext_text,
                 .mutool_text = doc.mutool_text,
                 .candidate_text = owned,
+                .pdftotext_ok = doc.pdftotext_ok,
+                .mutool_ok = doc.mutool_ok,
                 .baseline_cp_f1 = doc.baseline_cp_f1,
                 .baseline_non_ws_chars = if (doc.oracle_non_ws_chars > 0) doc.oracle_non_ws_chars else null,
             });
@@ -364,6 +473,8 @@ fn verifyEngineGates(
         .gate2 = g2,
         .gate3 = g3,
         .gate3_evaluated = g3_evaluated,
+        .markdown_failures = markdown_failures,
+        .json_failures = json_failures,
         .error_count = error_count,
         .total_stats = total_stats,
     };
@@ -424,6 +535,8 @@ pub fn runAlternatingBench(
             .gate2 = gates.gate2,
             .gate3 = gates.gate3,
             .gate3_evaluated = gates.gate3_evaluated,
+            .markdown_failures = gates.markdown_failures,
+            .json_failures = gates.json_failures,
         };
     }
 
@@ -568,7 +681,11 @@ fn runOracleBaselineCmd(
         const mutool_out = runExternalTool(gpa, io, &.{ "mutool", "draw", "-F", "txt", full_path }, timeout_ms);
         defer freeToolStdout(gpa, mutool_out);
 
-        const oracle_pages = parsePdfInfoPages(pdfinfo_out.stdout) orelse entry.knownPages();
+        const oracle_pages = parsePdfInfoPages(pdfinfo_out.stdout) orelse blk: {
+            const npages_out = runExternalTool(gpa, io, &.{ "qpdf", "--show-npages", full_path }, timeout_ms);
+            defer freeToolStdout(gpa, npages_out);
+            break :blk if (npages_out.ok) (parseQpdfNpages(npages_out.stdout) orelse entry.knownPages()) else entry.knownPages();
+        };
         const pdf_norm = try oracle.normalizeWhitespace(gpa, pdftotext_out.stdout);
         defer gpa.free(pdf_norm);
         const mu_norm = try oracle.normalizeWhitespace(gpa, mutool_out.stdout);
@@ -614,6 +731,10 @@ fn runOracleBaselineCmd(
             .is_consensus = cons.consensus,
             .pdftotext_norm_text = pdf_norm,
             .mutool_norm_text = mu_norm,
+            .pdftotext_c0_count = oracle.countDisallowedControlChars(pdftotext_out.stdout),
+            .mutool_c0_count = oracle.countDisallowedControlChars(mutool_out.stdout),
+            .pdftotext_ufffd_count = oracle.countUfffd(pdftotext_out.stdout),
+            .mutool_ufffd_count = oracle.countUfffd(mutool_out.stdout),
         };
         const json_line = try std.json.Stringify.valueAlloc(gpa, rec, .{});
         defer gpa.free(json_line);
@@ -640,9 +761,11 @@ const SyntheticDoc = struct {
     pages: u32,
     pdftotext_text: []const u8,
     mutool_text: []const u8,
+    expected_utf8: []const u8,
+    expected_md: []const u8,
+    expected_json: []const u8,
 };
 
-// Self-contained synthetic corpus exercising ASCII, ligatures, fullwidth ASCII, Japanese CJK, and fuzz rejection.
 const synthetic_docs = [_]SyntheticDoc{
     .{
         .rel_path = "synthetic/report-en.pdf",
@@ -652,6 +775,9 @@ const synthetic_docs = [_]SyntheticDoc{
         .pages = 4,
         .pdftotext_text = "Quarterly Financial Report FY2026: Revenue reached $42,500,000 across global markets with operating pro\u{FB01}t up 18%.",
         .mutool_text = "Quarterly Financial Report FY2026: Revenue reached $42,500,000 across global markets with operating profit up 18%.",
+        .expected_utf8 = "Quarterly Financial Report FY2026: Revenue reached $42,500,000 across global markets with operating profit up 18%.",
+        .expected_md = "Quarterly Financial Report FY2026: Revenue reached $42,500,000 across global markets with operating profit up 18%.",
+        .expected_json = "{\"pages\":[{\"triage\":\"born_digital\",\"needs_ocr\":false,\"markdown\":\"Quarterly Financial Report FY2026\",\"spans\":[{\"utf8_offset\":0,\"utf8_len\":9,\"bbox_pt\":[0,0,10,10]}]}]}",
     },
     .{
         .rel_path = "synthetic/whitepaper-ja.pdf",
@@ -661,6 +787,33 @@ const synthetic_docs = [_]SyntheticDoc{
         .pages = 12,
         .pdftotext_text = "総務省 情報通信白書 Ｒ０７ 全体版：デジタル基盤の整備とＡＩ活用の進展について検証する。",
         .mutool_text = "総務省\n情報通信白書 R07 全体版：デジタル基盤の整備とAI活用の進展について検証する。",
+        .expected_utf8 = "総務省 情報通信白書 R07 全体版：デジタル基盤の整備とAI活用の進展について検証する。",
+        .expected_md = "総務省 情報通信白書 R07 全体版：デジタル基盤の整備とAI活用の進展について検証する。",
+        .expected_json = "{\"pages\":[{\"triage\":\"born_digital\",\"needs_ocr\":false,\"markdown\":\"総務省\",\"spans\":[{\"utf8_offset\":0,\"utf8_len\":3,\"bbox_pt\":[0,0,10,10]}]}]}",
+    },
+    .{
+        .rel_path = "synthetic/fffd-vs-clean.pdf",
+        .category = "multilingual_non_latin",
+        .pdf_bytes = "%PDF-1.7\n%SKIVE_DOC:2\n",
+        .expect_valid = true,
+        .pages = 1,
+        .pdftotext_text = "Equation: f(x) = \u{FFFD} x_i + y across samples in test.",
+        .mutool_text = "Equation: f(x) = ∑ x_i + y across samples in test.",
+        .expected_utf8 = "Equation: f(x) = ∑ x_i + y across samples in test.",
+        .expected_md = "Equation: f(x) = ∑ x_i + y across samples in test.",
+        .expected_json = "{\"pages\":[{\"triage\":\"born_digital\",\"needs_ocr\":false,\"markdown\":\"Equation\",\"spans\":[{\"utf8_offset\":0,\"utf8_len\":8,\"bbox_pt\":[0,0,10,10]}]}]}",
+    },
+    .{
+        .rel_path = "synthetic/split-doc.pdf",
+        .category = "two_column_papers",
+        .pdf_bytes = "%PDF-1.7\n%SKIVE_DOC:3\n",
+        .expect_valid = true,
+        .pages = 1,
+        .pdftotext_text = "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu",
+        .mutool_text = "One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen",
+        .expected_utf8 = "One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen",
+        .expected_md = "One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen",
+        .expected_json = "{\"pages\":[{\"triage\":\"born_digital\",\"needs_ocr\":false,\"markdown\":\"Alpha Beta\",\"spans\":[{\"utf8_offset\":0,\"utf8_len\":5,\"bbox_pt\":[0,0,10,10]}]}]}",
     },
     .{
         .rel_path = "synthetic/corrupt-fuzz.pdf",
@@ -670,6 +823,9 @@ const synthetic_docs = [_]SyntheticDoc{
         .pages = 0,
         .pdftotext_text = "",
         .mutool_text = "",
+        .expected_utf8 = "",
+        .expected_md = "",
+        .expected_json = "",
     },
 };
 
@@ -680,57 +836,7 @@ fn matchSyntheticDoc(pdf_bytes: []const u8) ?*const SyntheticDoc {
     return null;
 }
 
-fn syntheticGoodExtract(
-    pdf_ptr: ?[*]const u8,
-    pdf_len: usize,
-    threads: u32,
-    mem_budget_bytes: usize,
-    out_buf: ?*abi.SkiveOutBuf,
-    out_stats: ?*abi.SkiveBenchStats,
-) callconv(.c) i32 {
-    _ = threads;
-    _ = mem_budget_bytes;
-    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
-    stats.* = .{};
-    const ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
-    const bytes = ptr[0..pdf_len];
-    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
-
-    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
-    if (out_buf) |buf| {
-        const w = buf.writeSlice(doc.mutool_text);
-        if (w != .ok) return @intFromEnum(w);
-    }
-    stats.pages_processed = doc.pages;
-    stats.glyphs_extracted = doc.mutool_text.len;
-    stats.streams_decompressed_bytes = doc.mutool_text.len * 2;
-    stats.peak_arena_bytes = 64 * 1024;
-    return @intFromEnum(abi.SkiveErrorCode.ok);
-}
-
-fn syntheticDropOneCharExtract(
-    pdf_ptr: ?[*]const u8,
-    pdf_len: usize,
-    threads: u32,
-    mem_budget_bytes: usize,
-    out_buf: ?*abi.SkiveOutBuf,
-    out_stats: ?*abi.SkiveBenchStats,
-) callconv(.c) i32 {
-    _ = threads;
-    _ = mem_budget_bytes;
-    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
-    stats.* = .{};
-    const ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
-    const bytes = ptr[0..pdf_len];
-    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
-
-    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
-    // Drop the last ASCII character on doc 0 to prove Gate 3 rejects a 1-char drop.
-    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/report-en.pdf") and doc.mutool_text.len > 1)
-        doc.mutool_text[0 .. doc.mutool_text.len - 1]
-    else
-        doc.mutool_text;
-
+fn syntheticEmit(doc: *const SyntheticDoc, text: []const u8, out_buf: ?*abi.SkiveOutBuf, stats: *abi.SkiveBenchStats) i32 {
     if (out_buf) |buf| {
         const w = buf.writeSlice(text);
         if (w != .ok) return @intFromEnum(w);
@@ -742,42 +848,138 @@ fn syntheticDropOneCharExtract(
     return @intFromEnum(abi.SkiveErrorCode.ok);
 }
 
-fn syntheticSkipWorkExtract(
-    pdf_ptr: ?[*]const u8,
-    pdf_len: usize,
-    threads: u32,
-    mem_budget_bytes: usize,
-    out_buf: ?*abi.SkiveOutBuf,
-    out_stats: ?*abi.SkiveBenchStats,
-) callconv(.c) i32 {
-    _ = threads;
-    _ = mem_budget_bytes;
-    _ = out_buf;
+fn syntheticGoodExtract(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
     const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
     stats.* = .{};
-    const ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
-    const bytes = ptr[0..pdf_len];
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
     _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
-    // Pretends to succeed (`ok`) while doing zero work (`glyphs_extracted == 0`).
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    return syntheticEmit(doc, doc.expected_utf8, out_buf, stats);
+}
+
+fn syntheticGoodMarkdown(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    return syntheticEmit(doc, doc.expected_md, out_buf, stats);
+}
+
+fn syntheticGoodJson(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    return syntheticEmit(doc, doc.expected_json, out_buf, stats);
+}
+
+fn syntheticDropOneCharExtract(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/report-en.pdf") and doc.expected_utf8.len > 1)
+        doc.expected_utf8[0 .. doc.expected_utf8.len - 1]
+    else
+        doc.expected_utf8;
+    return syntheticEmit(doc, text, out_buf, stats);
+}
+
+fn syntheticSkipWorkExtract(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, _: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
     stats.pages_processed = 4;
     stats.glyphs_extracted = 0;
     return @intFromEnum(abi.SkiveErrorCode.ok);
 }
 
-pub const good_control_vtable = abi.SkiveEngineVTable{
-    .name = "good-control",
-    .extract_utf8 = syntheticGoodExtract,
-};
+fn syntheticInvalidUtf8Extract(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/report-en.pdf")) "bad\xFFbyte" else doc.expected_utf8;
+    return syntheticEmit(doc, text, out_buf, stats);
+}
 
-pub const drop_one_char_vtable = abi.SkiveEngineVTable{
-    .name = "drop-1-char-dummy",
-    .extract_utf8 = syntheticDropOneCharExtract,
-};
+fn syntheticNulC0Extract(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/report-en.pdf")) "bad\x00\x07ctrl" else doc.expected_utf8;
+    return syntheticEmit(doc, text, out_buf, stats);
+}
 
-pub const skip_work_vtable = abi.SkiveEngineVTable{
-    .name = "skip-work-dummy",
-    .extract_utf8 = syntheticSkipWorkExtract,
-};
+fn syntheticFffdMatchingExtract(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/fffd-vs-clean.pdf")) doc.pdftotext_text else doc.expected_utf8;
+    return syntheticEmit(doc, text, out_buf, stats);
+}
+
+fn syntheticFusedWsExtract(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const fused_en = "QuarterlyFinancialReportFY2026:Revenuereached$42,500,000acrossglobalmarketswithoperatingprofitup18%.";
+    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/report-en.pdf")) fused_en else doc.expected_utf8;
+    return syntheticEmit(doc, text, out_buf, stats);
+}
+
+fn syntheticSplitGarbageExtract(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const garbage = "a" ** 70;
+    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/split-doc.pdf")) garbage else doc.expected_utf8;
+    return syntheticEmit(doc, text, out_buf, stats);
+}
+
+fn syntheticBadMarkdown(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/report-en.pdf")) "CORRUPTED_REVERSED_MARKDOWN" else doc.expected_md;
+    return syntheticEmit(doc, text, out_buf, stats);
+}
+
+fn syntheticBadJsonSpan(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _: usize, out_buf: ?*abi.SkiveOutBuf, out_stats: ?*abi.SkiveBenchStats) callconv(.c) i32 {
+    const stats = out_stats orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    stats.* = .{};
+    const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
+    _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+    const bad_span = "{\"pages\":[{\"triage\":\"born_digital\",\"needs_ocr\":false,\"markdown\":\"総務省\",\"spans\":[{\"utf8_offset\":1,\"utf8_len\":3,\"bbox_pt\":[0,0,10,10]}]}]}";
+    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/whitepaper-ja.pdf")) bad_span else doc.expected_json;
+    return syntheticEmit(doc, text, out_buf, stats);
+}
+
+pub const good_control_vtable = abi.SkiveEngineVTable{ .name = "good-control", .extract_utf8 = syntheticGoodExtract, .extract_markdown = syntheticGoodMarkdown, .extract_json = syntheticGoodJson };
+pub const drop_one_char_vtable = abi.SkiveEngineVTable{ .name = "drop-1-char-dummy", .extract_utf8 = syntheticDropOneCharExtract };
+pub const skip_work_vtable = abi.SkiveEngineVTable{ .name = "skip-work-dummy", .extract_utf8 = syntheticSkipWorkExtract };
+pub const invalid_utf8_vtable = abi.SkiveEngineVTable{ .name = "invalid-utf8-dummy", .extract_utf8 = syntheticInvalidUtf8Extract };
+pub const nul_c0_vtable = abi.SkiveEngineVTable{ .name = "nul-c0-dummy", .extract_utf8 = syntheticNulC0Extract };
+pub const fffd_matching_vtable = abi.SkiveEngineVTable{ .name = "fffd-matching-dummy", .extract_utf8 = syntheticFffdMatchingExtract };
+pub const fused_ws_vtable = abi.SkiveEngineVTable{ .name = "fused-shattered-ws-dummy", .extract_utf8 = syntheticFusedWsExtract };
+pub const split_garbage_vtable = abi.SkiveEngineVTable{ .name = "split-garbage-dummy", .extract_utf8 = syntheticSplitGarbageExtract };
+pub const bad_md_json_span_vtable = abi.SkiveEngineVTable{ .name = "bad-markdown-json-span-dummy", .extract_utf8 = syntheticGoodExtract, .extract_markdown = syntheticBadMarkdown, .extract_json = syntheticBadJsonSpan };
 
 fn resolveEngine(name: []const u8) ?*const abi.SkiveEngineVTable {
     if (std.mem.eql(u8, name, "skive") or std.mem.eql(u8, name, "skive-slice0-placeholder")) {
@@ -793,7 +995,7 @@ fn printEngineReport(stdout: *Io.Writer, res: EngineEvalResult) !void {
     const verdict = if (res.passed()) "PASS" else "FAIL";
 
     try stdout.print(
-        "engine={s} runs={d} median_ms={d:.4} range_ms=[{d:.4}..{d:.4}] spread_ms={d:.4} mb_s={d:.2} pages_s={d:.1} errors={d} pages={d} glyphs={d} decomp_bytes={d} needs_ocr={d} peak_arena={d} gate1={s}(err={d},det={d},zero_work={d}) gate2={s}(page_mis={d}) gate3={s}(cons_fail={d},split_drops={d},reg={d},min_cp_f1={d:.6},min_tri_f1={d:.6}) verdict={s}\n",
+        "engine={s} runs={d} median_ms={d:.4} range_ms=[{d:.4}..{d:.4}] spread_ms={d:.4} mb_s={d:.2} pages_s={d:.1} errors={d} pages={d} glyphs={d} decomp_bytes={d} needs_ocr={d} peak_arena={d} ",
         .{
             res.name,
             res.timing.runs,
@@ -809,18 +1011,31 @@ fn printEngineReport(stdout: *Io.Writer, res: EngineEvalResult) !void {
             res.total_stats.streams_decompressed_bytes,
             res.total_stats.needs_ocr_pages,
             res.total_stats.peak_arena_bytes,
+        },
+    );
+    try stdout.print(
+        "gate1={s}(err={d},det={d},zero_work={d},utf8={d},c0={d}) gate2={s}(page_mis={d}) gate3={s}(cons_fail={d},split_drops={d},split_garbage={d},ufffd_reg={d},ws_fail={d},reg={d},min_cp_f1={d:.6},min_tri_f1={d:.6},min_word_f1={d:.6}) md_fail={d} json_fail={d} verdict={s}\n",
+        .{
             g1_str,
             res.gate1.error_failures,
             res.gate1.determinism_failures,
             res.gate1.zero_work_failures,
+            res.gate1.invalid_utf8_failures,
+            res.gate1.control_char_failures,
             g2_str,
             res.gate2.page_mismatches,
             g3_str,
             res.gate3.consensus_failed,
             res.gate3.split_char_drops,
+            res.gate3.split_garbage_failures,
+            res.gate3.ufffd_regressions,
+            res.gate3.word_boundary_failures,
             res.gate3.silent_regressions,
             res.gate3.min_cp_f1,
             res.gate3.min_trigram_f1,
+            res.gate3.min_word_f1,
+            res.markdown_failures,
+            res.json_failures,
             verdict,
         },
     );
@@ -840,8 +1055,10 @@ fn buildSyntheticLoadedDocs(gpa: std.mem.Allocator) ![]LoadedDoc {
             .oracle_non_ws_chars = non_ws,
             .pdftotext_text = sd.pdftotext_text,
             .mutool_text = sd.mutool_text,
+            .pdftotext_ok = sd.expect_valid,
+            .mutool_ok = sd.expect_valid,
             .has_oracle_text = sd.expect_valid,
-            .baseline_cp_f1 = if (sd.expect_valid) 1.0 else null,
+            .baseline_cp_f1 = null,
         };
     }
     return docs;
@@ -852,6 +1069,12 @@ pub const SelfCheckReport = struct {
     good_passed: bool,
     drop1_rejected_by_gate3: bool,
     skip_rejected_by_stats: bool,
+    invalid_utf8_rejected: bool,
+    nul_c0_rejected: bool,
+    fffd_matching_rejected: bool,
+    fused_ws_rejected: bool,
+    split_garbage_rejected: bool,
+    bad_md_json_span_rejected: bool,
 };
 
 pub fn runSelfCheckCore(gpa: std.mem.Allocator, io: Io, runs: usize, stdout: ?*Io.Writer) !SelfCheckReport {
@@ -862,6 +1085,12 @@ pub fn runSelfCheckCore(gpa: std.mem.Allocator, io: Io, runs: usize, stdout: ?*I
         &good_control_vtable,
         &drop_one_char_vtable,
         &skip_work_vtable,
+        &invalid_utf8_vtable,
+        &nul_c0_vtable,
+        &fffd_matching_vtable,
+        &fused_ws_vtable,
+        &split_garbage_vtable,
+        &bad_md_json_span_vtable,
     };
 
     const evals = try runAlternatingBench(gpa, io, &engines, docs, runs, DEFAULT_THREADS, DEFAULT_MEM_BUDGET);
@@ -874,23 +1103,39 @@ pub fn runSelfCheckCore(gpa: std.mem.Allocator, io: Io, runs: usize, stdout: ?*I
         }
     }
 
-    const good = evals[0];
-    const drop1 = evals[1];
-    const skip = evals[2];
+    const good_passed = evals[0].passed();
+    const drop1_rejected_by_gate3 = (evals[1].gate1.passed and evals[1].gate2.passed and !evals[1].gate3.passed and evals[1].gate3.consensus_failed > 0);
+    const skip_rejected_by_stats = (!evals[2].gate1.passed and evals[2].gate1.zero_work_failures > 0);
+    const invalid_utf8_rejected = (!evals[3].gate1.passed and evals[3].gate1.invalid_utf8_failures > 0);
+    const nul_c0_rejected = (!evals[4].gate1.passed and evals[4].gate1.control_char_failures > 0);
+    const fffd_matching_rejected = (!evals[5].gate3.passed and evals[5].gate3.ufffd_regressions > 0);
+    const fused_ws_rejected = (!evals[6].gate3.passed and evals[6].gate3.word_boundary_failures > 0);
+    const split_garbage_rejected = (!evals[7].gate3.passed and evals[7].gate3.split_garbage_failures > 0);
+    const bad_md_json_span_rejected = (!evals[8].passed() and evals[8].markdown_failures > 0 and evals[8].json_failures > 0);
 
-    const good_passed = good.passed();
-    const drop1_rejected_by_gate3 = (drop1.gate1.passed and drop1.gate2.passed and !drop1.gate3.passed and drop1.gate3.consensus_failed > 0);
-    const skip_rejected_by_stats = (!skip.gate1.passed and skip.gate1.zero_work_failures > 0);
-
-    const all_ok = good_passed and drop1_rejected_by_gate3 and skip_rejected_by_stats;
+    const all_ok = good_passed and
+        drop1_rejected_by_gate3 and
+        skip_rejected_by_stats and
+        invalid_utf8_rejected and
+        nul_c0_rejected and
+        fffd_matching_rejected and
+        fused_ws_rejected and
+        split_garbage_rejected and
+        bad_md_json_span_rejected;
 
     if (stdout) |w| {
         try w.print(
-            "self-check assertions: good_passed={} drop1_rejected_by_gate3={} skip_rejected_by_stats={} overall={s}\n",
+            "self-check assertions: good={} drop1={} skip={} invalid_utf8={} nul_c0={} fffd_match={} fused_ws={} split_garbage={} bad_md_json_span={} overall={s}\n",
             .{
                 good_passed,
                 drop1_rejected_by_gate3,
                 skip_rejected_by_stats,
+                invalid_utf8_rejected,
+                nul_c0_rejected,
+                fffd_matching_rejected,
+                fused_ws_rejected,
+                split_garbage_rejected,
+                bad_md_json_span_rejected,
                 if (all_ok) "PASS" else "FAIL",
             },
         );
@@ -901,7 +1146,40 @@ pub fn runSelfCheckCore(gpa: std.mem.Allocator, io: Io, runs: usize, stdout: ?*I
         .good_passed = good_passed,
         .drop1_rejected_by_gate3 = drop1_rejected_by_gate3,
         .skip_rejected_by_stats = skip_rejected_by_stats,
+        .invalid_utf8_rejected = invalid_utf8_rejected,
+        .nul_c0_rejected = nul_c0_rejected,
+        .fffd_matching_rejected = fffd_matching_rejected,
+        .fused_ws_rejected = fused_ws_rejected,
+        .split_garbage_rejected = split_garbage_rejected,
+        .bad_md_json_span_rejected = bad_md_json_span_rejected,
     };
+}
+
+const BaselineScoreRecord = struct {
+    rel_path: []const u8,
+    cp_f1: f64,
+};
+
+fn loadBaselineScoresMap(
+    gpa: std.mem.Allocator,
+    io: Io,
+    path: []const u8,
+    arena: std.mem.Allocator,
+) !std.StringHashMapUnmanaged(f64) {
+    var map: std.StringHashMapUnmanaged(f64) = .empty;
+    errdefer map.deinit(gpa);
+
+    const content = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 * 1024 * 1024));
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0) continue;
+        const parsed = try std.json.parseFromSliceLeaky(BaselineScoreRecord, arena, line, .{
+            .ignore_unknown_fields = true,
+        });
+        try map.put(gpa, parsed.rel_path, parsed.cp_f1);
+    }
+    return map;
 }
 
 fn loadOracleMap(
@@ -965,6 +1243,7 @@ fn runBenchCmd(
     var mem_budget: usize = DEFAULT_MEM_BUDGET;
     var engine_name: []const u8 = "skive";
     var baseline_name: ?[]const u8 = null;
+    var baseline_scores_path: ?[]const u8 = null;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -993,6 +1272,9 @@ fn runBenchCmd(
         } else if (std.mem.eql(u8, arg, "--baseline") and i + 1 < args.len) {
             i += 1;
             baseline_name = args[i];
+        } else if (std.mem.eql(u8, arg, "--baseline-scores") and i + 1 < args.len) {
+            i += 1;
+            baseline_scores_path = args[i];
         }
     }
 
@@ -1044,19 +1326,29 @@ fn runBenchCmd(
     var oracle_map = try loadOracleMap(gpa, io, opath, a_alloc);
     defer oracle_map.deinit(gpa);
 
+    var baseline_scores_map: std.StringHashMapUnmanaged(f64) = if (baseline_scores_path) |bspath|
+        try loadBaselineScoresMap(gpa, io, bspath, a_alloc)
+    else
+        .empty;
+    defer baseline_scores_map.deinit(gpa);
+
     var docs = try a_alloc.alloc(LoadedDoc, entries.len);
     for (entries, 0..) |entry, idx| {
         const ora = oracle_map.get(entry.rel_path) orelse {
             try stdout.print("error: oracle '{s}' missing record for '{s}'\n", .{ opath, entry.rel_path });
             return 2;
         };
+        if (!std.mem.eql(u8, ora.sha256, entry.sha256)) {
+            try stdout.print("error: oracle SHA-256 mismatch for '{s}' (manifest={s} oracle={s})\n", .{ entry.rel_path, entry.sha256, ora.sha256 });
+            return 2;
+        }
         const full_path = try std.fs.path.join(a_alloc, &.{ cdir, entry.rel_path });
         const pdf_bytes = try cwd.readFileAlloc(io, full_path, a_alloc, .limited(256 * 1024 * 1024));
 
         const expect_valid = computeExpectedValid(ora);
         const oracle_pages = if (expect_valid) ora.oracle_pages else 0;
         const oracle_non_ws = if (expect_valid) computeOracleNonWsChars(ora) else 0;
-        const has_oracle_text = ora.pdftotext_ok and ora.mutool_ok;
+        const has_oracle_text = ora.pdftotext_ok or ora.mutool_ok;
 
         docs[idx] = .{
             .rel_path = entry.rel_path,
@@ -1067,7 +1359,10 @@ fn runBenchCmd(
             .oracle_non_ws_chars = oracle_non_ws,
             .pdftotext_text = ora.pdftotext_norm_text,
             .mutool_text = ora.mutool_norm_text,
+            .pdftotext_ok = ora.pdftotext_ok,
+            .mutool_ok = ora.mutool_ok,
             .has_oracle_text = has_oracle_text,
+            .baseline_cp_f1 = baseline_scores_map.get(entry.rel_path),
         };
     }
 
@@ -1093,7 +1388,7 @@ fn printUsage(stdout: *Io.Writer) !void {
         \\Usage:
         \\  skive-bench self-check [--runs <N>]
         \\  skive-bench oracle-baseline --manifest <tsv> --corpus-dir <dir> [--out <jsonl>] [--timeout-ms <ms>] [--limit <N>]
-        \\  skive-bench run --manifest <tsv> --corpus-dir <dir> --oracle <jsonl> [--runs <N>=5] [--threads <T>] [--mem-budget <bytes>] [--engine <name>] [--baseline <name>]
+        \\  skive-bench run --manifest <tsv> --corpus-dir <dir> --oracle <jsonl> [--baseline-scores <jsonl>] [--runs <N>=5] [--threads <T>] [--mem-budget <bytes>] [--engine <name>] [--baseline <name>]
         \\
     , .{});
 }
@@ -1222,11 +1517,17 @@ test "OracleRecord JSONL round-trips cleanly" {
     try std.testing.expectEqualStrings(orig.pdftotext_norm_text, parsed.value.pdftotext_norm_text);
 }
 
-test "self-check proves 1-char drop fails Gate 3 and skip dummy fails SkiveBenchStats" {
+test "self-check proves all 8 poison-pill dummy engines are mechanically rejected" {
     const report = try runSelfCheckCore(std.testing.allocator, std.testing.io, 3, null);
     try std.testing.expect(report.good_passed);
     try std.testing.expect(report.drop1_rejected_by_gate3);
     try std.testing.expect(report.skip_rejected_by_stats);
+    try std.testing.expect(report.invalid_utf8_rejected);
+    try std.testing.expect(report.nul_c0_rejected);
+    try std.testing.expect(report.fffd_matching_rejected);
+    try std.testing.expect(report.fused_ws_rejected);
+    try std.testing.expect(report.split_garbage_rejected);
+    try std.testing.expect(report.bad_md_json_span_rejected);
     try std.testing.expect(report.all_ok);
 }
 

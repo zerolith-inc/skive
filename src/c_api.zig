@@ -38,7 +38,7 @@ fn mapErrorCode(err: anyerror) abi.SkiveErrorCode {
     return switch (err) {
         error.Encrypted, error.InvalidPassword => .encrypted,
         error.UnsupportedEncryption, error.UnsupportedFilter => .unsupported_feature,
-        error.OutOfMemory, error.MemoryBudgetExceeded, error.StreamTooLarge, error.TooManyObjects => .memory_budget_exceeded,
+        error.OutOfMemory, error.MemoryBudgetExceeded, error.StreamTooLarge, error.StreamTooLong, error.TooManyObjects => .memory_budget_exceeded,
         error.MissingHeader,
         error.InvalidVersion,
         error.InvalidXRef,
@@ -63,9 +63,10 @@ fn mapErrorCode(err: anyerror) abi.SkiveErrorCode {
     };
 }
 
-fn resolveExtractOptions(options: ?*const SkiveExtractOptions) ?skive.ExtractOptions {
+fn resolveExtractOptions(options: ?*const SkiveExtractOptions, allow_no_spans: bool) ?skive.ExtractOptions {
     const raw = if (options) |o| o.* else SkiveExtractOptions{};
     if ((raw.flags & ~valid_extract_flags_mask) != 0) return null;
+    if (!allow_no_spans and (raw.flags & SKIVE_EXTRACT_FLAG_NO_SPANS) != 0) return null;
     return .{
         .threads = if (raw.threads == 0) 1 else raw.threads,
         .mem_budget_bytes = raw.mem_budget_bytes,
@@ -115,7 +116,7 @@ pub export fn skive_extract_utf8_with_options(
     if (out_len) |ol| ol.* = 0;
 
     const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
-    const opts = resolveExtractOptions(options) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    const opts = resolveExtractOptions(options, false) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
     if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
 
     const gpa = backingAllocator();
@@ -157,7 +158,7 @@ pub export fn skive_extract_markdown_with_options(
     if (out_len) |ol| ol.* = 0;
 
     const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
-    const opts = resolveExtractOptions(options) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    const opts = resolveExtractOptions(options, false) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
     if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
 
     const gpa = backingAllocator();
@@ -199,7 +200,7 @@ pub export fn skive_extract_json_with_options(
     if (out_len) |ol| ol.* = 0;
 
     const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
-    const opts = resolveExtractOptions(options) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    const opts = resolveExtractOptions(options, true) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
     if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
 
     const gpa = backingAllocator();
@@ -277,10 +278,88 @@ fn extractUtf8Slice1(
     return @intFromEnum(abi.SkiveErrorCode.ok);
 }
 
+fn extractMarkdownSlice1(
+    pdf_ptr: ?[*]const u8,
+    pdf_len: usize,
+    threads: u32,
+    mem_budget_bytes: usize,
+    out_buf: ?*abi.SkiveOutBuf,
+    out_stats: ?*abi.SkiveBenchStats,
+) callconv(.c) i32 {
+    if (out_stats) |stats| {
+        stats.* = .{};
+    }
+
+    const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+
+    const gpa = backingAllocator();
+    const source = skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]);
+    const effective_budget = if (mem_budget_bytes == 0)
+        skive.BudgetAllocator.default_wasm_limit
+    else
+        mem_budget_bytes;
+
+    const md = skive.extractMarkdownText(gpa, source, .{
+        .threads = if (threads == 0) 1 else threads,
+        .mem_budget_bytes = effective_budget,
+    }) catch |err| {
+        return @intFromEnum(mapErrorCode(err));
+    };
+    defer if (md.len > 0) gpa.free(md);
+
+    if (out_buf) |buf| {
+        const write_rc = buf.writeSlice(md);
+        if (write_rc != .ok) return @intFromEnum(write_rc);
+    }
+
+    return @intFromEnum(abi.SkiveErrorCode.ok);
+}
+
+fn extractJsonSlice1(
+    pdf_ptr: ?[*]const u8,
+    pdf_len: usize,
+    threads: u32,
+    mem_budget_bytes: usize,
+    out_buf: ?*abi.SkiveOutBuf,
+    out_stats: ?*abi.SkiveBenchStats,
+) callconv(.c) i32 {
+    if (out_stats) |stats| {
+        stats.* = .{};
+    }
+
+    const bytes_ptr = pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg);
+    if (pdf_len == 0) return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
+
+    const gpa = backingAllocator();
+    const source = skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]);
+    const effective_budget = if (mem_budget_bytes == 0)
+        skive.BudgetAllocator.default_wasm_limit
+    else
+        mem_budget_bytes;
+
+    const json = skive.extractJson(gpa, source, .{
+        .threads = if (threads == 0) 1 else threads,
+        .mem_budget_bytes = effective_budget,
+    }) catch |err| {
+        return @intFromEnum(mapErrorCode(err));
+    };
+    defer if (json.len > 0) gpa.free(json);
+
+    if (out_buf) |buf| {
+        const write_rc = buf.writeSlice(json);
+        if (write_rc != .ok) return @intFromEnum(write_rc);
+    }
+
+    return @intFromEnum(abi.SkiveErrorCode.ok);
+}
+
 const slice1_vtable = abi.SkiveEngineVTable{
     .abi_version = abi.ABI_VERSION,
     .name = "skive-slice1",
     .extract_utf8 = extractUtf8Slice1,
+    .extract_markdown = extractMarkdownSlice1,
+    .extract_json = extractJsonSlice1,
 };
 
 /// Exposes the engine VTable over C-ABI for `skive-bench` and external callers.
@@ -376,6 +455,7 @@ test "C-ABI alloc exports extract utf8, markdown, and json without leaks" {
 
 test "C-ABI maps TooManyObjects to memory_budget_exceeded and enforces mem_budget_bytes" {
     try std.testing.expectEqual(abi.SkiveErrorCode.memory_budget_exceeded, mapErrorCode(error.TooManyObjects));
+    try std.testing.expectEqual(abi.SkiveErrorCode.memory_budget_exceeded, mapErrorCode(error.StreamTooLong));
 
     const minimal_pdf =
         \\%PDF-1.7
@@ -536,5 +616,16 @@ test "C-ABI with_options supports born_digital_only, no_spans, null defaults, an
     try std.testing.expectEqual(
         @intFromEnum(abi.SkiveErrorCode.invalid_arg),
         skive_extract_utf8_with_options(minimal_pdf.ptr, minimal_pdf.len, &opts_bad, &ptr_bd_u8, &len_bd_u8),
+    );
+
+    // 5. SKIVE_EXTRACT_FLAG_NO_SPANS is rejected on non-JSON calls (`utf8` and `markdown`).
+    const opts_ns_only = SkiveExtractOptions{ .threads = 1, .flags = SKIVE_EXTRACT_FLAG_NO_SPANS, .mem_budget_bytes = 0 };
+    try std.testing.expectEqual(
+        @intFromEnum(abi.SkiveErrorCode.invalid_arg),
+        skive_extract_utf8_with_options(minimal_pdf.ptr, minimal_pdf.len, &opts_ns_only, &ptr_bd_u8, &len_bd_u8),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.SkiveErrorCode.invalid_arg),
+        skive_extract_markdown_with_options(minimal_pdf.ptr, minimal_pdf.len, &opts_ns_only, &ptr_bd_md, &len_bd_md),
     );
 }

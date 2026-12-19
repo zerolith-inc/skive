@@ -1421,7 +1421,8 @@ def run_combinator_suite(
                 if not tok.startswith("OBJSTM_EVICT_TOK_"):
                     assert tok in pt_txt or tok in mt_txt, f"reference tools missing {tok!r} in {cid}"
                 else:
-                    assert tok in mt_txt, f"mutool missing ActualText {tok!r} in {cid}"
+                    if mutool_version_at_least(1, 24):
+                        assert tok in mt_txt, f"mutool missing ActualText {tok!r} in {cid}"
 
                 if tok not in ext_txt:
                     failures.append(CheckFailure("Combinator", cid, f"missing/corrupted token {tok!r} in skive extract"))
@@ -1490,6 +1491,198 @@ def generate_lean_vectors_fallback(repo_root: Path, out_dir: Path) -> None:
         (out_dir / f"{name}.json").write_text(res.stdout, encoding="utf-8")
 
 
+
+def mutool_version_at_least(major: int, minor: int) -> bool:
+    import re
+    try:
+        res = run_cmd(["mutool", "-v"], timeout=5.0)
+        text = (res.stdout + res.stderr).decode("utf-8", "replace")
+        m = re.search(r"(\d+)\.(\d+)", text)
+        if not m:
+            return False
+        return (int(m.group(1)), int(m.group(2))) >= (major, minor)
+    except Exception:
+        return False
+
+
+def _validate_skive_safe_utf8_no_c0(skive_bin: str, pdf_path: Path) -> Tuple[bool, str, str]:
+    """Runs skive extract/markdown/json and asserts strict UTF-8 and zero NUL/disallowed C0."""
+    res_ext = run_cmd([skive_bin, "extract", str(pdf_path)])
+    if res_ext.returncode != 0:
+        return False, "", f"extract exit {res_ext.returncode}"
+    res_md = run_cmd([skive_bin, "markdown", str(pdf_path)])
+    if res_md.returncode != 0:
+        return False, "", f"markdown exit {res_md.returncode}"
+    res_js = run_cmd([skive_bin, "json", str(pdf_path)])
+    if res_js.returncode != 0:
+        return False, "", f"json exit {res_js.returncode}"
+    for label, raw in (("extract", res_ext.stdout), ("markdown", res_md.stdout), ("json", res_js.stdout)):
+        try:
+            raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            return False, "", f"{label} invalid UTF-8: {exc}"
+        for b in raw:
+            if b < 0x20 and b not in (0x09, 0x0A, 0x0C, 0x0D):
+                return False, "", f"{label} leaked C0 byte 0x{b:02x}"
+    try:
+        json.loads(res_js.stdout.decode("utf-8"))
+    except Exception as exc:
+        return False, "", f"json parse failed: {exc}"
+    return True, res_ext.stdout.decode("utf-8"), ""
+
+
+def _build_simple_pdf(stream_bytes: bytes, page_extra: str = "", font_dict: Optional[bytes] = None, extra_objs: Optional[dict] = None) -> bytes:
+    if font_dict is None:
+        font_dict = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >>",
+        3: f"<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page_extra} >>".encode("ascii"),
+        4: make_stream_obj(stream_bytes),
+        5: font_dict,
+    }
+    if extra_objs:
+        objs.update(extra_objs)
+    return assemble_standard_xref_pdf(objs, root_num=1)
+
+
+def run_encoding_and_edge_regression_suite(skive_bin: str, workdir: Path) -> Tuple[int, List[CheckFailure]]:
+    failures: List[CheckFailure] = []
+    ran = 0
+
+    def check_case(cid: str, pdf_bytes: bytes, expect_token: Optional[str] = None, allow_classified_err: bool = False) -> None:
+        nonlocal ran
+        ran += 1
+        path = workdir / f"edge_{cid}.pdf"
+        path.write_bytes(pdf_bytes)
+        if allow_classified_err:
+            res = run_cmd([skive_bin, "extract", str(path)])
+            if res.returncode < 0:
+                failures.append(CheckFailure("EdgeRegressions", cid, f"crashed with signal {-res.returncode}"))
+                return
+            if res.returncode == 0:
+                try:
+                    raw = res.stdout
+                    raw.decode("utf-8", errors="strict")
+                    if any(b < 0x20 and b not in (0x09, 0x0A, 0x0C, 0x0D) for b in raw):
+                        failures.append(CheckFailure("EdgeRegressions", cid, "leaked C0 byte"))
+                except UnicodeDecodeError as exc:
+                    failures.append(CheckFailure("EdgeRegressions", cid, f"invalid UTF-8: {exc}"))
+            return
+        ok, ext_txt, err = _validate_skive_safe_utf8_no_c0(skive_bin, path)
+        if not ok:
+            failures.append(CheckFailure("EdgeRegressions", cid, err))
+            return
+        if expect_token and expect_token not in ext_txt:
+            failures.append(CheckFailure("EdgeRegressions", cid, f"expected token {expect_token!r}, got {ext_txt!r}"))
+
+    # 1. Un-counter-rotated /Rotate 90, 180, 270
+    for deg in (90, 180, 270):
+        check_case(f"rotate_{deg}", _build_simple_pdf(b"BT /F1 12 Tf 72 720 Td (Rotated) Tj ET", page_extra=f"/Rotate {deg}"), "Rotated")
+
+    # 2. Rotated Tm
+    check_case("rotated_tm", _build_simple_pdf(b"BT /F1 12 Tf 0 1 -1 0 300 400 Tm (VertTm) Tj ET"), "VertTm")
+
+    # 3. Negative font size -12 Tf
+    check_case("neg_font_size", _build_simple_pdf(b"BT /F1 -12 Tf 72 720 Td (NegTf) Tj ET"), "NegTf")
+
+    # 4. UTF-8 BOM /ActualText (valid and malformed bytes)
+    utf8_bom_ok = b"\xef\xbb\xbf" + "HelloUTF8".encode("utf-8")
+    check_case("utf8_bom_valid", _build_simple_pdf(b"/Span << /ActualText <" + utf8_bom_ok.hex().encode() + b"> >> BDC BT /F1 12 Tf 72 720 Td (X) Tj ET EMC"), "HelloUTF8")
+    utf8_bom_bad = b"\xef\xbb\xbfA\xff\xfeB"
+    check_case("utf8_bom_malformed", _build_simple_pdf(b"/Span << /ActualText <" + utf8_bom_bad.hex().encode() + b"> >> BDC BT /F1 12 Tf 72 720 Td (X) Tj ET EMC"))
+
+    # 5. UTF-16BE /ActualText
+    u16be = b"\xfe\xff" + "BE日本語".encode("utf-16-be")
+    check_case("utf16be_actualtext", _build_simple_pdf(b"/Span << /ActualText <" + u16be.hex().encode() + b"> >> BDC BT /F1 12 Tf 72 720 Td (X) Tj ET EMC"), "BE日本語")
+
+    # 6. UTF-16LE /ActualText
+    u16le = b"\xff\xfe" + "LEテスト".encode("utf-16-le")
+    check_case("utf16le_actualtext", _build_simple_pdf(b"/Span << /ActualText <" + u16le.hex().encode() + b"> >> BDC BT /F1 12 Tf 72 720 Td (X) Tj ET EMC"))
+
+    # 7. ISO-2022-JP /ActualText (must never leak raw ESC 0x1B)
+    iso2022 = b"\x1b$B$&$&\x1b(B"
+    check_case("iso2022jp_actualtext", _build_simple_pdf(b"/Span << /ActualText <" + iso2022.hex().encode() + b"> >> BDC BT /F1 12 Tf 72 720 Td (JP) Tj ET EMC"))
+
+    # 8. Nested /ActualText
+    check_case("nested_actualtext", _build_simple_pdf(b"/Span << /ActualText (Outer) >> BDC /Span << /ActualText (Inner) >> BDC BT /F1 12 Tf 72 720 Td (Z) Tj ET EMC EMC"))
+
+    # 9. Sparse /ParentTree MCIDs
+    sparse_objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >>",
+        3: b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /StructParents 0 >>",
+        4: make_stream_obj(b"/P << /MCID 0 >> BDC BT /F1 12 Tf 72 720 Td (Sparse) Tj ET EMC"),
+        5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        6: b"<< /Type /StructTreeRoot /ParentTree 7 0 R >>",
+        7: b"<< /Nums [0 [null null 8 0 R]] >>",
+        8: b"<< /Type /StructElem /S /P >>",
+    }
+    check_case("sparse_parenttree", assemble_standard_xref_pdf(sparse_objs, root_num=1), "Sparse")
+
+    # 10. /AP overlap
+    ap_objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >>",
+        3: b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [6 0 R] >>",
+        4: make_stream_obj(b"BT /F1 12 Tf 72 720 Td (Overlap) Tj ET"),
+        5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        6: b"<< /Type /Annot /Subtype /Widget /Rect [70 715 150 735] /AP << /N 7 0 R >> >>",
+        7: make_stream_obj(b"BT /F1 12 Tf 0 0 Td (Overlap) Tj ET", "/Type /XObject /Subtype /Form /BBox [0 0 80 20] /Resources << /Font << /F1 5 0 R >> >>"),
+    }
+    check_case("ap_overlap", assemble_standard_xref_pdf(ap_objs, root_num=1), "Overlap")
+
+    # 11. TrueType without /Widths
+    tt_font = b"<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding >>"
+    check_case("truetype_no_widths", _build_simple_pdf(b"BT /F1 12 Tf 72 720 Td (NoWidths) Tj ET", font_dict=tt_font), "NoWidths")
+
+    # 12. Tz < 100
+    check_case("tz_50", _build_simple_pdf(b"BT /F1 12 Tf 50 Tz 72 720 Td (ScaledTz) Tj ET"), "ScaledTz")
+
+    # 13. 1-byte CID Tw
+    cid_cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"1 begincodespacerange <00> <FF> endcodespacerange\n"
+        b"2 beginbfchar <20> <0020> <41> <0041> endbfchar\n"
+        b"endcmap\n"
+    )
+    cid_font = b"<< /Type /Font /Subtype /Type0 /BaseFont /OneByteCID /Encoding /Identity-H /ToUnicode 6 0 R /DescendantFonts [7 0 R] >>"
+    check_case(
+        "one_byte_cid_tw",
+        _build_simple_pdf(
+            b"BT /F1 12 Tf 5 Tw 72 720 Td <412041> Tj ET",
+            font_dict=cid_font,
+            extra_objs={6: make_stream_obj(cid_cmap), 7: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /OneByteCID >>"},
+        ),
+    )
+
+    # 14. Combining marks via /ToUnicode
+    comb_cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"1 begincodespacerange <00> <FF> endcodespacerange\n"
+        b"2 beginbfchar <41> <0065> <42> <0301> endbfchar\n"
+        b"endcmap\n"
+    )
+    comb_font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Custom /ToUnicode 6 0 R >>"
+    check_case("combining_marks", _build_simple_pdf(b"BT /F1 12 Tf 72 720 Td <4142> Tj ET", font_dict=comb_font, extra_objs={6: make_stream_obj(comb_cmap)}))
+
+    # 15. 17-step /Filter chain (must reject cleanly or handle without crash/C0/invalid UTF-8)
+    data = b"BT /F1 12 Tf 72 720 Td (Chain17) Tj ET"
+    for _ in range(17):
+        data = zlib.compress(data)
+    filters = " ".join(["/FlateDecode"] * 17)
+    chain_objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >>",
+        3: b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        4: make_stream_obj(data, f"/Filter [{filters}]"),
+        5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    }
+    check_case("filter_chain_17", assemble_standard_xref_pdf(chain_objs, root_num=1), allow_classified_err=True)
+
+    return ran, failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Structured PDF differential property tester for skive.")
     parser.add_argument("--skive", default="./zig-out/bin/skive", help="Path to skive CLI binary")
@@ -1529,6 +1722,7 @@ def main() -> int:
             ("Lean/CryptoParams", lambda: run_lean_crypto_suite(str(skive_path), vec_dir, tmpdir)),
             ("Lean/GroundedSpan", lambda: run_lean_grounded_span_suite(str(skive_path), vec_dir, tmpdir)),
             ("Combinator", lambda: run_combinator_suite(str(skive_path), args.cases, args.seed, tmpdir)),
+            ("EdgeRegressions", lambda: run_encoding_and_edge_regression_suite(str(skive_path), tmpdir)),
         ]
 
         print(f"[diff-prop-test] skive={skive_path} cases={args.cases} seed={args.seed}")

@@ -69,6 +69,8 @@ pub const SkiveEngineVTable = extern struct {
     abi_version: u32 = ABI_VERSION,
     name: [*:0]const u8,
     extract_utf8: ExtractUtf8Fn,
+    extract_markdown: ?ExtractUtf8Fn = null,
+    extract_json: ?ExtractUtf8Fn = null,
 };
 
 /// Reusable Zig ArrayList adapter for `SkiveOutBuf`.

@@ -49,6 +49,14 @@ inline fn isOptionFlag(arg: []const u8) bool {
     return arg.len > 1 and arg[0] == '-';
 }
 
+fn parseStrictUint(comptime T: type, s: []const u8) ?T {
+    if (s.len == 0) return null;
+    for (s) |c| {
+        if (c < '0' or c > '9') return null;
+    }
+    return std.fmt.parseInt(T, s, 10) catch null;
+}
+
 fn parseArgs(args: []const []const u8) ParsedCli {
     if (args.len < 2) return .{ .usage_error = "error: missing command or <pdf> path\n" };
     const cmd = args[1];
@@ -58,18 +66,23 @@ fn parseArgs(args: []const []const u8) ParsedCli {
     if (std.mem.eql(u8, cmd, "info")) {
         var mem_budget_bytes: usize = 0;
         var path: ?[]const u8 = null;
+        var end_of_options = false;
         var i: usize = 2;
         while (i < args.len) : (i += 1) {
-            if (std.mem.eql(u8, args[i], "--mem-budget")) {
+            if (!end_of_options and std.mem.eql(u8, args[i], "--")) {
+                end_of_options = true;
+                continue;
+            }
+            if (!end_of_options and std.mem.eql(u8, args[i], "--mem-budget")) {
                 if (i + 1 >= args.len) {
                     return .{ .usage_error = "error: --mem-budget requires a non-negative integer\n" };
                 }
                 i += 1;
-                const parsed = std.fmt.parseInt(usize, args[i], 10) catch {
+                const parsed = parseStrictUint(usize, args[i]) orelse {
                     return .{ .usage_error = "error: invalid --mem-budget value\n" };
                 };
                 mem_budget_bytes = parsed;
-            } else if (isOptionFlag(args[i])) {
+            } else if (!end_of_options and isOptionFlag(args[i])) {
                 return .{ .usage_error = "error: unknown option\n" };
             } else if (path == null) {
                 path = args[i];
@@ -99,37 +112,42 @@ fn parseArgs(args: []const []const u8) ParsedCli {
         var born_digital_only = false;
         var include_spans = true;
         var path: ?[]const u8 = null;
+        var end_of_options = false;
         var i: usize = 2;
         while (i < args.len) : (i += 1) {
-            if (std.mem.eql(u8, args[i], "--threads")) {
+            if (!end_of_options and std.mem.eql(u8, args[i], "--")) {
+                end_of_options = true;
+                continue;
+            }
+            if (!end_of_options and std.mem.eql(u8, args[i], "--threads")) {
                 if (i + 1 >= args.len) {
                     return .{ .usage_error = "error: --threads requires a positive integer\n" };
                 }
                 i += 1;
-                const parsed = std.fmt.parseInt(u32, args[i], 10) catch {
+                const parsed = parseStrictUint(u32, args[i]) orelse {
                     return .{ .usage_error = "error: invalid --threads value\n" };
                 };
                 if (parsed == 0) {
                     return .{ .usage_error = "error: --threads must be >= 1\n" };
                 }
                 threads = parsed;
-            } else if (std.mem.eql(u8, args[i], "--mem-budget")) {
+            } else if (!end_of_options and std.mem.eql(u8, args[i], "--mem-budget")) {
                 if (i + 1 >= args.len) {
                     return .{ .usage_error = "error: --mem-budget requires a non-negative integer\n" };
                 }
                 i += 1;
-                const parsed = std.fmt.parseInt(usize, args[i], 10) catch {
+                const parsed = parseStrictUint(usize, args[i]) orelse {
                     return .{ .usage_error = "error: invalid --mem-budget value\n" };
                 };
                 mem_budget_bytes = parsed;
-            } else if (std.mem.eql(u8, args[i], "--born-digital-only")) {
+            } else if (!end_of_options and std.mem.eql(u8, args[i], "--born-digital-only")) {
                 born_digital_only = true;
-            } else if (std.mem.eql(u8, args[i], "--no-spans")) {
+            } else if (!end_of_options and std.mem.eql(u8, args[i], "--no-spans")) {
                 if (ec != .json) {
                     return .{ .usage_error = "error: --no-spans is only supported for the json command\n" };
                 }
                 include_spans = false;
-            } else if (isOptionFlag(args[i])) {
+            } else if (!end_of_options and isOptionFlag(args[i])) {
                 return .{ .usage_error = "error: unknown option\n" };
             } else if (path == null) {
                 path = args[i];
@@ -148,6 +166,11 @@ fn parseArgs(args: []const []const u8) ParsedCli {
         } };
     }
 
+    if (std.mem.eql(u8, cmd, "--")) {
+        if (args.len < 3) return .{ .usage_error = "error: missing <pdf> path\n" };
+        if (args.len > 3) return .{ .usage_error = "error: unexpected extra argument\n" };
+        return .{ .info = .{ .path = args[2] } };
+    }
     if (isOptionFlag(cmd)) {
         return .{ .usage_error = "error: unknown option\n" };
     }
@@ -187,6 +210,7 @@ pub fn classifyCliError(err: anyerror) ClassifiedError {
         error.ObjectNotFoundInObjStm,
         error.InvalidPdf,
         error.CorruptStream,
+        error.InvalidCiphertext,
         error.InvalidDecodeParms,
         error.UnexpectedEof,
         error.UnexpectedToken,
@@ -720,5 +744,38 @@ test "loadInput handles 0-byte and regular files via mmap without heap copy" {
         try std.testing.expect(hello_in.isMapped());
         // Full 64-byte extractor budget preserved because mmap uses 0 heap bytes!
         try std.testing.expectEqual(@as(usize, 64), hello_in.extractor_budget_bytes);
+    }
+}
+
+test "parseArgs supports '--' end-of-options and rejects leading '+' in numeric flags" {
+    const plus_threads = [_][]const u8{ "skive", "extract", "--threads", "+4", "doc.pdf" };
+    try std.testing.expect(parseArgs(&plus_threads) == .usage_error);
+
+    const plus_budget_extract = [_][]const u8{ "skive", "extract", "--mem-budget", "+64", "doc.pdf" };
+    try std.testing.expect(parseArgs(&plus_budget_extract) == .usage_error);
+
+    const plus_budget_info = [_][]const u8{ "skive", "info", "--mem-budget", "+64", "doc.pdf" };
+    try std.testing.expect(parseArgs(&plus_budget_info) == .usage_error);
+
+    const dash_info = [_][]const u8{ "skive", "info", "--", "-leading.pdf" };
+    switch (parseArgs(&dash_info)) {
+        .info => |req| try std.testing.expectEqualStrings("-leading.pdf", req.path),
+        else => return error.TestUnexpectedResult,
+    }
+
+    const dash_extract = [_][]const u8{ "skive", "extract", "--threads", "2", "--", "-leading.pdf" };
+    switch (parseArgs(&dash_extract)) {
+        .extract => |req| {
+            try std.testing.expectEqual(ExtractCmd.extract, req.cmd);
+            try std.testing.expectEqual(@as(u32, 2), req.threads);
+            try std.testing.expectEqualStrings("-leading.pdf", req.path);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const dash_bare = [_][]const u8{ "skive", "--", "-leading.pdf" };
+    switch (parseArgs(&dash_bare)) {
+        .info => |req| try std.testing.expectEqualStrings("-leading.pdf", req.path),
+        else => return error.TestUnexpectedResult,
     }
 }

@@ -66,10 +66,8 @@ pub fn decode85(
         if (isPdfWhitespace(b)) continue;
 
         if (b == '~') {
-            // Skip any whitespace before '>' of EOD marker '~>'.
-            var j = i + 1;
-            while (j < input.len and isPdfWhitespace(input[j])) : (j += 1) {}
-            if (j >= input.len or input[j] != '>') return error.CorruptStream;
+            // ISO 32000-1 §7.4.3: EOD marker is the contiguous two-byte sequence '~>'.
+            if (i + 1 >= input.len or input[i + 1] != '>') return error.CorruptStream;
             break;
         }
 
@@ -116,4 +114,12 @@ inline fn computeBase85Value(group: [5]u8) u64 {
         acc = acc * 85 + @as(u64, digit);
     }
     return acc;
+}
+
+test "decode85 requires contiguous ~> EOD marker" {
+    const gpa = std.testing.allocator;
+    try std.testing.expectError(error.CorruptStream, decode85(gpa, "9jqo^~ >", 1024));
+    try std.testing.expectError(error.CorruptStream, decode85(gpa, "9jqo^~\n>", 1024));
+    try std.testing.expectError(error.CorruptStream, decode85(gpa, "9jqo^~x", 1024));
+    try std.testing.expectError(error.CorruptStream, decode85(gpa, "9jqo^~", 1024));
 }

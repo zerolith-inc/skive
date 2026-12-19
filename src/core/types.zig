@@ -1209,6 +1209,7 @@ pub const ObjStmCache = struct {
     pub const max_bytes: usize = 8 * 1024 * 1024;
 
     slots: [num_slots]CachedObjStm = [_]CachedObjStm{.{}} ** num_slots,
+    oversized: CachedObjStm = .{},
     byte_limit: usize = max_bytes,
     total_bytes: usize = 0,
     tick: u64 = 0,
@@ -1224,6 +1225,7 @@ pub const ObjStmCache = struct {
         for (&self.slots) |*slot| {
             slot.clear(allocator);
         }
+        self.oversized.clear(allocator);
         self.total_bytes = 0;
     }
 
@@ -1249,10 +1251,29 @@ pub const ObjStmCache = struct {
         data: []u8,
         entries: []ObjStmEntry,
     ) *const CachedObjStm {
-        const incoming_bytes = data.len + entries.len * @sizeOf(ObjStmEntry);
+        const entries_bytes = std.math.mul(usize, entries.len, @sizeOf(ObjStmEntry)) catch null;
+        const incoming_opt = if (entries_bytes) |eb| std.math.add(usize, data.len, eb) catch null else null;
 
-        // Enforce byte cap by evicting LRU slots while total_bytes + incoming_bytes > byte_limit.
-        while (self.total_bytes + incoming_bytes > self.byte_limit) {
+        // Skip LRU insertion if incoming entry overflows usize or exceeds byte_limit.
+        // Hold it in the uncached transient `oversized` slot so caller ownership stays leak-free and
+        // `self.total_bytes <= self.byte_limit` holds as a hard invariant.
+        if (incoming_opt == null or incoming_opt.? > self.byte_limit) {
+            self.oversized.clear(allocator);
+            self.tick += 1;
+            self.oversized = .{
+                .objstm_num = objstm_num,
+                .first = first,
+                .data = data,
+                .entries = entries,
+                .last_used = self.tick,
+            };
+            self.misses += 1;
+            return &self.oversized;
+        }
+        const incoming_bytes = incoming_opt.?;
+
+        // Enforce byte cap using overflow-free subtraction.
+        while (self.total_bytes > self.byte_limit - incoming_bytes) {
             var lru_idx: ?usize = null;
             var min_t: u64 = std.math.maxInt(u64);
             for (self.slots, 0..) |slot, i| {
@@ -1340,6 +1361,7 @@ pub const PageScratch = struct {
     pub fn reset(self: *PageScratch) void {
         _ = self.arena.reset(.{ .retain_with_limit = self.retain_limit });
         self.local_names.clearRetainingCapacity();
+        self.objstm_cache.oversized.clear(self.backing_allocator);
     }
 };
 
@@ -1584,4 +1606,26 @@ test "PageScratch resets arena while retaining ObjStm mini-LRU" {
     try std.testing.expectEqual(NameId.EFF, NameId.fromStatic("EFF").?);
     try std.testing.expectEqual(NameId.Standard, NameId.fromStatic("Standard").?);
     try std.testing.expectEqual(NameId.StdCF, NameId.fromStatic("StdCF").?);
+}
+
+test "ObjStmCache.insert skips LRU insertion for oversized entries and preserves byte_limit invariant" {
+    var cache = ObjStmCache{ .byte_limit = 128 };
+    defer cache.deinit(std.testing.allocator);
+
+    const small_data = try std.testing.allocator.alloc(u8, 32);
+    const small_entries = try std.testing.allocator.alloc(ObjStmEntry, 1);
+    small_entries[0] = .{ .obj_num = ObjNum.fromInt(10), .rel_offset = 0 };
+    _ = cache.insert(std.testing.allocator, ObjNum.fromInt(1), 0, small_data, small_entries);
+    try std.testing.expect(cache.total_bytes <= cache.byte_limit);
+    try std.testing.expect(cache.lookup(ObjNum.fromInt(1)) != null);
+
+    // Oversized entry (> byte_limit) must not be cached in LRU, must not evict obj 1, and must preserve total_bytes <= byte_limit.
+    const big_data = try std.testing.allocator.alloc(u8, 256);
+    const big_entries = try std.testing.allocator.alloc(ObjStmEntry, 1);
+    big_entries[0] = .{ .obj_num = ObjNum.fromInt(20), .rel_offset = 0 };
+    _ = cache.insert(std.testing.allocator, ObjNum.fromInt(2), 0, big_data, big_entries);
+
+    try std.testing.expect(cache.total_bytes <= cache.byte_limit);
+    try std.testing.expect(cache.lookup(ObjNum.fromInt(2)) == null);
+    try std.testing.expect(cache.lookup(ObjNum.fromInt(1)) != null);
 }

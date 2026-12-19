@@ -38,7 +38,18 @@ pub fn build(b: *std.Build) void {
             .{ .name = "skive_abi", .module = abi_mod },
         },
     });
-    oracle_mod.linkSystemLibrary("libutf8proc", .{});
+    // `libutf8proc.pc` is provided under Nix/pkg-config, while minimal systems without
+    // pkg-config only expose `libutf8proc.so` (`-lutf8proc`).
+    var pc_code: u8 = 1;
+    const has_utf8proc_pc = if (b.runAllowFail(&.{ "pkg-config", "--exists", "libutf8proc" }, &pc_code, .ignore)) |_|
+        pc_code == 0
+    else |_|
+        false;
+    if (has_utf8proc_pc) {
+        oracle_mod.linkSystemLibrary("libutf8proc", .{});
+    } else {
+        oracle_mod.linkSystemLibrary("utf8proc", .{ .use_pkg_config = .no });
+    }
 
     const exe = b.addExecutable(.{
         .name = "skive",

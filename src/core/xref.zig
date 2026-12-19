@@ -504,23 +504,43 @@ fn parseXRefSection(
                             const stm_abs = std.math.add(u64, xref_base, xrefstm_off) catch null;
                             if (stm_abs) |s_abs| {
                                 if (s_abs < source.len()) {
-                                    const stm_view = try readSectionWindow(gpa, source, s_abs, 256 * 1024);
-                                    defer stm_view.deinit(gpa);
-                                    var stm_lex = Lexer.init(stm_view.bytes);
-                                    _ = parseXRefStreamObject(
-                                        gpa,
-                                        doc_arena,
-                                        names,
-                                        source,
-                                        s_abs,
-                                        section_gen,
-                                        &stm_lex,
-                                        entries,
-                                        opts,
-                                    ) catch |err| switch (err) {
-                                        error.OutOfMemory, error.MissingStreamDecoder => return err,
-                                        else => {},
-                                    };
+                                    var stm_window_size: usize = 256 * 1024;
+                                    while (true) {
+                                        const stm_view = try readSectionWindow(gpa, source, s_abs, stm_window_size);
+                                        defer stm_view.deinit(gpa);
+                                        var stm_lex = Lexer.init(stm_view.bytes);
+                                        _ = parseXRefStreamObject(
+                                            gpa,
+                                            doc_arena,
+                                            names,
+                                            source,
+                                            s_abs,
+                                            section_gen,
+                                            &stm_lex,
+                                            entries,
+                                            opts,
+                                        ) catch |err| {
+                                            switch (err) {
+                                                error.OutOfMemory,
+                                                error.MemoryBudgetExceeded,
+                                                error.MissingStreamDecoder,
+                                                => return err,
+                                                error.UnexpectedEof,
+                                                error.UnterminatedString,
+                                                error.UnterminatedHexString,
+                                                error.InvalidXRef,
+                                                => {
+                                                    if (source == .paged and stm_window_size < 16 * 1024 * 1024 and s_abs + stm_view.bytes.len < source.len()) {
+                                                        stm_window_size *= 4;
+                                                        continue;
+                                                    }
+                                                    break;
+                                                },
+                                                else => break,
+                                            }
+                                        };
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -1417,7 +1437,7 @@ fn scanBufferForObjects(
                                                     if (after_len <= buf.len) {
                                                         const probe_end = @min(buf.len, after_len + 64);
                                                         const probe_slice = buf[after_len..probe_end];
-                                                        if (std.mem.indexOf(u8, probe_slice, "endstream")) |rel| {
+                                                        if (findKeywordAtBoundary(probe_slice, 0, "endstream")) |rel| {
                                                             pos = after_len + rel + "endstream".len;
                                                             jumped = true;
                                                         } else if (findKeywordAtBoundary(probe_slice, 0, "endobj")) |rel| {
@@ -1432,21 +1452,25 @@ fn scanBufferForObjects(
                                 }
 
                                 if (!jumped) {
-                                    const es_opt = std.mem.indexOfPos(u8, buf, body_start, "endstream");
-                                    const eo_opt = findKeywordAtBoundary(buf, body_start, "endobj");
-                                    if (es_opt) |es_idx| {
-                                        if (eo_opt != null and eo_opt.? < es_idx) {
-                                            pos = eo_opt.? + "endobj".len;
-                                        } else {
-                                            pos = es_idx + "endstream".len;
-                                        }
-                                    } else if (eo_opt) |eo_idx| {
-                                        pos = eo_idx + "endobj".len;
-                                    } else if (is_final_chunk) {
-                                        pos = body_start;
+                                    if (findEndstreamFollowedByEndobj(buf, body_start)) |after_endobj| {
+                                        pos = after_endobj;
                                     } else {
-                                        // Stream extends past current chunk.
-                                        return;
+                                        const es_opt = findKeywordAtBoundary(buf, body_start, "endstream");
+                                        const eo_opt = findKeywordAtBoundary(buf, body_start, "endobj");
+                                        if (es_opt) |es_idx| {
+                                            if (eo_opt != null and eo_opt.? < es_idx) {
+                                                pos = eo_opt.? + "endobj".len;
+                                            } else {
+                                                pos = es_idx + "endstream".len;
+                                            }
+                                        } else if (eo_opt) |eo_idx| {
+                                            pos = eo_idx + "endobj".len;
+                                        } else if (is_final_chunk) {
+                                            pos = body_start;
+                                        } else {
+                                            // Stream extends past current chunk.
+                                            return;
+                                        }
                                     }
                                 }
                             }
@@ -1486,6 +1510,29 @@ const ObjHeaderMatch = struct {
     gen: u16,
     after_obj: usize,
 };
+
+/// Finds a token-boundary `endstream` immediately followed (after optional PDF
+/// whitespace/comments) by a token-boundary `endobj`, returning the offset right
+/// after `endobj`. Advances `search` past skipped comments/whitespace so scanning
+/// stays strictly O(N).
+fn findEndstreamFollowedByEndobj(buf: []const u8, start: usize) ?usize {
+    var search = start;
+    while (findKeywordAtBoundary(buf, search, "endstream")) |es_idx| {
+        const after_es = es_idx + "endstream".len;
+        var lex = Lexer.initAt(buf, after_es);
+        lex.skipWhitespaceAndComments();
+        const next_tok = lex.pos;
+        const eo_kw = "endobj";
+        if (next_tok + eo_kw.len <= buf.len and std.mem.eql(u8, buf[next_tok .. next_tok + eo_kw.len], eo_kw)) {
+            const after_eo = next_tok + eo_kw.len;
+            if (after_eo == buf.len or lexer_mod.isWhitespace(buf[after_eo]) or lexer_mod.isDelimiter(buf[after_eo])) {
+                return after_eo;
+            }
+        }
+        search = @max(after_es, next_tok);
+    }
+    return null;
+}
 
 fn findKeywordAtBoundary(buf: []const u8, start: usize, kw: []const u8) ?usize {
     var search = start;
@@ -2362,4 +2409,114 @@ test "loadXRef tolerates 65536 generation overflow in free/zero-offset ASCII XRe
     try std.testing.expect(xr.entries[3].kind == .free);
     try std.testing.expect(xr.entries[4].kind == .in_file);
     try std.testing.expectEqual(@as(u64, off4), xr.entries[4].payload_a);
+}
+
+test "loadXRef reads hybrid /XRefStm larger than 256 KiB from paged ByteSource" {
+    const gpa = std.testing.allocator;
+    const MockPaged = struct {
+        data: []const u8,
+        fn readAt(ctx: *anyopaque, offset: u64, dest: []u8) anyerror!usize {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (offset >= self.data.len) return 0;
+            const start: usize = @intCast(offset);
+            const n = @min(dest.len, self.data.len - start);
+            @memcpy(dest[0..n], self.data[start .. start + n]);
+            return n;
+        }
+    };
+
+    const RawDecoder = struct {
+        fn decode(_: *anyopaque, alloc: std.mem.Allocator, _: DictView, raw: []const u8) anyerror![]u8 {
+            return alloc.dupe(u8, raw);
+        }
+    };
+
+    var pdf: std.ArrayListUnmanaged(u8) = .empty;
+    defer pdf.deinit(gpa);
+    try pdf.appendSlice(gpa, "%PDF-1.5\n");
+    const off1 = pdf.items.len;
+    try pdf.appendSlice(gpa, "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    const off2 = pdf.items.len;
+    try pdf.appendSlice(gpa, "2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n");
+
+    // Build an uncompressed /XRefStm object padded past 260 KiB before `stream` to exercise dynamic window growth.
+    const stm_off = pdf.items.len;
+    const raw_xref = [_]u8{
+        // obj 0: free
+        0, 0, 0, 0, 0xFF, 0xFF,
+        // obj 4: compressed inside ObjStm 3 at index 0
+        2, 0, 0, 3, 0, 0,
+    };
+    const pad_len: usize = 270 * 1024;
+    try pdf.appendSlice(gpa, "5 0 obj << /Type /XRef /Size 5 /W [1 3 2] /Index [0 1 4 1] /Length ");
+    try pdf.print(gpa, "{d} /Pad (", .{raw_xref.len});
+    try pdf.appendNTimes(gpa, 'A', pad_len);
+    try pdf.appendSlice(gpa, ") >>\nstream\n");
+    try pdf.appendSlice(gpa, &raw_xref);
+    try pdf.appendSlice(gpa, "\nendstream\nendobj\n");
+
+    const xref_off = pdf.items.len;
+    try pdf.print(
+        gpa,
+        "xref\n0 3\n0000000000 65535 f \n{d:0>10} 00000 n \n{d:0>10} 00000 n \n" ++
+            "trailer << /Size 5 /Root 1 0 R /XRefStm {d} >>\nstartxref\n{d}\n%%EOF\n",
+        .{ off1, off2, stm_off, xref_off },
+    );
+
+    var mock = MockPaged{ .data = pdf.items };
+    const cache = try gpa.create(types.BlockCache);
+    defer gpa.destroy(cache);
+    cache.initInPlace();
+    const src = ByteSource{ .paged = .{
+        .ctx = &mock,
+        .len = pdf.items.len,
+        .read_at = MockPaged.readAt,
+        .cache = cache,
+    } };
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var names = NameTable.init(gpa);
+    defer names.deinit();
+    var dummy_dec: u8 = 0;
+
+    const h = try parseHeader(src);
+    const xr = try loadXRef(gpa, arena.allocator(), &names, src, h, .{
+        .stream_decoder = .{ .ctx = &dummy_dec, .decode = RawDecoder.decode },
+    });
+    defer gpa.free(xr.entries);
+
+    try std.testing.expect(!xr.reconstructed);
+    try std.testing.expect(xr.entries.len >= 5);
+    try std.testing.expectEqual(XRefEntry.Kind.compressed, xr.entries[4].kind);
+    try std.testing.expectEqual(@as(u64, 3), xr.entries[4].payload_a);
+}
+
+test "scanBufferForObjects ignores embedded endstream and prefers real endstream endobj" {
+    const gpa = std.testing.allocator;
+    const real_obj3 = "3 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n";
+    // Object 4 has NO /Length, contains literal `endstream` + spoofed `3 0 obj` + `endobj` inside its payload,
+    // followed later by the real `endstream\nendobj`.
+    const pdf =
+        "%PDF-1.4\n" ++
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" ++
+        "2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n" ++
+        real_obj3 ++
+        "4 0 obj << /Fake 1 >>\nstream\n" ++
+        "literal endstream\n3 0 obj << /Spoofed true >> endobj\nmore data\n" ++
+        "endstream\nendobj\n" ++
+        "xref\n0 0\ntrailer << /Size 5 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n";
+
+    const expected_off3 = std.mem.indexOf(u8, pdf, real_obj3).?;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var names = NameTable.init(gpa);
+    defer names.deinit();
+    const src = ByteSource.fromMemory(pdf);
+    const h = try parseHeader(src);
+    const xr = try loadXRef(gpa, arena.allocator(), &names, src, h, .{});
+    defer gpa.free(xr.entries);
+
+    try std.testing.expect(xr.reconstructed);
+    try std.testing.expectEqual(@as(u64, expected_off3), xr.entries[3].payload_a);
 }

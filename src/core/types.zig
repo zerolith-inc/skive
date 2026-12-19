@@ -1254,10 +1254,10 @@ pub const ObjStmCache = struct {
         const entries_bytes = std.math.mul(usize, entries.len, @sizeOf(ObjStmEntry)) catch null;
         const incoming_opt = if (entries_bytes) |eb| std.math.add(usize, data.len, eb) catch null else null;
 
-        // Skip LRU insertion if incoming entry overflows usize, exceeds byte_limit, or cache has 0 slots.
+        // Skip LRU insertion if incoming entry overflows usize or exceeds byte_limit.
         // Hold it in the uncached transient `oversized` slot so caller ownership stays leak-free and
         // `self.total_bytes <= self.byte_limit` holds as a hard invariant.
-        if (incoming_opt == null or incoming_opt.? > self.byte_limit or num_slots == 0) {
+        if (incoming_opt == null or incoming_opt.? > self.byte_limit) {
             self.oversized.clear(allocator);
             self.tick += 1;
             self.oversized = .{

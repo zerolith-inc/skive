@@ -210,6 +210,7 @@ pub fn classifyCliError(err: anyerror) ClassifiedError {
         error.ObjectNotFoundInObjStm,
         error.InvalidPdf,
         error.CorruptStream,
+        error.InvalidCiphertext,
         error.InvalidDecodeParms,
         error.UnexpectedEof,
         error.UnexpectedToken,

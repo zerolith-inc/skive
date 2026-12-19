@@ -1511,31 +1511,17 @@ const ObjHeaderMatch = struct {
     after_obj: usize,
 };
 
-fn skipPdfWsAndComments(buf: []const u8, start: usize) usize {
-    var i = start;
-    while (i < buf.len) {
-        if (lexer_mod.isWhitespace(buf[i])) {
-            i += 1;
-            continue;
-        }
-        if (buf[i] == '%') {
-            while (i < buf.len and buf[i] != '\r' and buf[i] != '\n') : (i += 1) {}
-            continue;
-        }
-        break;
-    }
-    return i;
-}
-
 /// Finds a token-boundary `endstream` immediately followed (after optional PDF
 /// whitespace/comments) by a token-boundary `endobj`, returning the offset right
-/// after `endobj`. Prevents embedded literal `endstream` bytes inside a stream
-/// payload from prematurely terminating linear-scan recovery.
+/// after `endobj`. Advances `search` past skipped comments/whitespace so scanning
+/// stays strictly O(N).
 fn findEndstreamFollowedByEndobj(buf: []const u8, start: usize) ?usize {
     var search = start;
     while (findKeywordAtBoundary(buf, search, "endstream")) |es_idx| {
         const after_es = es_idx + "endstream".len;
-        const next_tok = skipPdfWsAndComments(buf, after_es);
+        var lex = Lexer.initAt(buf, after_es);
+        lex.skipWhitespaceAndComments();
+        const next_tok = lex.pos;
         const eo_kw = "endobj";
         if (next_tok + eo_kw.len <= buf.len and std.mem.eql(u8, buf[next_tok .. next_tok + eo_kw.len], eo_kw)) {
             const after_eo = next_tok + eo_kw.len;
@@ -1543,7 +1529,7 @@ fn findEndstreamFollowedByEndobj(buf: []const u8, start: usize) ?usize {
                 return after_eo;
             }
         }
-        search = after_es;
+        search = @max(after_es, next_tok);
     }
     return null;
 }
@@ -2453,8 +2439,7 @@ test "loadXRef reads hybrid /XRefStm larger than 256 KiB from paged ByteSource" 
     const off2 = pdf.items.len;
     try pdf.appendSlice(gpa, "2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\n");
 
-    // Build an uncompressed /XRefStm object padded with >260 KiB of leading comment/padding inside the dict header
-    //? No, a >260 KiB stream body (using many /Index entries or padding bytes before `stream`) forces window > 256 KiB.
+    // Build an uncompressed /XRefStm object padded past 260 KiB before `stream` to exercise dynamic window growth.
     const stm_off = pdf.items.len;
     const raw_xref = [_]u8{
         // obj 0: free

@@ -204,7 +204,7 @@ python3 scripts/fetch-corpus.py --tier fast
 python3 scripts/fetch-corpus.py --tier full
 ```
 
-`--tier fast` writes `bench/corpus/manifest-fast.tsv` (209 stratified files, 157.0 MiB across all 9 categories). `--tier full` adds large wild and specification suites (6,416 unique files, 2,187.2 MiB) and writes both manifests.
+`--tier fast` writes `bench/corpus/manifest-fast.tsv` (247 stratified files, 211.4 MiB across all 11 categories, including `multilingual_non_latin` and `semantics_primary`). `--tier full` adds OSS engine regression suites, wild web/GovDocs1 archives, non-Latin script corpora (incl. 727 HTTP Range-fetched `CC-MAIN-2021-31-PDF-UNTRUNCATED` PDFs across 23 non-Latin language tags, of which 191 target damaged fonts, high unmapped Unicode, non-embedded fonts, parse/container errors, and regional legacy producers), and primary-source institutional PDFs (19,085 unique files, 7,376.3 MiB across 42 sources) and writes both manifests.
 
 Run the cross-target SHA-256 and 100-run WebAssembly verification suite:
 

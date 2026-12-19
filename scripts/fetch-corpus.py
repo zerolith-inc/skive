@@ -9,15 +9,20 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import csv
+import gzip
 import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
+import urllib.request
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,9 +33,51 @@ DEFAULT_CORPUS_DIR = REPO_ROOT / "bench" / "corpus"
 MANIFEST_HEADER = "sha256\trel_path\tbytes\tsource\tcategory\tpages\n"
 MARKER_FILENAME = ".fetch-complete.json"
 PROBE_CACHE_FILENAME = ".probe-cache.json"
+HTTP_USER_AGENT = "SkiveCorpusFetcher/0.1 (Zerolith Inc; research@zerolith.co)"
 
 PAGES_RE = re.compile(r"^Pages:\s+(\d+)\s*$", re.MULTILINE)
 ENCRYPTED_YES_RE = re.compile(r"^Encrypted:\s+yes\b", re.MULTILINE | re.IGNORECASE)
+
+JAPANESE_TLDS = (".jp",)
+NON_LATIN_TLDS = (
+    ".cn", ".tw", ".hk", ".mo",
+    ".kr",
+    ".sa", ".ae", ".eg", ".ir", ".qa", ".kw", ".jo", ".ma", ".tn", ".dz", ".iq", ".pk",
+    ".il",
+    ".in", ".bd", ".lk", ".np",
+    ".th", ".vn", ".kh", ".mm", ".la",
+    ".ru", ".ua", ".bg", ".rs", ".by", ".kz", ".gr", ".mk", ".am", ".ge",
+)
+
+JAPANESE_LANG_CODES = frozenset({"jpn", "ja", "ja-jp"})
+NON_LATIN_LANG_CODES = frozenset({
+    "zho", "zho-simp", "zho-trad", "zh", "zh-cn", "zh-tw", "zh-hk", "cmn", "yue",
+    "kor", "ko", "ko-kr",
+    "ara", "ar", "fas", "fa", "per", "urd", "ur", "pus", "snd", "uig",
+    "heb", "he", "yid",
+    "hin", "hi", "ben", "bn", "tam", "ta", "tel", "te", "mar", "mr", "guj", "gu",
+    "kan", "kn", "mal", "ml", "pan", "pa", "ori", "or", "asm", "as", "nep", "ne",
+    "sin", "si", "san", "sa",
+    "tha", "th", "khm", "km", "mya", "my", "lao", "lo", "vie", "vi", "bod", "bo",
+    "rus", "ru", "ukr", "uk", "bul", "bg", "srp", "sr", "bel", "be", "mkd", "mk",
+    "ell", "el", "grc", "hye", "hy", "kat", "ka", "mon", "mn", "kaz", "kk",
+})
+
+# Token-boundary regexes so short codes don't match English words like "paper"/"summary"/"benchmark"
+JAPANESE_PATH_RE = re.compile(
+    r"(?:^|[^a-z0-9])(cjk|vertical|japan|japanese|jpn|tounicode|cidfont|shiftjis|soumu|edinet|kampo|adobe-japan\d*)(?:[^a-z0-9]|$)",
+    re.IGNORECASE,
+)
+MULTILINGUAL_NON_LATIN_PATH_RE = re.compile(
+    r"(?:^|[^a-z0-9])(zho|zho-simp|zho-trad|cns1|gb1|chinese|adobe-gb\d*|adobe-cns\d*|"
+    r"kor|korea|korean|hangul|hancom|adobe-kr\d*|adobe-korea\d*|"
+    r"ara|arabic|bidi|right_to_left|rtl|persian|farsi|urdu|"
+    r"heb|hebrew|"
+    r"hin|hindi|ben|bengali|tam|tamil|tel|telugu|mar|marathi|guj|gujarati|kan|kannada|mal|malayalam|pan|punjabi|deva|devanagari|indic|"
+    r"tha|thai|khm|khmer|mya|myanmar|burmese|lao|vie|vietnamese|"
+    r"rus|russian|ukr|ukrainian|bul|bulgarian|srp|serbian|bel|belarusian|ell|greek|cyrillic|non_latin|non-latin|multilingual)(?:[^a-z0-9]|$)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -98,6 +145,8 @@ def download_url(url: str, dest: Path, s3_uri: str | None = None) -> None:
         [
             "curl",
             "-fsSL",
+            "-A",
+            HTTP_USER_AGENT,
             "--retry",
             "3",
             "--retry-delay",
@@ -233,6 +282,24 @@ def extract_single_zip_member(zip_path: Path, member: str, dest: Path) -> None:
     os.replace(tmp, dest)
 
 
+def resolve_safe_dest(base_dir: Path, raw_name: str) -> Path:
+    """Resolve raw_name strictly inside base_dir, rejecting absolute paths, '..', or escaping symlinks."""
+    norm = raw_name.replace("\\", "/").strip()
+    parts = [part for part in norm.split("/") if part not in ("", ".")]
+    if not norm or norm.startswith("/") or ".." in parts or not parts:
+        raise ValueError(f"Unsafe relative path rejected: {raw_name!r}")
+    base_resolved = base_dir.resolve()
+    candidate = base_dir.joinpath(*parts)
+    if candidate.is_symlink():
+        raise ValueError(f"Symlink target rejected: {raw_name!r}")
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(base_resolved)
+    except ValueError as exc:
+        raise ValueError(f"Path escapes base directory: {raw_name!r}") from exc
+    return resolved
+
+
 def fetch_http_files(source: dict[str, Any], corpus_dir: Path) -> dict[str, str]:
     """Fetch individual HTTP files (with optional zip archive_member extraction).
 
@@ -244,11 +311,12 @@ def fetch_http_files(source: dict[str, Any], corpus_dir: Path) -> dict[str, str]
     archives_dir = corpus_dir / "archives"
     explicit_categories: dict[str, str] = {}
 
+    corpus_resolved = corpus_dir.resolve()
     for item in source["files"]:
-        dest = src_dir / item["name"]
+        dest = resolve_safe_dest(src_dir, item["name"])
         expected_sha = item.get("sha256")
         if item.get("category"):
-            explicit_categories[dest.relative_to(corpus_dir).as_posix()] = item["category"]
+            explicit_categories[dest.relative_to(corpus_resolved).as_posix()] = item["category"]
 
         needs_fetch = True
         if dest.is_file() and dest.stat().st_size > 0:
@@ -283,7 +351,7 @@ def fetch_http_files(source: dict[str, Any], corpus_dir: Path) -> dict[str, str]
     return explicit_categories
 
 
-def fetch_zip_source(source: dict[str, Any], corpus_dir: Path, workers: int = 1) -> set[str]:
+def fetch_zip_source(source: dict[str, Any], corpus_dir: Path, workers: int = 1) -> dict[str, str]:
     """Fetch and extract a zip archive source. Returns set of .jp PDF filenames if provenance CSV exists."""
     src_id = source["id"]
     src_dir = corpus_dir / "sources" / src_id
@@ -342,19 +410,41 @@ def fetch_zip_source(source: dict[str, Any], corpus_dir: Path, workers: int = 1)
             shutil.rmtree(src_dir)
         os.replace(tmp_dir, src_dir)
 
-    jp_filenames: set[str] = set()
+    lang_categories: dict[str, str] = {}
     prov_url = source.get("provenance_url")
     if prov_url:
         prov_path = archives_dir / f"{src_id}-provenance.csv"
         if not prov_path.is_file() or prov_path.stat().st_size == 0:
             download_url(prov_url, prov_path, s3_uri=source.get("provenance_s3_uri"))
-        jp_filenames = parse_jp_provenance(prov_path)
-    return jp_filenames
+        lang_categories.update(parse_provenance_languages(prov_path))
+    tika_url = source.get("tika_url")
+    if tika_url:
+        tika_suffix = ".csv.gz" if urllib.parse.urlparse(tika_url).path.endswith(".gz") else ".csv"
+        tika_path = archives_dir / f"{src_id}-tika{tika_suffix}"
+        if not tika_path.is_file() or tika_path.stat().st_size == 0:
+            download_url(tika_url, tika_path, s3_uri=source.get("tika_s3_uri"))
+        # Tika language detection overrides TLD heuristics when present
+        lang_categories.update(parse_tika_languages(tika_path))
+    return lang_categories
 
 
-def parse_jp_provenance(csv_path: Path) -> set[str]:
-    """Return PDF basenames whose provenance URL host ends with .jp."""
-    jp_names: set[str] = set()
+def classify_language_code(raw_code: str) -> str | None:
+    """Map a Tika / ISO language tag to a corpus category, ignoring romanized (*-rom) tags."""
+    if not raw_code:
+        return None
+    for part in re.split(r"[,;\s]+", raw_code.strip().lower()):
+        if not part or part.endswith("-rom") or part.endswith("_rom"):
+            continue
+        if part in JAPANESE_LANG_CODES:
+            return "japanese_cjk_vertical"
+        if part in NON_LATIN_LANG_CODES:
+            return "multilingual_non_latin"
+    return None
+
+
+def parse_provenance_languages(csv_path: Path) -> dict[str, str]:
+    """Map PDF basenames to language categories from provenance URL TLDs."""
+    lang_map: dict[str, str] = {}
     try:
         with csv_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
             reader = csv.DictReader(fh)
@@ -370,11 +460,255 @@ def parse_jp_provenance(csv_path: Path) -> set[str]:
                 if not url or not fname:
                     continue
                 host = (urllib.parse.urlparse(url).hostname or "").lower()
-                if host.endswith(".jp"):
-                    jp_names.add(Path(fname).name)
+                basename = Path(fname).name
+                if host.endswith(JAPANESE_TLDS):
+                    lang_map[basename] = "japanese_cjk_vertical"
+                elif host.endswith(NON_LATIN_TLDS):
+                    lang_map[basename] = "multilingual_non_latin"
     except OSError:
-        return jp_names
-    return jp_names
+        return lang_map
+    return lang_map
+
+
+def parse_tika_languages(csv_path: Path) -> dict[str, str]:
+    """Map PDF basenames to language categories from a Digital Corpora Tika metadata CSV (.csv or .csv.gz)."""
+    lang_map: dict[str, str] = {}
+    opener = gzip.open if csv_path.suffix == ".gz" else open
+    try:
+        with opener(csv_path, "rt", encoding="utf-8-sig", errors="replace", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                fname = (row.get("file_name") or "").strip()
+                if not fname:
+                    continue
+                cat = classify_language_code(row.get("tika_eval_lang") or "")
+                if cat:
+                    lang_map[Path(fname).name] = cat
+    except OSError:
+        return lang_map
+    return lang_map
+
+
+def http_range_get(url: str, range_header: str, timeout: float = 60.0) -> tuple[bytes, str]:
+    """Perform an HTTP GET with a Range header, requiring 206 Partial Content before reading body."""
+    last_err: Exception | None = None
+    for attempt in range(3):
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": HTTP_USER_AGENT,
+                "Range": range_header,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", None) or resp.getcode()
+                if status != 206:
+                    raise ValueError(
+                        f"Server did not honor HTTP Range request for {url} ({range_header}): got HTTP {status}, expected 206"
+                    )
+                data = resp.read()
+                content_range = resp.headers.get("Content-Range", "")
+                return data, content_range
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            if 400 <= exc.code < 500 and exc.code != 429:
+                break
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_err = exc
+            if attempt == 2:
+                break
+    raise RuntimeError(f"HTTP Range GET failed for {url} ({range_header}): {last_err}")
+
+
+def _parse_zip64_extra(extra: bytes, uncomp_size: int, comp_size: int, local_offset: int) -> tuple[int, int, int]:
+    """Resolve ZIP64 extended information extra field (header ID 0x0001)."""
+    pos = 0
+    while pos + 4 <= len(extra):
+        header_id, data_size = struct.unpack_from("<HH", extra, pos)
+        pos += 4
+        if header_id == 0x0001:
+            end = pos + data_size
+            cur = pos
+            if uncomp_size == 0xFFFFFFFF and cur + 8 <= end:
+                uncomp_size = struct.unpack_from("<Q", extra, cur)[0]
+                cur += 8
+            if comp_size == 0xFFFFFFFF and cur + 8 <= end:
+                comp_size = struct.unpack_from("<Q", extra, cur)[0]
+                cur += 8
+            if local_offset == 0xFFFFFFFF and cur + 8 <= end:
+                local_offset = struct.unpack_from("<Q", extra, cur)[0]
+                cur += 8
+            break
+        pos += data_size
+    return uncomp_size, comp_size, local_offset
+
+
+def _read_remote_zip_directory(zip_url: str) -> tuple[int, dict[str, tuple[int, int, int, int]]]:
+    """Fetch EOCD + Central Directory via 2 HTTP Range requests.
+
+    Returns (total_size, {member_name: (local_header_offset, comp_size, uncomp_size, method)}).
+    """
+    tail, content_range = http_range_get(zip_url, "bytes=-65558")
+    total_size = 0
+    m_total = re.search(r"/(\d+)$", content_range)
+    if m_total:
+        total_size = int(m_total.group(1))
+    else:
+        total_size = len(tail)
+
+    eocd_idx = tail.rfind(b"PK\x05\x06")
+    if eocd_idx < 0 or eocd_idx + 22 > len(tail):
+        raise RuntimeError(f"ZIP EOCD not found in tail of {zip_url}")
+
+    cd_size, cd_offset = struct.unpack_from("<II", tail, eocd_idx + 12)
+    if cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
+        loc_idx = tail.rfind(b"PK\x06\x07", 0, eocd_idx)
+        if loc_idx < 0 or loc_idx + 20 > len(tail):
+            raise RuntimeError(f"ZIP64 EOCD locator not found in {zip_url}")
+        zip64_eocd_offset = struct.unpack_from("<Q", tail, loc_idx + 8)[0]
+        z64_buf, _ = http_range_get(zip_url, f"bytes={zip64_eocd_offset}-{zip64_eocd_offset + 55}")
+        if len(z64_buf) < 56 or z64_buf[:4] != b"PK\x06\x06":
+            raise RuntimeError(f"Invalid ZIP64 EOCD in {zip_url}")
+        cd_size, cd_offset = struct.unpack_from("<QQ", z64_buf, 40)
+
+    cd_data, _ = http_range_get(zip_url, f"bytes={cd_offset}-{cd_offset + cd_size - 1}")
+    entries: dict[str, tuple[int, int, int, int]] = {}
+    pos = 0
+    while pos + 46 <= len(cd_data) and cd_data[pos : pos + 4] == b"PK\x01\x02":
+        method = struct.unpack_from("<H", cd_data, pos + 10)[0]
+        comp_size, uncomp_size, fname_len, extra_len, comment_len = struct.unpack_from("<IIHHH", cd_data, pos + 20)
+        local_offset = struct.unpack_from("<I", cd_data, pos + 42)[0]
+        name_start = pos + 46
+        name_end = name_start + fname_len
+        extra_end = name_end + extra_len
+        name = cd_data[name_start:name_end].decode("utf-8", errors="replace").replace("\\", "/")
+        if 0xFFFFFFFF in (comp_size, uncomp_size, local_offset):
+            uncomp_size, comp_size, local_offset = _parse_zip64_extra(
+                cd_data[name_end:extra_end], uncomp_size, comp_size, local_offset
+            )
+        entries[name] = (local_offset, comp_size, uncomp_size, method)
+        pos = extra_end + comment_len
+    return total_size, entries
+
+
+def _extract_remote_zip_member(
+    zip_url: str,
+    total_size: int,
+    local_offset: int,
+    comp_size: int,
+    method: int,
+    dest: Path,
+    expected_sha: str | None,
+) -> None:
+    fetch_end = min(total_size - 1, local_offset + 30 + 1024 + comp_size + 1024)
+    buf, _ = http_range_get(zip_url, f"bytes={local_offset}-{fetch_end}")
+    if len(buf) < 30 or buf[:4] != b"PK\x03\x04":
+        raise RuntimeError(f"Invalid local ZIP header at offset {local_offset} in {zip_url}")
+    fname_len, extra_len = struct.unpack_from("<HH", buf, 26)
+    data_start = 30 + fname_len + extra_len
+    data_end = data_start + comp_size
+    if data_end > len(buf):
+        buf, _ = http_range_get(zip_url, f"bytes={local_offset}-{local_offset + data_end - 1}")
+    raw = buf[data_start:data_end]
+    if method == 0:
+        payload = raw
+    elif method == 8:
+        payload = zlib.decompress(raw, -zlib.MAX_WBITS)
+    else:
+        raise RuntimeError(f"Unsupported ZIP compression method {method} in {zip_url}")
+    if expected_sha:
+        actual = hashlib.sha256(payload).hexdigest()
+        if actual != expected_sha:
+            raise RuntimeError(f"SHA-256 mismatch for {dest.name}: expected {expected_sha}, got {actual}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.tmp.{os.getpid()}.{hash(dest.name) & 0xFFFF}")
+    tmp.write_bytes(payload)
+    os.replace(tmp, dest)
+
+
+def fetch_http_zip_members(
+    source: dict[str, Any],
+    corpus_dir: Path,
+    workers: int = 8,
+    config_path: Path | None = None,
+) -> dict[str, str]:
+    """Fetch specific members from remote ZIP archives using HTTP Range requests.
+
+    Returns mapping of rel_path -> explicit category.
+    """
+    src_id = source["id"]
+    corpus_resolved = corpus_dir.resolve()
+    src_dir = corpus_resolved / "sources" / src_id
+    src_dir.mkdir(parents=True, exist_ok=True)
+    explicit_categories: dict[str, str] = {}
+    url_template = source.get("zip_url_template", "")
+    if isinstance(source.get("members"), list):
+        members: list[dict[str, Any]] = source["members"]
+    elif source.get("members_file"):
+        base = config_path.parent if config_path else REPO_ROOT / "bench"
+        members_path = resolve_safe_dest(base, str(source["members_file"]))
+        members = json.loads(members_path.read_text(encoding="utf-8"))
+    else:
+        members = []
+
+    pending_by_zip: dict[str, list[tuple[dict[str, Any], Path]]] = {}
+    for item in members:
+        dest = resolve_safe_dest(src_dir, item["name"])
+        expected_sha = item.get("sha256")
+        if item.get("category"):
+            explicit_categories[dest.relative_to(corpus_resolved).as_posix()] = item["category"]
+
+        needs_fetch = True
+        if dest.is_file() and dest.stat().st_size > 0:
+            if expected_sha:
+                if sha256_file(dest) == expected_sha:
+                    needs_fetch = False
+            else:
+                needs_fetch = False
+        if not needs_fetch:
+            continue
+
+        zip_url = item.get("zip_url")
+        if not zip_url and url_template and item.get("shard") is not None:
+            shard = str(item["shard"]).zfill(4)
+            shard_group = f"{(int(shard) // 1000) * 1000:04d}-{(int(shard) // 1000) * 1000 + 999:04d}"
+            zip_url = url_template.format(shard=shard, shard_group=shard_group)
+        if not zip_url:
+            raise ValueError(f"Missing zip_url for member {item.get('name')} in {src_id}")
+        pending_by_zip.setdefault(zip_url, []).append((item, dest))
+
+    if not pending_by_zip:
+        return explicit_categories
+
+    # Read each unique shard's EOCD + Central Directory once, then fetch member ranges in parallel
+    def fetch_shard(args: tuple[str, list[tuple[dict[str, Any], Path]]]) -> list[tuple[str, int, int, int, int, Path, str | None]]:
+        zip_url, items = args
+        total_size, cd = _read_remote_zip_directory(zip_url)
+        jobs = []
+        for item, dest in items:
+            member_name = item["member"].replace("\\", "/")
+            if member_name not in cd:
+                raise RuntimeError(f"Member {member_name} not found in central directory of {zip_url}")
+            local_offset, comp_size, _uncomp_size, method = cd[member_name]
+            jobs.append((zip_url, total_size, local_offset, comp_size, method, dest, item.get("sha256")))
+        return jobs
+
+    member_jobs: list[tuple[str, int, int, int, int, Path, str | None]] = []
+    shard_workers = max(1, min(workers, 8, len(pending_by_zip)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=shard_workers) as pool:
+        for jobs in pool.map(fetch_shard, pending_by_zip.items()):
+            member_jobs.extend(jobs)
+
+    dl_workers = max(1, min(workers, 12, len(member_jobs)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=dl_workers) as pool:
+        futs = [pool.submit(_extract_remote_zip_member, *job) for job in member_jobs]
+        for fut in concurrent.futures.as_completed(futs):
+            fut.result()
+
+    return explicit_categories
 
 
 def fetch_git_source(source: dict[str, Any], corpus_dir: Path) -> None:
@@ -456,7 +790,7 @@ def classify_pdf(
     source_cfg: dict[str, Any],
     probe: ProbeResult,
     explicit_category: str | None,
-    jp_filenames: set[str],
+    lang_categories: dict[str, str],
 ) -> str:
     """Assign a deterministic category to a PDF from explicit tags, probe signals, and path rules."""
     if explicit_category:
@@ -467,8 +801,8 @@ def classify_pdf(
     lower_name = name.lower()
     default_cat = source_cfg["default_category"]
 
-    if name in jp_filenames:
-        return "japanese_cjk_vertical"
+    if name in lang_categories:
+        return lang_categories[name]
 
     if default_cat == "malformed_fuzz":
         return "malformed_fuzz"
@@ -479,11 +813,14 @@ def classify_pdf(
     if probe.encrypted_empty_pw:
         return "empty_password_encrypted"
 
-    if any(k in lower_name for k in ("fuzz", "bad-", "bad_", "damaged", "corrupt", "malformed", "broken", "cycle", "loop", "crash", "hang")):
+    if any(k in lower_name for k in ("fuzz", "bad-", "bad_", "damaged", "corrupt", "malformed", "broken", "cycle", "loop", "crash")) or re.search(r"(?<![a-z])hang(?![a-z])", lower_name):
         return "malformed_fuzz"
 
-    if any(k in lower_path for k in ("cjk", "vertical", "japan", "jpn", "tounicode", "cidfont", "shiftjis", "soumu", "edinet")):
+    if JAPANESE_PATH_RE.search(lower_path):
         return "japanese_cjk_vertical"
+
+    if MULTILINGUAL_NON_LATIN_PATH_RE.search(lower_path):
+        return "multilingual_non_latin"
 
     if any(k in lower_name for k in ("objstm", "xref", "hybrid", "incremental", "lineariz", "compacted", "offset start")):
         return "objstm_hybrid_xref"
@@ -534,7 +871,7 @@ def build_entries(
     active_sources: list[dict[str, Any]],
     corpus_dir: Path,
     explicit_categories: dict[str, str],
-    jp_filenames_by_source: dict[str, set[str]],
+    lang_categories_by_source: dict[str, dict[str, str]],
     probe_timeout: float,
     workers: int,
 ) -> list[ManifestEntry]:
@@ -568,7 +905,7 @@ def build_entries(
             source_cfg=src,
             probe=probe,
             explicit_category=explicit_categories.get(rel_path),
-            jp_filenames=jp_filenames_by_source.get(src["id"], set()),
+            lang_categories=lang_categories_by_source.get(src["id"], {}),
         )
         entry = ManifestEntry(
             sha256=digest,
@@ -760,7 +1097,7 @@ def main(argv: list[str] | None = None) -> int:
 
     active_sources = [s for s in cfg["sources"] if args.tier in s["tiers"]]
     explicit_categories: dict[str, str] = {}
-    jp_filenames_by_source: dict[str, set[str]] = {}
+    lang_categories_by_source: dict[str, dict[str, str]] = {}
 
     for src in active_sources:
         stype = src["type"]
@@ -768,7 +1105,11 @@ def main(argv: list[str] | None = None) -> int:
         if stype == "http_files":
             explicit_categories.update(fetch_http_files(src, corpus_dir))
         elif stype in ("http_zip", "s3_or_http_zip"):
-            jp_filenames_by_source[src["id"]] = fetch_zip_source(src, corpus_dir, workers=args.workers)
+            lang_categories_by_source[src["id"]] = fetch_zip_source(src, corpus_dir, workers=args.workers)
+        elif stype == "http_zip_members":
+            explicit_categories.update(
+                fetch_http_zip_members(src, corpus_dir, workers=args.workers, config_path=args.config)
+            )
         elif stype in ("git_repo", "git_sparse"):
             fetch_git_source(src, corpus_dir)
         else:
@@ -779,7 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
         active_sources=active_sources,
         corpus_dir=corpus_dir,
         explicit_categories=explicit_categories,
-        jp_filenames_by_source=jp_filenames_by_source,
+        lang_categories_by_source=lang_categories_by_source,
         probe_timeout=args.probe_timeout,
         workers=args.workers,
     )

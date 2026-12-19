@@ -1,0 +1,6009 @@
+[
+  {
+    "name": "ara_0003049.pdf",
+    "shard": "0003",
+    "member": "0003049.pdf",
+    "sha256": "00190b67870e609a85a69ce27ab247cc3964a23f90dfd659e6e570c143718012",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0003952.pdf",
+    "shard": "0003",
+    "member": "0003952.pdf",
+    "sha256": "002084da877bce710751e6df6e82a619aec72f5020c4a7f69678f341eb66ac8d",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0009268.pdf",
+    "shard": "0009",
+    "member": "0009268.pdf",
+    "sha256": "004c78dc5f8c3478924fe11f23c437543c0d47c2dfe75377a99822aa34c12956",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0009368.pdf",
+    "shard": "0009",
+    "member": "0009368.pdf",
+    "sha256": "004d374fdc0e3422aec636f0d5f7e359d4dd8c23568a938e34798991c957d3e0",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0010159.pdf",
+    "shard": "0010",
+    "member": "0010159.pdf",
+    "sha256": "0053bbafb356c8265970a6d7df9487cdd8b4bb6c0ee7cff7d287adc70af99f28",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0011741.pdf",
+    "shard": "0011",
+    "member": "0011741.pdf",
+    "sha256": "006129063cc1e28e6b98fec40b222ee96c7930d6ce2b4e54c4e165017fc33790",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0014815.pdf",
+    "shard": "0014",
+    "member": "0014815.pdf",
+    "sha256": "007a86085c08e49320d93d92fb160e59db496e1c6b21900c812b6d3d0a3513f3",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0022030.pdf",
+    "shard": "0022",
+    "member": "0022030.pdf",
+    "sha256": "00b64ca520f3be08ecfa9c59399831507ac3c11ab1a4cc665adf80d68bbde836",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0027689.pdf",
+    "shard": "0027",
+    "member": "0027689.pdf",
+    "sha256": "00e4fbe6650c5095aa696fc1d60273129d32a4acaa058e1129d2b7245df75feb",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0028662.pdf",
+    "shard": "0028",
+    "member": "0028662.pdf",
+    "sha256": "00ed3551713d3700ab979352c7322104df9062ae321037576a24e043bb880c55",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0031249.pdf",
+    "shard": "0031",
+    "member": "0031249.pdf",
+    "sha256": "0101f82cddcfe1bba97f06a75ee9ad3a671633a4091e934e13754aad367f52a9",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0033659.pdf",
+    "shard": "0033",
+    "member": "0033659.pdf",
+    "sha256": "0115679a46288accb16987fd1fff349fe0fd6e6433bab3f412976c76882757f7",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0036610.pdf",
+    "shard": "0036",
+    "member": "0036610.pdf",
+    "sha256": "012dfd89bc81d4f279bfff11470faeedb14e35673fe5f956534773ca02276626",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0036828.pdf",
+    "shard": "0036",
+    "member": "0036828.pdf",
+    "sha256": "012ffbc180da6f904de8da308f5cbc0d1ad3a74a5d9d39f925ee1f94abc3b198",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0037004.pdf",
+    "shard": "0037",
+    "member": "0037004.pdf",
+    "sha256": "01318bf06822fa6c397319b61787da6a7539bdd1c24542705fd26b1127ebbb86",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0038263.pdf",
+    "shard": "0038",
+    "member": "0038263.pdf",
+    "sha256": "013c5dd7d8b1d8d67db6d2fe0beefe83f7ef9c422e269a8d668d67779edd9c23",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0039706.pdf",
+    "shard": "0039",
+    "member": "0039706.pdf",
+    "sha256": "0148c1bd3b1a1b14b37c5b667d8f2096011d60c66c7c80913059f127aa281b37",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0042691.pdf",
+    "shard": "0042",
+    "member": "0042691.pdf",
+    "sha256": "0160959ec18686e31051e61db224ead3efd5d005b93b71b3fa16c434650b3474",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0045519.pdf",
+    "shard": "0045",
+    "member": "0045519.pdf",
+    "sha256": "01781e7a74f0531ed0dbe6a1018d03b55dcb05f68bbc5a5db6a95eb83485cb8f",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0047166.pdf",
+    "shard": "0047",
+    "member": "0047166.pdf",
+    "sha256": "018611731ede4bbdaa1c0972c59ac1a12a3c42e6fb5e35133fac58c85ae6a500",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0047566.pdf",
+    "shard": "0047",
+    "member": "0047566.pdf",
+    "sha256": "01896c40eb72987a2d68a63ddb1f0294e9f98c75812e0c19380ae9c58339fad1",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0050454.pdf",
+    "shard": "0050",
+    "member": "0050454.pdf",
+    "sha256": "01a10eb795cd97cfa89e6e69610970018f615c9655172730720861f380970ab0",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0053145.pdf",
+    "shard": "0053",
+    "member": "0053145.pdf",
+    "sha256": "01b7e377c266021daa6cb0d1701ec2f5ee7a579668b9663e0fcff42a0c735944",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0058951.pdf",
+    "shard": "0058",
+    "member": "0058951.pdf",
+    "sha256": "01e84fc0e33c074603b1457b472a246b935213df1c6eb5bdb46940ee167a5977",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0059671.pdf",
+    "shard": "0059",
+    "member": "0059671.pdf",
+    "sha256": "01edc6ef46cb111afa1924d2d1856355af8a08a35fb3a8788965602455a7c614",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0078449.pdf",
+    "shard": "0078",
+    "member": "0078449.pdf",
+    "sha256": "028a88662bfb29cfd3b6e5e78269eb61c260dcad6aa36df80394f74558ede142",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0106795.pdf",
+    "shard": "0106",
+    "member": "0106795.pdf",
+    "sha256": "0375e8892d0efe4581bb2ed35fbdf8a6ca789ff9632b52e2db8678f8f9f1682d",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0111054.pdf",
+    "shard": "0111",
+    "member": "0111054.pdf",
+    "sha256": "0398f9c5febd379c526bf62150f42305781978bfd2c9200df4fa721a9fec56ae",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0114766.pdf",
+    "shard": "0114",
+    "member": "0114766.pdf",
+    "sha256": "03b7c73bc8413bec0162b1d0a351a20156f0cb83dacb34199ee56cacad73b786",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0115834.pdf",
+    "shard": "0115",
+    "member": "0115834.pdf",
+    "sha256": "03c0caf0d8842d68e5f9753b80ffbf4d8b775e90d248b24abdce3ae524cec79f",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0119232.pdf",
+    "shard": "0119",
+    "member": "0119232.pdf",
+    "sha256": "03dcd7cdb42969880b342fb32cd4ca5de84dd1f3cb603e1e0373ceef04fd7ce4",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0123664.pdf",
+    "shard": "0123",
+    "member": "0123664.pdf",
+    "sha256": "0400e17c2eea75be7a4c59b9bf5242a99251808569dfaee2a5801c69027f76cd",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0136701.pdf",
+    "shard": "0136",
+    "member": "0136701.pdf",
+    "sha256": "046c824dd1d122decc11b3b7ec28ab07d28cd3ab81b17633681d9daf1be98972",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0137260.pdf",
+    "shard": "0137",
+    "member": "0137260.pdf",
+    "sha256": "04713d7ae5a01079123d9dee47ce9d8bdb7f33ab29342d2a6b0d6f3ec20469f4",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0162366.pdf",
+    "shard": "0162",
+    "member": "0162366.pdf",
+    "sha256": "0540b13a50f8939f0e61cb3504f9b62394736a37e64fbd0ae2dbdceacac8bb1a",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0165980.pdf",
+    "shard": "0165",
+    "member": "0165980.pdf",
+    "sha256": "055e92ba43d88cad265adba20da43de7a050b2e7d0fb7f52a4c61b076a8f0bb2",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0180183.pdf",
+    "shard": "0180",
+    "member": "0180183.pdf",
+    "sha256": "05d3799e7864922de9966b1e9bb018529ff79b16a85ce3eb0cce0c30c70f4613",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0184930.pdf",
+    "shard": "0184",
+    "member": "0184930.pdf",
+    "sha256": "05fb182635f2b1fd869f950eacc07252d418477f5675d0877b079913ad0d0dd8",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0202721.pdf",
+    "shard": "0202",
+    "member": "0202721.pdf",
+    "sha256": "068f522a0e7073b9275c090acf46f0a4dac5b72c0dc090018b2518a872a3b922",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0211140.pdf",
+    "shard": "0211",
+    "member": "0211140.pdf",
+    "sha256": "06d46df6d8ab59d95f0b2e31ab20e509ddaaebaf49eb0cfe032e6e9f5cb2eacb",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0213934.pdf",
+    "shard": "0213",
+    "member": "0213934.pdf",
+    "sha256": "06ead37d267510065878f83c38f67ba70e82e2e842891b51404179b11e58f635",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0219176.pdf",
+    "shard": "0219",
+    "member": "0219176.pdf",
+    "sha256": "0716dd9f0de341b440404112b01e83ed91f6d793e2b5f8d396be73946299e6eb",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0229667.pdf",
+    "shard": "0229",
+    "member": "0229667.pdf",
+    "sha256": "076ea125f2f077417f9997ef4c53a0b8c5c5732495f94f1ef056367139905a85",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ara_0245787.pdf",
+    "shard": "0245",
+    "member": "0245787.pdf",
+    "sha256": "07f4e13050425bc8afb44e95407e3736445d827478bb4280e8cd3d8d338270ef",
+    "category": "multilingual_non_latin",
+    "lang": "ara"
+  },
+  {
+    "name": "ben_0004386.pdf",
+    "shard": "0004",
+    "member": "0004386.pdf",
+    "sha256": "00242624c3f01ed12e25c7a48a193997ad2f4a46853d07eb472d2880b4ec567f",
+    "category": "multilingual_non_latin",
+    "lang": "ben"
+  },
+  {
+    "name": "ben_0007979.pdf",
+    "shard": "0007",
+    "member": "0007979.pdf",
+    "sha256": "00414b3321288d087a8435d52b415f1baaec9218da0b57b9ce3271ef14b32357",
+    "category": "multilingual_non_latin",
+    "lang": "ben"
+  },
+  {
+    "name": "ben_0052136.pdf",
+    "shard": "0052",
+    "member": "0052136.pdf",
+    "sha256": "01aef68e732ede1dde83f262852d771ba701e47d8abfb416e75c990d81052359",
+    "category": "multilingual_non_latin",
+    "lang": "ben"
+  },
+  {
+    "name": "ben_0067537.pdf",
+    "shard": "0067",
+    "member": "0067537.pdf",
+    "sha256": "022fad31625a48eb4ee7e6b8a80a280fc35814273ba88dd013d4671972576293",
+    "category": "multilingual_non_latin",
+    "lang": "ben"
+  },
+  {
+    "name": "ben_0100982.pdf",
+    "shard": "0100",
+    "member": "0100982.pdf",
+    "sha256": "0345f6700518466f845ff121c79582c546dd35e74e7ef8a168d22be4eac5ee1f",
+    "category": "multilingual_non_latin",
+    "lang": "ben"
+  },
+  {
+    "name": "ben_0120911.pdf",
+    "shard": "0120",
+    "member": "0120911.pdf",
+    "sha256": "03ea9c521d65525e63f216c8a99908a8ed78ab53786e445528010702db58831e",
+    "category": "multilingual_non_latin",
+    "lang": "ben"
+  },
+  {
+    "name": "ben_0173382.pdf",
+    "shard": "0173",
+    "member": "0173382.pdf",
+    "sha256": "059b663f91ae179f1fb0b36ffe70189e638f8cb2ab361773a095dd04c7fd87a4",
+    "category": "multilingual_non_latin",
+    "lang": "ben"
+  },
+  {
+    "name": "ben_0182450.pdf",
+    "shard": "0182",
+    "member": "0182450.pdf",
+    "sha256": "05e64e29111017311cdbafb4b24abc95ba53fcd491587bbfa44c30e63e489462",
+    "category": "multilingual_non_latin",
+    "lang": "ben"
+  },
+  {
+    "name": "bul_0002370.pdf",
+    "shard": "0002",
+    "member": "0002370.pdf",
+    "sha256": "00138fcb611268b317adbc6d1faa9f22be62f81ea42f1a7de4e791354c514b57",
+    "category": "multilingual_non_latin",
+    "lang": "bul"
+  },
+  {
+    "name": "bul_0004387.pdf",
+    "shard": "0004",
+    "member": "0004387.pdf",
+    "sha256": "00242d58832ba5304dd765e6f866a3232819550ee815f29012d692e481bc0e06",
+    "category": "multilingual_non_latin",
+    "lang": "bul"
+  },
+  {
+    "name": "bul_0019010.pdf",
+    "shard": "0019",
+    "member": "0019010.pdf",
+    "sha256": "009ddb783df0ddfd0971c886d94f17cd87e014630747df192cb1c50873317a9f",
+    "category": "multilingual_non_latin",
+    "lang": "bul"
+  },
+  {
+    "name": "dirty_ara_0039443.pdf",
+    "shard": "0039",
+    "member": "0039443.pdf",
+    "sha256": "01464791b08b545d5a70ce4b9f3d5477566f18fc60ec8fc98a0820a4cef75438",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_ara_0042121.pdf",
+    "shard": "0042",
+    "member": "0042121.pdf",
+    "sha256": "015c1edf2ed4d663f0a5a6b316a21a03ed670296200575aa56fb682cbb1dca79",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_ara_0042125.pdf",
+    "shard": "0042",
+    "member": "0042125.pdf",
+    "sha256": "015c27c3cfaf7305ea1a2ffd7f4084a20ffd17b0235aba9d919e445029c24f74",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_ara_0046578.pdf",
+    "shard": "0046",
+    "member": "0046578.pdf",
+    "sha256": "01810067a07b5548c84a7ae7b4a9d577cfc536ed38fd231f7f7e777c266a1ea8",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_ara_0056153.pdf",
+    "shard": "0056",
+    "member": "0056153.pdf",
+    "sha256": "01d1303c402fc216dcc49fa67a950e28a258b3feeb231c074712b76b1fcbecb9",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ara_0114896.pdf",
+    "shard": "0114",
+    "member": "0114896.pdf",
+    "sha256": "03b8ddbdd344dc3b1aa1d506294c249a3cb8dbec55aaceabcfccace5fe6ad99b",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_ara_0227374.pdf",
+    "shard": "0227",
+    "member": "0227374.pdf",
+    "sha256": "075bf64b3f14819e2a2f6682adafb6b156fb86b41252d96d44bb40d27e7182dc",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_ara_0248181.pdf",
+    "shard": "0248",
+    "member": "0248181.pdf",
+    "sha256": "0808fefb7d7fe4153c0efbc5ecf0c06bc2b933fb26b1eccb76c0449759c453b0",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_ara_0255236.pdf",
+    "shard": "0255",
+    "member": "0255236.pdf",
+    "sha256": "08439e628f3f95aac9afba5cd43d5c695f08694b3d6d2359cd9ea4287c7ab4b0",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_ara_0324557.pdf",
+    "shard": "0324",
+    "member": "0324557.pdf",
+    "sha256": "0a7f88a7b0511129bc1794e8aa27d708a3f0cdda879d7634232237080b17af73",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ara_0331842.pdf",
+    "shard": "0331",
+    "member": "0331842.pdf",
+    "sha256": "0abbc1012b7e7122bc4a7c179a555fbaf606e63ca6a63da30eeedb120ac216ee",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ara_0420059.pdf",
+    "shard": "0420",
+    "member": "0420059.pdf",
+    "sha256": "0d98b60f53c8049bf911ef9fab8573551507421ceea85c05ee7717a87e06258c",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ara_0715287.pdf",
+    "shard": "0715",
+    "member": "0715287.pdf",
+    "sha256": "17176ceb2890dd272b7e88cb39106b02859352f9df3197f3b6e7b8cb8b43496b",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ara_1616418.pdf",
+    "shard": "1616",
+    "member": "1616418.pdf",
+    "sha256": "34218f1a5a50f7596836b58eae9651d0e327b475202007e6422332304c5216f0",
+    "category": "multilingual_non_latin",
+    "lang": "ara",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ben_0509109.pdf",
+    "shard": "0509",
+    "member": "0509109.pdf",
+    "sha256": "10735336a8548a019d746224f4a9f67e40e557653fe491758770809b03b93b66",
+    "category": "multilingual_non_latin",
+    "lang": "ben",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ben_0527369.pdf",
+    "shard": "0527",
+    "member": "0527369.pdf",
+    "sha256": "110a2ba782452416b503cddb6eaefbaa3c1011a227d4d4d23737ae5190d040f8",
+    "category": "multilingual_non_latin",
+    "lang": "ben",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ben_0588717.pdf",
+    "shard": "0588",
+    "member": "0588717.pdf",
+    "sha256": "13027f6cb395ec37a8fc2db1955a867d818b473e72bf8256fdb842ee47da8f05",
+    "category": "multilingual_non_latin",
+    "lang": "ben",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ben_0708550.pdf",
+    "shard": "0708",
+    "member": "0708550.pdf",
+    "sha256": "16e04936b321ca699c8dbe4dd52366286c07b93615f76f8d1865d4dc1bbcc166",
+    "category": "multilingual_non_latin",
+    "lang": "ben",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ben_1425370.pdf",
+    "shard": "1425",
+    "member": "1425370.pdf",
+    "sha256": "2df347b552739138bb97e9ab8188f6563cf49c03b4144c40c2baf2ae818bef0f",
+    "category": "multilingual_non_latin",
+    "lang": "ben",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ben_2150877.pdf",
+    "shard": "2150",
+    "member": "2150877.pdf",
+    "sha256": "4557ddf99d8bf3151c94be597348a50c390ceef80fb26db591e78fea690bb013",
+    "category": "multilingual_non_latin",
+    "lang": "ben",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ell_0029640.pdf",
+    "shard": "0029",
+    "member": "0029640.pdf",
+    "sha256": "00f501982d4c4a7f1b8a7a82a034b712c4f2305a4fd035503c9a36b4fb1bb377",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_ell_0065655.pdf",
+    "shard": "0065",
+    "member": "0065655.pdf",
+    "sha256": "022048089d04547ec79ad65e422982aee6318e3adf60c86114b696900594f9cf",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ell_0096137.pdf",
+    "shard": "0096",
+    "member": "0096137.pdf",
+    "sha256": "031cf21ded5f4c9f7ee6216fbc587483d48aa0aad30230c2e632cf826bd37cd8",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_ell_0100636.pdf",
+    "shard": "0100",
+    "member": "0100636.pdf",
+    "sha256": "034364842a1ab0c4710e6759f9421a840c781749f82601a6a57b5d7e87f229ac",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_ell_0155585.pdf",
+    "shard": "0155",
+    "member": "0155585.pdf",
+    "sha256": "0508b0e8a570b054de2288377f90809cc96c0dd8f07ecc45a24d9183b3598235",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_ell_0282359.pdf",
+    "shard": "0282",
+    "member": "0282359.pdf",
+    "sha256": "09245062e4eb7460b8083365bc562c0e1a4fd273992274886066ab91d45b52ba",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ell_0446618.pdf",
+    "shard": "0446",
+    "member": "0446618.pdf",
+    "sha256": "0e728bc68433c777fe075b7cf90c5dc8f551f44812bc8d9fb5cfc44f20e2ceae",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ell_0861123.pdf",
+    "shard": "0861",
+    "member": "0861123.pdf",
+    "sha256": "1bc981b4eadaf2d9e245d4e0d5a6a6f1d7b505f975dc55728f982d13bcbfd3b3",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ell_0949048.pdf",
+    "shard": "0949",
+    "member": "0949048.pdf",
+    "sha256": "1e9ba6c9135fffe901f0f9021b0e3a216a5b1c15775f8ab4625a51b101afc471",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ell_1057922.pdf",
+    "shard": "1057",
+    "member": "1057922.pdf",
+    "sha256": "221e1d904a0fde15dfb6f45adbadb5cb3d33ed813634b580c797d2230381f4a4",
+    "category": "multilingual_non_latin",
+    "lang": "ell",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_fas_0057081.pdf",
+    "shard": "0057",
+    "member": "0057081.pdf",
+    "sha256": "01d8abfa1e650771dd616764715e59b95bda3176dff890330600ca47009a732f",
+    "category": "multilingual_non_latin",
+    "lang": "fas",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_fas_0133052.pdf",
+    "shard": "0133",
+    "member": "0133052.pdf",
+    "sha256": "044e6123bcc14c62d941f49e0c94e11cd77d3efcb834c5aafc24f0619debf65f",
+    "category": "multilingual_non_latin",
+    "lang": "fas",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_fas_0242039.pdf",
+    "shard": "0242",
+    "member": "0242039.pdf",
+    "sha256": "07d65c3a7b7dc75e097fbc070eedb33f8a1818eaaf6f957a839896deda1d7511",
+    "category": "multilingual_non_latin",
+    "lang": "fas",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_fas_0373848.pdf",
+    "shard": "0373",
+    "member": "0373848.pdf",
+    "sha256": "0c1a739c831e417d5cc905fca7512dfd9a027e1155d174cced5c285dbb8dce43",
+    "category": "multilingual_non_latin",
+    "lang": "fas",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_fas_0420029.pdf",
+    "shard": "0420",
+    "member": "0420029.pdf",
+    "sha256": "0d986fd6f6f96b5e4a36f3045a3640d6f4b6fba00d3c1e4858482f58ece43d1e",
+    "category": "multilingual_non_latin",
+    "lang": "fas",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_fas_0523331.pdf",
+    "shard": "0523",
+    "member": "0523331.pdf",
+    "sha256": "10e96cc086ee416aeb0f07cbb9852573c927584390fcafd51436b36142ec03b2",
+    "category": "multilingual_non_latin",
+    "lang": "fas",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_fas_0538844.pdf",
+    "shard": "0538",
+    "member": "0538844.pdf",
+    "sha256": "1169d3df4f919097bfe557cba0b0c77ffea5ae427c958af9e21700234e0e859c",
+    "category": "multilingual_non_latin",
+    "lang": "fas",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_fas_0611846.pdf",
+    "shard": "0611",
+    "member": "0611846.pdf",
+    "sha256": "13c2855405b8df048e9f6f052e076beb317333e371923f0c3839e29c7609f423",
+    "category": "multilingual_non_latin",
+    "lang": "fas",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_fas_0790048.pdf",
+    "shard": "0790",
+    "member": "0790048.pdf",
+    "sha256": "197e751d814025b51ffa57bca709a11bc21677ef763363ab3b7df807b9f7e847",
+    "category": "multilingual_non_latin",
+    "lang": "fas",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_heb_0108045.pdf",
+    "shard": "0108",
+    "member": "0108045.pdf",
+    "sha256": "037fec5b6dbbd2fc3b53bca52130f860924e1e6fcce7350a481e9dbc287e394e",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_heb_0120971.pdf",
+    "shard": "0120",
+    "member": "0120971.pdf",
+    "sha256": "03eb0d369089e53c5c4cbb0ed6276ef42c571649f6f3834c2d8fb9028e2d66f0",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_heb_0232293.pdf",
+    "shard": "0232",
+    "member": "0232293.pdf",
+    "sha256": "0784959a93ffa5f476d023033a1bdc3fa7939b3862ebc11f8a88a53d8dbfaf2e",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_heb_0361235.pdf",
+    "shard": "0361",
+    "member": "0361235.pdf",
+    "sha256": "0bb1926ba7906a029dc9490f444679bb22a9f9cb341aef6339436cc9c4f85d8e",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_heb_0567033.pdf",
+    "shard": "0567",
+    "member": "0567033.pdf",
+    "sha256": "12508908178d0ae3e412107225af0992df17a0b8338b5472eb4d92dd1f1a3fd1",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_heb_0749986.pdf",
+    "shard": "0749",
+    "member": "0749986.pdf",
+    "sha256": "18352bcf7a0cf6d8952840f2cc6b1b813fc0a92a2db873ea689975c0776180d2",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_heb_0752819.pdf",
+    "shard": "0752",
+    "member": "0752819.pdf",
+    "sha256": "184c6becf5c33f83eba93d9cf2399832f05be16a45aaac4dd36628272f4cf450",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_heb_1020199.pdf",
+    "shard": "1020",
+    "member": "1020199.pdf",
+    "sha256": "20e5ccd7e76f31814a0a80afbc7fcb083ba419812ace685db0b62bf448938484",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_heb_1302637.pdf",
+    "shard": "1302",
+    "member": "1302637.pdf",
+    "sha256": "2a01645a7b00302567faaaff19c9b4eecb0019abffdabb0f33abc8121dc95f22",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_heb_1513926.pdf",
+    "shard": "1513",
+    "member": "1513926.pdf",
+    "sha256": "30d16cb86ee9edba0d51e7d288b45870fff07fce4166aa5f77d5806fb50b32e7",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_heb_2728636.pdf",
+    "shard": "2728",
+    "member": "2728636.pdf",
+    "sha256": "5801d374639c46c6af333186f256e000e619f91d1d7bf13964aaae54acc66c5e",
+    "category": "multilingual_non_latin",
+    "lang": "heb",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_hin_0326603.pdf",
+    "shard": "0326",
+    "member": "0326603.pdf",
+    "sha256": "0a90496283cea89699cdeae717478c9975d16865dd4b3e999c9c2dae5a4c7aaa",
+    "category": "multilingual_non_latin",
+    "lang": "hin",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_hin_0373713.pdf",
+    "shard": "0373",
+    "member": "0373713.pdf",
+    "sha256": "0c197ccf31c78b5bc427481318080ccaafa00a6f650615b842ced91336e09cc1",
+    "category": "multilingual_non_latin",
+    "lang": "hin",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_hin_0409260.pdf",
+    "shard": "0409",
+    "member": "0409260.pdf",
+    "sha256": "0d3e6760965c33e1dcf446ebf0237dabf1322d0a6369e2f1cbf29c3ed2499df3",
+    "category": "multilingual_non_latin",
+    "lang": "hin",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_hin_0458925.pdf",
+    "shard": "0458",
+    "member": "0458925.pdf",
+    "sha256": "0ed7b4e2e7f708b6d56017ac3eaa7d029b5c572425dff0ee6940f04a09a2ae32",
+    "category": "multilingual_non_latin",
+    "lang": "hin",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_hin_0660953.pdf",
+    "shard": "0660",
+    "member": "0660953.pdf",
+    "sha256": "15564a6bfb6b876dfc36ff7dd0f9a6ea8729cf63914c66e3de747267aa69aa88",
+    "category": "multilingual_non_latin",
+    "lang": "hin",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_hin_0886374.pdf",
+    "shard": "0886",
+    "member": "0886374.pdf",
+    "sha256": "1c97e6c5ef8e1059862d2867e359ca807129454f2fc9fec86aeecae23bb402ab",
+    "category": "multilingual_non_latin",
+    "lang": "hin",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_jpn_0003623.pdf",
+    "shard": "0003",
+    "member": "0003623.pdf",
+    "sha256": "001dea88763154cce172cc2b5782763b48d88835d8c7b3c5024d78f9e6c673b2",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_jpn_0004752.pdf",
+    "shard": "0004",
+    "member": "0004752.pdf",
+    "sha256": "0027486d35522872805a7e9a3f3809cdd127dbc96e28b6427a467414328fa9cd",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_jpn_0008745.pdf",
+    "shard": "0008",
+    "member": "0008745.pdf",
+    "sha256": "0047f5c410591770561daa060aeb0cd9181a553762ab01451692032f9b8e5454",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0009339.pdf",
+    "shard": "0009",
+    "member": "0009339.pdf",
+    "sha256": "004d01cf989231bb59073d169d4cb3a11016e9d9f6aae853f98b0868db669210",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0012785.pdf",
+    "shard": "0012",
+    "member": "0012785.pdf",
+    "sha256": "0069b99ae2f27748cf54cd97e6070b25eae77e6cab30c98e6e50d63fda365679",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_jpn_0013285.pdf",
+    "shard": "0013",
+    "member": "0013285.pdf",
+    "sha256": "006dfa6d360c26ac5fcba6a5d17131b992e27adc9e02d7bfecf43fa6ed3ebcca",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_jpn_0016717.pdf",
+    "shard": "0016",
+    "member": "0016717.pdf",
+    "sha256": "008a9151f2cc5e12e0e1fa46d6eac7bc61a66200bd90dc3a13fe9f2107113e0a",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0020272.pdf",
+    "shard": "0020",
+    "member": "0020272.pdf",
+    "sha256": "00a81f093fa9dad94694d5fcc5f99547f9b4a43bb9a234026c4d3d4f40f8630c",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0022802.pdf",
+    "shard": "0022",
+    "member": "0022802.pdf",
+    "sha256": "00bc6625da8a972a30562d713f96f3e8772ab22a54b1fc09c445f82bc1a055c2",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0030719.pdf",
+    "shard": "0030",
+    "member": "0030719.pdf",
+    "sha256": "00fdb68c5a9e18cde6051f7cfbe1f1bb093400d38d0052972fb064933ee0c284",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0031726.pdf",
+    "shard": "0031",
+    "member": "0031726.pdf",
+    "sha256": "0105d55b841ebc6514facc8a16b69685c9f121cba213654550528960afa7844a",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0032133.pdf",
+    "shard": "0032",
+    "member": "0032133.pdf",
+    "sha256": "0109108fdfc6d4b1b1a071dcb7d7368ed90f7df92ce178e7a1e48d921fbbf378",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0035916.pdf",
+    "shard": "0035",
+    "member": "0035916.pdf",
+    "sha256": "0128449b920ec7319ecc0b77367373523c9b0ab01ae3f784a94f20fd730a554e",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0036280.pdf",
+    "shard": "0036",
+    "member": "0036280.pdf",
+    "sha256": "012b6e24dee0762c834b7357b56adf965f74de12ee64f1ad0432e5d0c78c34cc",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0036370.pdf",
+    "shard": "0036",
+    "member": "0036370.pdf",
+    "sha256": "012c1e28716529b8a961b0fcc64a3daa0e9397434494f2ebeef53c3cd6238aef",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0036627.pdf",
+    "shard": "0036",
+    "member": "0036627.pdf",
+    "sha256": "012e27dedafc3a022692b01410e6dfa016f7d267e54dda8df8c50aed6b4ceb7d",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_jpn_0036994.pdf",
+    "shard": "0036",
+    "member": "0036994.pdf",
+    "sha256": "01316d6f39403680b03c914a6d5bf10a4b0b6ecc00df2ee3f9a4d2406afc87f1",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_jpn_0037543.pdf",
+    "shard": "0037",
+    "member": "0037543.pdf",
+    "sha256": "01367e5cb020ace29253b6598a5651a6eeea4d09621500157f0264b3f8653112",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0039833.pdf",
+    "shard": "0039",
+    "member": "0039833.pdf",
+    "sha256": "0149bcb71c2f3cab0df5fef6f36185cf073ae80e9a4ee5bcb19e8a167c075275",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_jpn_0041922.pdf",
+    "shard": "0041",
+    "member": "0041922.pdf",
+    "sha256": "015a73eaffe578ccdd52025585edf83729c28112ada45657cdb9577569002fdc",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0042391.pdf",
+    "shard": "0042",
+    "member": "0042391.pdf",
+    "sha256": "015e5abe35dcd02a21cb914a0968de28bee0becf220af064a3dcba4a0a6f7ddf",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0044594.pdf",
+    "shard": "0044",
+    "member": "0044594.pdf",
+    "sha256": "017081caee71bb484a8dfd97d025a6ddc586b588a8cf452714ebceba63a8f560",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0045855.pdf",
+    "shard": "0045",
+    "member": "0045855.pdf",
+    "sha256": "017b091d91d8d9116df42b791f0e952c36a20dc90e5d881b4198785742daafbe",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0045862.pdf",
+    "shard": "0045",
+    "member": "0045862.pdf",
+    "sha256": "017b15c9e3930c8d0852019b621b4496a1e2cfd73e5f053fdec64f4c5c61237e",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0045911.pdf",
+    "shard": "0045",
+    "member": "0045911.pdf",
+    "sha256": "017b7d27c21d0087d90f2359323e3621e1b48eb03b5bb369a7bb4b3540e14642",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0048951.pdf",
+    "shard": "0048",
+    "member": "0048951.pdf",
+    "sha256": "0194de4fd01be8a8f6d9aabff38410ba10af55145f40bfe6983dccddbaa2d4bb",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0049431.pdf",
+    "shard": "0049",
+    "member": "0049431.pdf",
+    "sha256": "0198c0e3a30f0920db90e7ca3190095f7a2f5f3d7e84047acbbf7e6a12a47ee4",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "regional_producer_jpn"
+  },
+  {
+    "name": "dirty_jpn_0052492.pdf",
+    "shard": "0052",
+    "member": "0052492.pdf",
+    "sha256": "01b234baa9369a4fb75b87b1305aa5b3fcc963717c26701337f6d6557cbd7f81",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_jpn_0055385.pdf",
+    "shard": "0055",
+    "member": "0055385.pdf",
+    "sha256": "01caa038776b7100f8dd64a767dc3f0d3cf4c4281bcead53cac66ef7fc171010",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_jpn_0147605.pdf",
+    "shard": "0147",
+    "member": "0147605.pdf",
+    "sha256": "04c77a37029b9036ae068d79e30a02c2dfe0460b2a9db8b99a3dc18d4d488dd7",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_jpn_0336846.pdf",
+    "shard": "0336",
+    "member": "0336846.pdf",
+    "sha256": "0ae5137a30101a11e94e14657bf99bc5e4c2ccb3b02cee8d9f7be328951ac5d4",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_jpn_0718450.pdf",
+    "shard": "0718",
+    "member": "0718450.pdf",
+    "sha256": "17319577dfc34e3d378f58dab7d40ab12b31873ac91adc50b96f2bc7d40c6392",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_jpn_1009690.pdf",
+    "shard": "1009",
+    "member": "1009690.pdf",
+    "sha256": "208e15f3b7d01e0dbf22cf094dc1c104e59f230dc9f93621d39bbb70147c3776",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_jpn_1298909.pdf",
+    "shard": "1298",
+    "member": "1298909.pdf",
+    "sha256": "29e3aead9b9b6448f0b55047a081fbb595c91fb491e9da4f81286011384403ba",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_jpn_1827448.pdf",
+    "shard": "1827",
+    "member": "1827448.pdf",
+    "sha256": "3aed1e72d1b755dd27701b5c05e19fa125942057e11bc340fc7b484b7b50e21c",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_jpn_1932157.pdf",
+    "shard": "1932",
+    "member": "1932157.pdf",
+    "sha256": "3e4eb5d8868dd0f601e346fdbfc4ce38c46854057d3bf8ab26397749e0871c48",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_kor_0004528.pdf",
+    "shard": "0004",
+    "member": "0004528.pdf",
+    "sha256": "00258a5220bdd4e3ed79d6c1c3bd4152db9b00c8afc9113b7231928fac2f2c9d",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_kor_0005411.pdf",
+    "shard": "0005",
+    "member": "0005411.pdf",
+    "sha256": "002c61ac6d6322fd1d182a5acad6b9afd34d44b64417e7ab3e1290877013c469",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_kor_0006572.pdf",
+    "shard": "0006",
+    "member": "0006572.pdf",
+    "sha256": "00359e3331e148c925a2278836be342cf41c8d6e471880d457ba81ae9fddff69",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_kor_0006869.pdf",
+    "shard": "0006",
+    "member": "0006869.pdf",
+    "sha256": "00380a55f504288a27429b54f03671587c5bafd2c93ae9bd8be603d67241891b",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_kor_0008577.pdf",
+    "shard": "0008",
+    "member": "0008577.pdf",
+    "sha256": "00467c41b5f1b3b9d89e1e7865536fa9d6c0af974c82c5e5d736a82625a96331",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_kor_0008950.pdf",
+    "shard": "0008",
+    "member": "0008950.pdf",
+    "sha256": "0049d95c4729b4cd8cb01aa9b1d54da861e4008a98028f2938e2613c69def7d3",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_kor_0147514.pdf",
+    "shard": "0147",
+    "member": "0147514.pdf",
+    "sha256": "04c6c779f45636e319f1cd4f335ec84d2494b063c487cbfd5d169df47ac22e18",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_kor_0215238.pdf",
+    "shard": "0215",
+    "member": "0215238.pdf",
+    "sha256": "06f5f8774062417ec406845842f2981a4b942b7f3cf2781a0eca74c05e8d4627",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_kor_0286113.pdf",
+    "shard": "0286",
+    "member": "0286113.pdf",
+    "sha256": "094293b3353b667f44ff2b1de46ec33249b827de2d090b6648fd573f68bc3ee6",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_kor_0327318.pdf",
+    "shard": "0327",
+    "member": "0327318.pdf",
+    "sha256": "0a9606157fb7a083591075f45e2d9cf2fff712af44a4d9e15639c8d17c851190",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_kor_0336538.pdf",
+    "shard": "0336",
+    "member": "0336538.pdf",
+    "sha256": "0ae27729cfa583d6064c0435d3deeb75176b6cd65ebd79ffcf38ad02e211c2e2",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_kor_0365349.pdf",
+    "shard": "0365",
+    "member": "0365349.pdf",
+    "sha256": "0bd3a0ca3da95faecb3a395620bf78103c2403dbd09bcbec55c6e53d8b90d06d",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_kor_0387139.pdf",
+    "shard": "0387",
+    "member": "0387139.pdf",
+    "sha256": "0c8914dce46a127df1ee30b756b31f467750d6ba10ceeb6e2e0e5054122a05f8",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_kor_1502934.pdf",
+    "shard": "1502",
+    "member": "1502934.pdf",
+    "sha256": "3076aea3fb073f702f18d4cf6b74294249bc52b379903afe717421a34837be5b",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_kor_1513913.pdf",
+    "shard": "1513",
+    "member": "1513913.pdf",
+    "sha256": "30d152129456309eb2448dfc07fc8323e2393970b77352a9cd6ac1e89ef7bfbf",
+    "category": "multilingual_non_latin",
+    "lang": "kor",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_rus_0005014.pdf",
+    "shard": "0005",
+    "member": "0005014.pdf",
+    "sha256": "002942e4193cd4a9944d19eca33afffd06928c398b002c75e9e16e47461064d4",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_rus_0006435.pdf",
+    "shard": "0006",
+    "member": "0006435.pdf",
+    "sha256": "0034bc356c44660420b3cfed0408427e0ed88e8797e736da390ca6daddcff4f4",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_rus_0007557.pdf",
+    "shard": "0007",
+    "member": "0007557.pdf",
+    "sha256": "003dca43cdc50597604b2b393ba4b068a3181e2b8698228292eff3fd42e92218",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_rus_0007913.pdf",
+    "shard": "0007",
+    "member": "0007913.pdf",
+    "sha256": "0040d60ce2db43caeff29977a4540e9033a4c42927aebf1d0cea74c2abf8a91f",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_rus_0045136.pdf",
+    "shard": "0045",
+    "member": "0045136.pdf",
+    "sha256": "0175142782d38449508f48b6e0d9b502b6f9492c6f57c76482b06730a5e18fd5",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_rus_0071589.pdf",
+    "shard": "0071",
+    "member": "0071589.pdf",
+    "sha256": "0250ffa8ed6bb145a89c0082d62921fdc441f33ca2c0d3db53673684f6e3856a",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_rus_0167899.pdf",
+    "shard": "0167",
+    "member": "0167899.pdf",
+    "sha256": "056eec7426087739adfbdfdce8fc7d0268e96de86b6143aede6964fd23853653",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_rus_0199857.pdf",
+    "shard": "0199",
+    "member": "0199857.pdf",
+    "sha256": "067797b629c7a8e49e8c61e66ce04c65ae370be68031f6f41700da1c94981839",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_rus_0243540.pdf",
+    "shard": "0243",
+    "member": "0243540.pdf",
+    "sha256": "07e2a00723320ef3736e02e6cf57c5cc781d0d259ad5dbc4c2b373908810363b",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_rus_0268075.pdf",
+    "shard": "0268",
+    "member": "0268075.pdf",
+    "sha256": "08aef61cc6d1efda19bb786d7638a240a3008e0cdf631d59febc6136586b54fd",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_rus_0271709.pdf",
+    "shard": "0271",
+    "member": "0271709.pdf",
+    "sha256": "08cd28c4b0b899dc7450f6f5b577c097fa9c2280b167114e563ccd006adb0ea8",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_rus_0325809.pdf",
+    "shard": "0325",
+    "member": "0325809.pdf",
+    "sha256": "0a8a06cc77090c75198a96da2c288e87c72a1a84d9c4420083d5a4fc1a5439f8",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_rus_1623412.pdf",
+    "shard": "1623",
+    "member": "1623412.pdf",
+    "sha256": "345bb910d7413f7ba9d8109cfeeac9de005d0dd4f51c3897220882035b5ec6d3",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_rus_2653201.pdf",
+    "shard": "2653",
+    "member": "2653201.pdf",
+    "sha256": "5592dab7ac3ddd34579b0772b6a783a4fafdff36116df8f46af63d1e35a28de3",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_rus_2881204.pdf",
+    "shard": "2881",
+    "member": "2881204.pdf",
+    "sha256": "5cf16de832910ad6089c8bae6a5d315a088191a0f376797dbcc31061fed6548b",
+    "category": "multilingual_non_latin",
+    "lang": "rus",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_tam_0311206.pdf",
+    "shard": "0311",
+    "member": "0311206.pdf",
+    "sha256": "0a0fef0c4baf5e3104c57110da9e2902c92f1203da2e27f798ec3dcdfcb7d94f",
+    "category": "multilingual_non_latin",
+    "lang": "tam",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_tam_0337949.pdf",
+    "shard": "0337",
+    "member": "0337949.pdf",
+    "sha256": "0aee5469510ecd7114a32f73f3b0e223268b3ffecab5e47d4a06ea80ce0cb385",
+    "category": "multilingual_non_latin",
+    "lang": "tam",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_tam_0337978.pdf",
+    "shard": "0337",
+    "member": "0337978.pdf",
+    "sha256": "0aee90120a3609d5bc8376631d7098b0cf15b76c5c9b402a48b2e077388612e3",
+    "category": "multilingual_non_latin",
+    "lang": "tam",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_tam_0399584.pdf",
+    "shard": "0399",
+    "member": "0399584.pdf",
+    "sha256": "0cee94d34b72a0f4ac22a6ecc64a29111b43ce058db75d2ec3b9d4f220d313b8",
+    "category": "multilingual_non_latin",
+    "lang": "tam",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_tha_0007468.pdf",
+    "shard": "0007",
+    "member": "0007468.pdf",
+    "sha256": "003cf9401b2554fbcc10c3bc3ef8938113e8553e47c1b3493a876bc0b7e5553c",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_tha_0009808.pdf",
+    "shard": "0009",
+    "member": "0009808.pdf",
+    "sha256": "0050c68ab982881c8f241526f82809823c58c6abbcf8d496a05cfbc3a4a00237",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_tha_0012681.pdf",
+    "shard": "0012",
+    "member": "0012681.pdf",
+    "sha256": "0068f2f8425213c4c4a9472cbdd9f3d75658280dbab97189a984a23fec603660",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_tha_0147352.pdf",
+    "shard": "0147",
+    "member": "0147352.pdf",
+    "sha256": "04c58b1f403f2afd57eabac43484fb72f055274d4db4d14808ac6eb1eb1c2c67",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_tha_0154577.pdf",
+    "shard": "0154",
+    "member": "0154577.pdf",
+    "sha256": "050034ec0d8b36bb3b7702bfa28cb26b7d250ccb7864cda3418b53e5402ec2a8",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_tha_0155398.pdf",
+    "shard": "0155",
+    "member": "0155398.pdf",
+    "sha256": "0506f01d3409586ac1cf8e35e6e374344a0cd77f46350f861a6a92fc1e2c0307",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_tha_0171230.pdf",
+    "shard": "0171",
+    "member": "0171230.pdf",
+    "sha256": "0589d25906c5a3bcb927f15bffad73b0ea9bb5b54be801c6a6ca6fe695f6a03a",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_tha_0185958.pdf",
+    "shard": "0185",
+    "member": "0185958.pdf",
+    "sha256": "06038d6e1b7b90b94681560eb353180e5c2474586c1d6c2f4b34e8d8cc4daa73",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_tha_0189707.pdf",
+    "shard": "0189",
+    "member": "0189707.pdf",
+    "sha256": "062280e69be7fe6aa780019dc608acb442078842625df07cde74c32415ff5083",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_tha_0489455.pdf",
+    "shard": "0489",
+    "member": "0489455.pdf",
+    "sha256": "0fd296295ff04e9c3ee3b226e54827fed19b2791fa14c717f0e92268c2268a57",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_tha_0503168.pdf",
+    "shard": "0503",
+    "member": "0503168.pdf",
+    "sha256": "10434bca3e0ad051fa85410a3b048b93c535efc77fb60a04071ce207df76d2bc",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_tha_0673333.pdf",
+    "shard": "0673",
+    "member": "0673333.pdf",
+    "sha256": "15bc257c33761a1a5a5b4bb79ca447f41dbeb35db5f8f00b6b6bfb06a0e63098",
+    "category": "multilingual_non_latin",
+    "lang": "tha",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ukr_0007182.pdf",
+    "shard": "0007",
+    "member": "0007182.pdf",
+    "sha256": "003a7b3a2410fd0489c9b6b755fa1257c13fc9963a8330e75c5335c3316230f6",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_ukr_0008004.pdf",
+    "shard": "0008",
+    "member": "0008004.pdf",
+    "sha256": "00417a76fe97cde0c575f64ae004c6957b5dad70e401486aba43ba18f927adac",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_ukr_0028599.pdf",
+    "shard": "0028",
+    "member": "0028599.pdf",
+    "sha256": "00ecd1c94d71ecb401258fbdf71f4bbfee72e83569a4c0db771e70f39e756d53",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "regional_producer_other"
+  },
+  {
+    "name": "dirty_ukr_0129615.pdf",
+    "shard": "0129",
+    "member": "0129615.pdf",
+    "sha256": "043202e3dc1b09b79b8c59f678968254cfa934eff65580b54c6989a8dd1c7a1e",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_ukr_0249183.pdf",
+    "shard": "0249",
+    "member": "0249183.pdf",
+    "sha256": "08119347ce51ce553f45cd24866e9d393167d1536b2e065d9c313052bb2ed4dd",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ukr_0470910.pdf",
+    "shard": "0470",
+    "member": "0470910.pdf",
+    "sha256": "0f3b425b32df1eed4ec6c2852175ef14b4ce280ed71403763168e45d317c5954",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ukr_0966012.pdf",
+    "shard": "0966",
+    "member": "0966012.pdf",
+    "sha256": "1f2742af5ea794c2271653341675ba7c9c4044c0bdd5082798c4322c7f7e5c17",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ukr_0984884.pdf",
+    "shard": "0984",
+    "member": "0984884.pdf",
+    "sha256": "1fc2810fdc6d70fa2e3d872a47ee00d8d7c6d9469d68391e42c7b9373d1b0efd",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_ukr_1158789.pdf",
+    "shard": "1158",
+    "member": "1158789.pdf",
+    "sha256": "25615be5d60cb6acf5717aecebca00c01c0f14791ca88ead0c75a28fb7db724b",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_ukr_1644530.pdf",
+    "shard": "1644",
+    "member": "1644530.pdf",
+    "sha256": "350bda3c8eaffaa34c99b229616c0c31844c3b26b431c3e34ed91ed24ace9932",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_ukr_2240297.pdf",
+    "shard": "2240",
+    "member": "2240297.pdf",
+    "sha256": "483fd43ee580b077852c31c8fd95310b774db06d22b73ac2a2648c630d838b2f",
+    "category": "multilingual_non_latin",
+    "lang": "ukr",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_vie_0140308.pdf",
+    "shard": "0140",
+    "member": "0140308.pdf",
+    "sha256": "04894a046ced0792644d3ed3b5cc5b29ac221974200939233a559de900204772",
+    "category": "multilingual_non_latin",
+    "lang": "vie",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_vie_0171371.pdf",
+    "shard": "0171",
+    "member": "0171371.pdf",
+    "sha256": "058ae31efa813c838d87c6dbc10dd0d52e5354c4e455ebc118a768d159013e70",
+    "category": "multilingual_non_latin",
+    "lang": "vie",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_vie_0319083.pdf",
+    "shard": "0319",
+    "member": "0319083.pdf",
+    "sha256": "0a5270aa6344c7ed8cfe534c9236d9a47947af2b067d85cb2fd43539ff634524",
+    "category": "multilingual_non_latin",
+    "lang": "vie",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_vie_0334932.pdf",
+    "shard": "0334",
+    "member": "0334932.pdf",
+    "sha256": "0ad5352c768a987d89b4d461c7864adf7659ade9ec9d62440ba5b89f8d6e4bcc",
+    "category": "multilingual_non_latin",
+    "lang": "vie",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_vie_0420435.pdf",
+    "shard": "0420",
+    "member": "0420435.pdf",
+    "sha256": "0d9b87c337eca06746b1f23f92788cac879aac80541372e86c857d0565ff1889",
+    "category": "multilingual_non_latin",
+    "lang": "vie",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_vie_0464859.pdf",
+    "shard": "0464",
+    "member": "0464859.pdf",
+    "sha256": "0f0897c98354896f2ead2cee15d982b6eba26bb78694c50332b1e304f5a40e3e",
+    "category": "multilingual_non_latin",
+    "lang": "vie",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_vie_0501643.pdf",
+    "shard": "0501",
+    "member": "0501643.pdf",
+    "sha256": "103701be943845af08bab73b60cd16d0c739c13e3f2df8e4c2a44dd048209361",
+    "category": "multilingual_non_latin",
+    "lang": "vie",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_vie_1086110.pdf",
+    "shard": "1086",
+    "member": "1086110.pdf",
+    "sha256": "230883f3dfe4c97cef09cf6e4960fa2e150f1b2a6e4664388b012cbaa3420dd5",
+    "category": "multilingual_non_latin",
+    "lang": "vie",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_zho-simp_0002298.pdf",
+    "shard": "0002",
+    "member": "0002298.pdf",
+    "sha256": "00131800b85fe57d8120b6a11866e90b70ee230944ec8fc4c58762c60928b9ae",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_zho-simp_0018073.pdf",
+    "shard": "0018",
+    "member": "0018073.pdf",
+    "sha256": "00962145f80d84275ba44d336c16a7712221a84101e81059d6bc9f87ede5b498",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_zho-simp_0018761.pdf",
+    "shard": "0018",
+    "member": "0018761.pdf",
+    "sha256": "009bd7829236fd6fb01bed4b7b92ddfbc8a25b514ca46e87b057bdff899e6460",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_zho-simp_0024751.pdf",
+    "shard": "0024",
+    "member": "0024751.pdf",
+    "sha256": "00cc5ff7a4986a0eee510ae6401d0901deddff8e521e32e1ec4ebd3ef802593b",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_zho-simp_0025340.pdf",
+    "shard": "0025",
+    "member": "0025340.pdf",
+    "sha256": "00d11a2d7cf603da8b84ca65b673efd14f0e45785dbafd117e373b201b31a925",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_zho-simp_0026552.pdf",
+    "shard": "0026",
+    "member": "0026552.pdf",
+    "sha256": "00db549632c3cb3e892e4d516f997e16075a8de995b9a5a158754721e3207207",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_zho-simp_0030029.pdf",
+    "shard": "0030",
+    "member": "0030029.pdf",
+    "sha256": "00f847bcf41b15f816480b1a25ec06bc6d4be0dce9363ef346b0563e05d07e06",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_zho-simp_0039062.pdf",
+    "shard": "0039",
+    "member": "0039062.pdf",
+    "sha256": "0142d6695cab5a4b69dd8ca0c1719b837fc5be1aacf9e5569fd599012ec3f65a",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-simp_0061647.pdf",
+    "shard": "0061",
+    "member": "0061647.pdf",
+    "sha256": "01fe7a9e8864443fd1bac6a88b0f3a12fd6474f9fae7f74aa653001120c5d6b1",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-simp_0099267.pdf",
+    "shard": "0099",
+    "member": "0099267.pdf",
+    "sha256": "0337c016f6ebcb10d498fa4c720fb0abf0b566a7ec307db81950b442d2c90ff6",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_zho-simp_0106665.pdf",
+    "shard": "0106",
+    "member": "0106665.pdf",
+    "sha256": "0374e4c3eed8c2744940ad6757ccf2127e799160b33f604c0ed0762113a2567d",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-simp_0223525.pdf",
+    "shard": "0223",
+    "member": "0223525.pdf",
+    "sha256": "073c4431a28cc313948a042b47133215e52ce4e9666590f31153a5a1b71e9723",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-simp_0249078.pdf",
+    "shard": "0249",
+    "member": "0249078.pdf",
+    "sha256": "081080103554c6c14443882b10b7dd0f31ff006aad6f2c6723aeae03078ce6b5",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_zho-simp_0273589.pdf",
+    "shard": "0273",
+    "member": "0273589.pdf",
+    "sha256": "08dcc5b385b0865ae649d799aabd5da74c120053fe29a7276f44be96c99265be",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_zho-simp_0281553.pdf",
+    "shard": "0281",
+    "member": "0281553.pdf",
+    "sha256": "091dc1d8959fdb7acf6718352e6e83013a8f1e38a2e15beb744de44479b175eb",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-simp_0295441.pdf",
+    "shard": "0295",
+    "member": "0295441.pdf",
+    "sha256": "098e2f2e4330e03275ccd7956c03d2e7e8ec86168395b40bc6bcc752e7eefd4b",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-simp_0392114.pdf",
+    "shard": "0392",
+    "member": "0392114.pdf",
+    "sha256": "0cb0d6fbcc2f25e3942d2cebb8457ed38091d3db31e7160e5e702d6362279fd8",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_zho-simp_0430835.pdf",
+    "shard": "0430",
+    "member": "0430835.pdf",
+    "sha256": "0df1291eb615acd6adae54fc6e32f3053f2c78333f3b4e6b4297879a10325908",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_zho-simp_0448466.pdf",
+    "shard": "0448",
+    "member": "0448466.pdf",
+    "sha256": "0e8248c3691961bd59a2ea61e24c459bba43a180defe5c319c0298fc7cc680d5",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_zho-trad_0030661.pdf",
+    "shard": "0030",
+    "member": "0030661.pdf",
+    "sha256": "00fd3c526af50b29a394e4c7638b89c79db390149a7ff235220b3730cf7c2db3",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-trad_0048248.pdf",
+    "shard": "0048",
+    "member": "0048248.pdf",
+    "sha256": "018f2cba1f8045621f734773af5b174d163a5299e97afa287a48611c01a572be",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_zho-trad_0049537.pdf",
+    "shard": "0049",
+    "member": "0049537.pdf",
+    "sha256": "0199c260a6eb0d6662adc1834b577c458cc7915408c3b97dc99508f537dee53d",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-trad_0096106.pdf",
+    "shard": "0096",
+    "member": "0096106.pdf",
+    "sha256": "031cb00c28bf8bb7e239b537f44be219328eb2c344efd5dfab3254627cf6f662",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_zho-trad_0097378.pdf",
+    "shard": "0097",
+    "member": "0097378.pdf",
+    "sha256": "03279e13312e8592e33ec763c7f47801147c4f5688dabfe4549f02c787411536",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_zho-trad_0125890.pdf",
+    "shard": "0125",
+    "member": "0125890.pdf",
+    "sha256": "04132223d24ba56afd33451669d8a704e8387bcd7f4ccc6a52fae2359ec52dc4",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "regional_producer_kor_zho"
+  },
+  {
+    "name": "dirty_zho-trad_0225709.pdf",
+    "shard": "0225",
+    "member": "0225709.pdf",
+    "sha256": "074d90d7f81c3398f54496f7b661d13d92e872849e59df9c21aeb5af30426689",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-trad_0280976.pdf",
+    "shard": "0280",
+    "member": "0280976.pdf",
+    "sha256": "0918f404cebcfbe7136721d3286ac0745168151f8049fc54327da3b000c4a09d",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_zho-trad_0292493.pdf",
+    "shard": "0292",
+    "member": "0292493.pdf",
+    "sha256": "097664fee2cd5292ab488872449b51df7a69e7fb7292e2b1aedd900cd0b6e10e",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "non_embedded_nonlatin"
+  },
+  {
+    "name": "dirty_zho-trad_0437999.pdf",
+    "shard": "0437",
+    "member": "0437999.pdf",
+    "sha256": "0e2b1e31721dfe0eee911eda9e74daca8274739dc99f911edd4259c8fd26da1a",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_zho-trad_0467776.pdf",
+    "shard": "0467",
+    "member": "0467776.pdf",
+    "sha256": "0f208f94d8e145da7faa5de49110b6bfd730e275607bec618ea1f78d1d80b48f",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "unmapped_cjk_nonlatin"
+  },
+  {
+    "name": "dirty_zho-trad_0534201.pdf",
+    "shard": "0534",
+    "member": "0534201.pdf",
+    "sha256": "114323a972f6c79582a179921b8831803c75343e0a141a9b5d38d185f3241809",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-trad_0596496.pdf",
+    "shard": "0596",
+    "member": "0596496.pdf",
+    "sha256": "13422e148dce6cfe9009bff5252dd94e58a39d449f5a6ce198d0a60463a0edc4",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "parse_or_container_err"
+  },
+  {
+    "name": "dirty_zho-trad_0718190.pdf",
+    "shard": "0718",
+    "member": "0718190.pdf",
+    "sha256": "172f5e6243111390a9a3d56280eab1af51465103c55d49a1dc0381ce98f128ac",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "dirty_zho-trad_0787470.pdf",
+    "shard": "0787",
+    "member": "0787470.pdf",
+    "sha256": "19692a3e6a4f2b5b8238185e7dd16910a48cd0ebef69b4a56145ba261d608c59",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad",
+    "signal": "damaged_font"
+  },
+  {
+    "name": "ell_0002391.pdf",
+    "shard": "0002",
+    "member": "0002391.pdf",
+    "sha256": "0013c1f601055b9cb85d15cfa02d30f9532fe7baabdfb06b8e3d7f01089b4e63",
+    "category": "multilingual_non_latin",
+    "lang": "ell"
+  },
+  {
+    "name": "ell_0002762.pdf",
+    "shard": "0002",
+    "member": "0002762.pdf",
+    "sha256": "0016ac3dd7ccbdd68645392939848bba1f396f462cc201046b6a89282abbdd3c",
+    "category": "multilingual_non_latin",
+    "lang": "ell"
+  },
+  {
+    "name": "ell_0004402.pdf",
+    "shard": "0004",
+    "member": "0004402.pdf",
+    "sha256": "00244db0bf8db000bb119adf675eb9ab28a44ec874c69f1097d4582c31351e63",
+    "category": "multilingual_non_latin",
+    "lang": "ell"
+  },
+  {
+    "name": "ell_0023699.pdf",
+    "shard": "0023",
+    "member": "0023699.pdf",
+    "sha256": "00c3961ad1129d7701371db8e0d794aa0050678c0d1f48f1e84337d0170ca248",
+    "category": "multilingual_non_latin",
+    "lang": "ell"
+  },
+  {
+    "name": "ell_0032886.pdf",
+    "shard": "0032",
+    "member": "0032886.pdf",
+    "sha256": "010f3a7babc5c17fdaaa6de621ae6554068f2543579911ca65fcdda1f6427c7c",
+    "category": "multilingual_non_latin",
+    "lang": "ell"
+  },
+  {
+    "name": "ell_0034354.pdf",
+    "shard": "0034",
+    "member": "0034354.pdf",
+    "sha256": "011b238d17ae7f3697c0ca5c81a715f1bbdc16661f2087849be20d0a0cf063b6",
+    "category": "multilingual_non_latin",
+    "lang": "ell"
+  },
+  {
+    "name": "ell_0034963.pdf",
+    "shard": "0034",
+    "member": "0034963.pdf",
+    "sha256": "012041bc801f90d2841cbbe3a8543918237263105a0e7cc666b87f58f8735eff",
+    "category": "multilingual_non_latin",
+    "lang": "ell"
+  },
+  {
+    "name": "ell_0044201.pdf",
+    "shard": "0044",
+    "member": "0044201.pdf",
+    "sha256": "016d0da9b8627b9c92eccc412e0b4e7bd99d5134c2b5f96e21c19c08d6a99a9a",
+    "category": "multilingual_non_latin",
+    "lang": "ell"
+  },
+  {
+    "name": "ell_0047362.pdf",
+    "shard": "0047",
+    "member": "0047362.pdf",
+    "sha256": "0187a21757b4adee4916a1ea23c2668387e201cc5180733336e9d76a265e41ec",
+    "category": "multilingual_non_latin",
+    "lang": "ell"
+  },
+  {
+    "name": "fas_0013588.pdf",
+    "shard": "0013",
+    "member": "0013588.pdf",
+    "sha256": "007060eb7f1a7219663ca7a82f6042a1daa78708094cd369242179807a927538",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0014236.pdf",
+    "shard": "0014",
+    "member": "0014236.pdf",
+    "sha256": "0076181e550742895ca3c7b04f738862292615b2bc3404cdc1f1d2970494ce73",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0039387.pdf",
+    "shard": "0039",
+    "member": "0039387.pdf",
+    "sha256": "0145a5c6d06f777ee42bbacd7d44e53ef913dbf711fa14e1ba2b148c8bd4dec1",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0052348.pdf",
+    "shard": "0052",
+    "member": "0052348.pdf",
+    "sha256": "01b0d172a74468c4b817fcb30a22bdd4be37a798b399297b7938be426c7b173f",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0075314.pdf",
+    "shard": "0075",
+    "member": "0075314.pdf",
+    "sha256": "026ff5fe9e887ede46fef150d19eb0be6faf874a2ecf73fed1c313a2ca61c602",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0127268.pdf",
+    "shard": "0127",
+    "member": "0127268.pdf",
+    "sha256": "041e7996e028eff145b40d6c9449c5efd94c3668a231891e516209d23ffae053",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0140344.pdf",
+    "shard": "0140",
+    "member": "0140344.pdf",
+    "sha256": "04899834e94977b4c87ddd5f42d146e01c4cf370e21419563747e6932292217d",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0171295.pdf",
+    "shard": "0171",
+    "member": "0171295.pdf",
+    "sha256": "058a4bedfaf0cae8bfd84e1d3b2c9e323f8b2a435a887636d24a82442bbcbe1b",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0178580.pdf",
+    "shard": "0178",
+    "member": "0178580.pdf",
+    "sha256": "05c6248c60258710b09788bcd15f61b2d50ef23e9941510162f3e5291c63c874",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0192232.pdf",
+    "shard": "0192",
+    "member": "0192232.pdf",
+    "sha256": "0637d43732f8120d6d041cc4cb25d52e4d0dcd4d2613a5f7902c8ef116e6e619",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0199223.pdf",
+    "shard": "0199",
+    "member": "0199223.pdf",
+    "sha256": "06726484ef8b37c898c7fd5a20571ed4990862d4315e3e59585802e1c3b49b4e",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0239867.pdf",
+    "shard": "0239",
+    "member": "0239867.pdf",
+    "sha256": "07c47ba3c6eacfbe5dbcee71f8c8da43c6ab18dbdf6b365f5508400a9a9db1ef",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "fas_0244335.pdf",
+    "shard": "0244",
+    "member": "0244335.pdf",
+    "sha256": "07e8e58dd0256db92e7c689f089bdb0714bdbb856afaa09950092b7958d985ff",
+    "category": "multilingual_non_latin",
+    "lang": "fas"
+  },
+  {
+    "name": "guj_0034628.pdf",
+    "shard": "0034",
+    "member": "0034628.pdf",
+    "sha256": "011d71c52fe94dc7504b2ab2c4dbe8841c7cc7acca1cbb11efa08ed85f83cb86",
+    "category": "multilingual_non_latin",
+    "lang": "guj"
+  },
+  {
+    "name": "guj_0181799.pdf",
+    "shard": "0181",
+    "member": "0181799.pdf",
+    "sha256": "05e128e684c47c3522f52a1408307be037937d9c0af5920595b909678e939e37",
+    "category": "multilingual_non_latin",
+    "lang": "guj"
+  },
+  {
+    "name": "heb_0004361.pdf",
+    "shard": "0004",
+    "member": "0004361.pdf",
+    "sha256": "0023ec712ed97b875f43848192ccfb50e6398a0e27181797c4a6574f42f1b71b",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0007956.pdf",
+    "shard": "0007",
+    "member": "0007956.pdf",
+    "sha256": "00412bad2bdd599979dddd276f8fe3612aa9beaa42790a60a71630c5939e1385",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0008101.pdf",
+    "shard": "0008",
+    "member": "0008101.pdf",
+    "sha256": "00423ac769b435809044b16b8fd5c136b385d93605bddb20a35f935f071f8944",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0008195.pdf",
+    "shard": "0008",
+    "member": "0008195.pdf",
+    "sha256": "0043122688cafbbbcb1a39ef30039aaac2cb92f9f4d29cb88a05b87f5e3e5da9",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0008392.pdf",
+    "shard": "0008",
+    "member": "0008392.pdf",
+    "sha256": "0044bef8ab7eed97ff14bcf9be7844625cc7d46d6b48aab9e7ff9a14e5f567f4",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0016907.pdf",
+    "shard": "0016",
+    "member": "0016907.pdf",
+    "sha256": "008c4f6ec45233cec623d9f3729fbb13cbb8484606d693edfe9a2eedc6865b82",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0017554.pdf",
+    "shard": "0017",
+    "member": "0017554.pdf",
+    "sha256": "0091a741bfc74438282a4c14bf56a788509d3d3171ef94e8c2f281a79f8e26cd",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0021653.pdf",
+    "shard": "0021",
+    "member": "0021653.pdf",
+    "sha256": "00b32b79668635b87ff5952542706bc85a71fb00c2c5ec6e962003eaccd9c4bf",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0032225.pdf",
+    "shard": "0032",
+    "member": "0032225.pdf",
+    "sha256": "0109bac69b5a079792f2950ff1f83610d812cfeca283f379d2589cf3f801724a",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0033406.pdf",
+    "shard": "0033",
+    "member": "0033406.pdf",
+    "sha256": "011363ebcdc6a2ec1550fbd7591ef84356b028df24ce267d209ca58bc471b333",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0036552.pdf",
+    "shard": "0036",
+    "member": "0036552.pdf",
+    "sha256": "012d9886c4ef9a2a7f11e989140586245cb10cf0e287c49a1814e2c3ce7901e1",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0040432.pdf",
+    "shard": "0040",
+    "member": "0040432.pdf",
+    "sha256": "014e6ee9d0a44738cea11ea218a212862bf6cd286ec3ef04bb3d1cdb045edc27",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0040537.pdf",
+    "shard": "0040",
+    "member": "0040537.pdf",
+    "sha256": "014f4bb1397e964276e5549bee27dd1d58d6d3d16572623909752b2b957c9e9e",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0040773.pdf",
+    "shard": "0040",
+    "member": "0040773.pdf",
+    "sha256": "01515b312ac70a49e8dd1684f03b433664282dcaa61b7c471bbd5a574759a409",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0049621.pdf",
+    "shard": "0049",
+    "member": "0049621.pdf",
+    "sha256": "019a7dab0fd6ce0f2cc24c58119ace20c3f522f70404391afe324d9c288fa91f",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0059881.pdf",
+    "shard": "0059",
+    "member": "0059881.pdf",
+    "sha256": "01ef8d4fc90e85e3c706922a65db4d9bcdf746c2403f8988fb99ed9a8cd07777",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0069514.pdf",
+    "shard": "0069",
+    "member": "0069514.pdf",
+    "sha256": "023fe014286504a170ff67ae4b31af5f0158adb88f257c70ed1d3c9a6a069ba3",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0087582.pdf",
+    "shard": "0087",
+    "member": "0087582.pdf",
+    "sha256": "02d63182d21bde82ea40d8c201706684d7f28bf65c534d3f4d3b1cabdaf25061",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0093144.pdf",
+    "shard": "0093",
+    "member": "0093144.pdf",
+    "sha256": "030449f389489287ca77415966dd60e2cc555ed4a7365dad6dbf3d4e6f12c0d5",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0095867.pdf",
+    "shard": "0095",
+    "member": "0095867.pdf",
+    "sha256": "031ab4891ab9f8152931799e945bf39125119aeeede47edd5071dba2d5e9ed07",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0096928.pdf",
+    "shard": "0096",
+    "member": "0096928.pdf",
+    "sha256": "03239ec810a3e1741cc7bfddd9e71d403063b0cc88f4141307234986df78b0e6",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0103167.pdf",
+    "shard": "0103",
+    "member": "0103167.pdf",
+    "sha256": "03580801040288093e497984283532886bb1054f14a756149038a87de9df9c9b",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0106087.pdf",
+    "shard": "0106",
+    "member": "0106087.pdf",
+    "sha256": "0370656c500a0dc6817ad10be450d3e9d7c9bb9d2fce2ff19c469dab5e51e923",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0108815.pdf",
+    "shard": "0108",
+    "member": "0108815.pdf",
+    "sha256": "0385f7c0eb792ded94802216ad9d4d2f4512c993e4942edbab640de6974e2986",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0117252.pdf",
+    "shard": "0117",
+    "member": "0117252.pdf",
+    "sha256": "03cc61450f0e103a5cd91197a22d3ccfe9537180f0556c6bc013d2fe0387fafd",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0124113.pdf",
+    "shard": "0124",
+    "member": "0124113.pdf",
+    "sha256": "0404fae705fccaf42ed00a788c8d733e0e0d6854b3447c23dd8e5ee5b64aebcf",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0139328.pdf",
+    "shard": "0139",
+    "member": "0139328.pdf",
+    "sha256": "0481c8a68ee4966cdd387f1080fad5071e73ae01015c88e45fadae0642bd9a37",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0141351.pdf",
+    "shard": "0141",
+    "member": "0141351.pdf",
+    "sha256": "049284a7cdca741d843ad08913f8b763b07b07e8fc3a139a49e1c7189f42ac87",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0147237.pdf",
+    "shard": "0147",
+    "member": "0147237.pdf",
+    "sha256": "04c49c7b2ea2cc47183c97ee2557fb42c81a2db0406fe27f995ed9f2f966739f",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "heb_0149523.pdf",
+    "shard": "0149",
+    "member": "0149523.pdf",
+    "sha256": "04d75a990ddf12d848e1cb53ba2edc3487e763221cf8efe865f28f6da92970c9",
+    "category": "multilingual_non_latin",
+    "lang": "heb"
+  },
+  {
+    "name": "hin_0010912.pdf",
+    "shard": "0010",
+    "member": "0010912.pdf",
+    "sha256": "005a322233a76b27c21c42841122b6fd4b7548c008f4cd34bfbc0211cb4b717e",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0017980.pdf",
+    "shard": "0017",
+    "member": "0017980.pdf",
+    "sha256": "0095515b45c360251da12db448cf9811484a5d4eaf07d9c72ee10d4655d5d062",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0021624.pdf",
+    "shard": "0021",
+    "member": "0021624.pdf",
+    "sha256": "00b2fad3c2bfc07ab05b6d6db310575dd1e917e12576e5690d367835298c4161",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0022968.pdf",
+    "shard": "0022",
+    "member": "0022968.pdf",
+    "sha256": "00bda2daf137bed0bfb231d66d7dcae701fe9fd119023637c1dd044dac51b68b",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0024495.pdf",
+    "shard": "0024",
+    "member": "0024495.pdf",
+    "sha256": "00ca5dbb8ca1cc9e69c644938c2c94c8db3bc972e58804dfb470d1899070fbd8",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0028639.pdf",
+    "shard": "0028",
+    "member": "0028639.pdf",
+    "sha256": "00ed0feb5d7a243d24037a7a1280741af66ddd0a98e0958c3807441f040ca129",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0028873.pdf",
+    "shard": "0028",
+    "member": "0028873.pdf",
+    "sha256": "00ef22c4cc3e6e95420b560da1c771110d1c5387993e24f2c40d8201b5c81e88",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0030476.pdf",
+    "shard": "0030",
+    "member": "0030476.pdf",
+    "sha256": "00fbe451e7db7c99f82e26cb8f16ea027072e1d2a71685d6771e37fba8d94d06",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0035114.pdf",
+    "shard": "0035",
+    "member": "0035114.pdf",
+    "sha256": "012184ad916823c34c7c7ba65caf70b8202c1c6e65d42b69f9743e7d02e3f429",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0045946.pdf",
+    "shard": "0045",
+    "member": "0045946.pdf",
+    "sha256": "017bd403b26e083d40ceba624d54cd7bca410093d9a7601cc7ab47e4c3ae6535",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0065151.pdf",
+    "shard": "0065",
+    "member": "0065151.pdf",
+    "sha256": "021bbc6842f0f55e211b4570da4a29db50406733000e05da9109892e156894c5",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0092647.pdf",
+    "shard": "0092",
+    "member": "0092647.pdf",
+    "sha256": "02ffef96a0d007044b25eca04f28cee57508fca3036f0cb0986f9c9afe6fbc05",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0093266.pdf",
+    "shard": "0093",
+    "member": "0093266.pdf",
+    "sha256": "03055521a407829a49737bfa88936ae5ceaa04341654eda09b10250f5edbdca4",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0103897.pdf",
+    "shard": "0103",
+    "member": "0103897.pdf",
+    "sha256": "035e109f5d3e6bb9ef77e28f36126d895d715df2b8772c017282815104ac0df0",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0104229.pdf",
+    "shard": "0104",
+    "member": "0104229.pdf",
+    "sha256": "0360c571611d0d23f58c3c62b82b5450d86fb457ed9df8048a0262199c2c6aba",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0109048.pdf",
+    "shard": "0109",
+    "member": "0109048.pdf",
+    "sha256": "0387e1cd6dcbd88f6c027c94fdcc08099ddc2d40a9575c58a404530bff73a443",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0117348.pdf",
+    "shard": "0117",
+    "member": "0117348.pdf",
+    "sha256": "03cd3b812c9dfc4cd5180082137a06cba1fe03edd4555b4916f431929f879d1a",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0131449.pdf",
+    "shard": "0131",
+    "member": "0131449.pdf",
+    "sha256": "04414bad531e768fe362c5d5ce0ca82765a8414e2ce4527771c4c37d1fd292a0",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0135586.pdf",
+    "shard": "0135",
+    "member": "0135586.pdf",
+    "sha256": "0463dbf25013286cdd283f5b8f1711eb81faf7e9124de3ac05813a626498d133",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0137061.pdf",
+    "shard": "0137",
+    "member": "0137061.pdf",
+    "sha256": "046fc6e155b2e0d186fc8fbbc0a3553a9eef915c11ec4ced85163d8752988b34",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0142582.pdf",
+    "shard": "0142",
+    "member": "0142582.pdf",
+    "sha256": "049d41d4ee67813239c3cd1c23d898ef3a0c55063a91c6a5f96232da7136fe4a",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0191186.pdf",
+    "shard": "0191",
+    "member": "0191186.pdf",
+    "sha256": "062f02ee0e8e6ba2a1e0db1862cff626bfeb8de973feb42e5c2b3c3bc9484bf5",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0229801.pdf",
+    "shard": "0229",
+    "member": "0229801.pdf",
+    "sha256": "076fac025264be6690e432cffc03e7955ba3c86321a1e8e750ed983ef9be2e6d",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "hin_0257247.pdf",
+    "shard": "0257",
+    "member": "0257247.pdf",
+    "sha256": "0854dd692f311ff4568fed226e679f27e959fdd6cbb244f58ebad6899d636af9",
+    "category": "multilingual_non_latin",
+    "lang": "hin"
+  },
+  {
+    "name": "jpn_0002012.pdf",
+    "shard": "0002",
+    "member": "0002012.pdf",
+    "sha256": "0010cf57fec174489d2e705f8a949a3a594fc3c48c2b2d2487eea5f5f1af3274",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002040.pdf",
+    "shard": "0002",
+    "member": "0002040.pdf",
+    "sha256": "001107a558ae91c7eedf3574540cbe81d46d036c08330f512ecee1d1d819cb46",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002120.pdf",
+    "shard": "0002",
+    "member": "0002120.pdf",
+    "sha256": "0011bee0eb9dab0ccacd713befac92dc322771103e02af6f0d9f8ab1408524b0",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002127.pdf",
+    "shard": "0002",
+    "member": "0002127.pdf",
+    "sha256": "0011d4ef435c5656b8833c9cba374b34f9675e0e2d662f0c2f16e7b643e93dd5",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002362.pdf",
+    "shard": "0002",
+    "member": "0002362.pdf",
+    "sha256": "00137855ce65fdd2ae14beb07788539a8b77e4922bf09e503ecb015e7dc11b6b",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002369.pdf",
+    "shard": "0002",
+    "member": "0002369.pdf",
+    "sha256": "00138fa7bb01448f804f582d77016f183f96782766c621e4d7ce2ce69d8d0a80",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002459.pdf",
+    "shard": "0002",
+    "member": "0002459.pdf",
+    "sha256": "00145ebaa1011cea76ebad5134324e044f93742c7e71db3da2b6d3cbdf46627a",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002567.pdf",
+    "shard": "0002",
+    "member": "0002567.pdf",
+    "sha256": "00152e2749c27c44fb53990f90301baf5b68b184ee88148209c00e355d4e0f59",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002651.pdf",
+    "shard": "0002",
+    "member": "0002651.pdf",
+    "sha256": "0015eaf78f31698313b2624efafefa78967cd56a9f11f6894298dce6c3de2261",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002849.pdf",
+    "shard": "0002",
+    "member": "0002849.pdf",
+    "sha256": "00176907792f99823dba45c1bf92eefab7dbf674790810ab591a4f655fd6ad5e",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0002928.pdf",
+    "shard": "0002",
+    "member": "0002928.pdf",
+    "sha256": "00180bf601e6860554e18027b905ce3bff6e311ec43db01037e418e61b74ee02",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0003210.pdf",
+    "shard": "0003",
+    "member": "0003210.pdf",
+    "sha256": "001a7f42cafe0d299afbeaf97a39e5ca31d1708c3dcd2d2df727220a23a75892",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0003261.pdf",
+    "shard": "0003",
+    "member": "0003261.pdf",
+    "sha256": "001ade263d2e3efc3ea8342df0584f81862ad95eaefe0ebf54ab8fcad086392b",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0003420.pdf",
+    "shard": "0003",
+    "member": "0003420.pdf",
+    "sha256": "001c1e2d7541938dfe0a798c1ba0d55aa4319c56555fa3c14f70dcf0eb308f02",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0003603.pdf",
+    "shard": "0003",
+    "member": "0003603.pdf",
+    "sha256": "001dcdccf1f10e504314fb767ec7c6df8c6294d485f5a0c3b5a1f4b80052ccff",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0003865.pdf",
+    "shard": "0003",
+    "member": "0003865.pdf",
+    "sha256": "001fef057e39b8fe754e56dcbbdffc79db5603d0a223a374b2927fe18154cd77",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0004045.pdf",
+    "shard": "0004",
+    "member": "0004045.pdf",
+    "sha256": "0021521c542ba4e7fc44f94e599afadc7119979153a6f74fb04347c612c96d92",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0004158.pdf",
+    "shard": "0004",
+    "member": "0004158.pdf",
+    "sha256": "00223c49b61b292f849f4ec53b0ac2905364284a9a1e038807dd348503dbf83c",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0004325.pdf",
+    "shard": "0004",
+    "member": "0004325.pdf",
+    "sha256": "0023aea4252844002ff37e6bd9b4c58bd5b29c998286fce1e7955b3319cd9c77",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0004897.pdf",
+    "shard": "0004",
+    "member": "0004897.pdf",
+    "sha256": "00287617455cbceba19977b928a5fd25ffbea704eeec654b21c478ba0072fe4c",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005018.pdf",
+    "shard": "0005",
+    "member": "0005018.pdf",
+    "sha256": "00294726b4909a20fedc1da60fcd8e507bc45f29f70e675999214e1a8a871581",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005105.pdf",
+    "shard": "0005",
+    "member": "0005105.pdf",
+    "sha256": "002a0b0daa3307d73a386a2f356b0bb061012c1c8f1c33cdc436e42364e40fd6",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005293.pdf",
+    "shard": "0005",
+    "member": "0005293.pdf",
+    "sha256": "002b54f67fd0251e4990ac5b81ab0da8a5dc44e89ccc1e5f23f1f912928cf081",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005350.pdf",
+    "shard": "0005",
+    "member": "0005350.pdf",
+    "sha256": "002be0d865d9b88484c1a68da4d490fe1c1014e20e5bd4e1fec3572beca1dbfe",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005522.pdf",
+    "shard": "0005",
+    "member": "0005522.pdf",
+    "sha256": "002d5998810e276b4891b833621c884acae4fc29a019409952e379378fcaefec",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005524.pdf",
+    "shard": "0005",
+    "member": "0005524.pdf",
+    "sha256": "002d5f5cdd4264427a954dbdf2b33bff92ab33373869bff68b0a4f4bc94948af",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005535.pdf",
+    "shard": "0005",
+    "member": "0005535.pdf",
+    "sha256": "002d71ab948002b64a317ba55d9fd0d4f3dd773beaff9de46515780edcd817ba",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005586.pdf",
+    "shard": "0005",
+    "member": "0005586.pdf",
+    "sha256": "002de327a6184378050ecebfcc31e4fe105e9b2aa7a20e4282df6bf25b065b1c",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005707.pdf",
+    "shard": "0005",
+    "member": "0005707.pdf",
+    "sha256": "002ee15055f0e578f4521198f4f6623226e865176d4a22c19ea947145a757bc7",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0005795.pdf",
+    "shard": "0005",
+    "member": "0005795.pdf",
+    "sha256": "002f7256ff14f6ac7b0c4f4f1aa61985dfb33a6f685e733130f9e6ce944bc428",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0006071.pdf",
+    "shard": "0006",
+    "member": "0006071.pdf",
+    "sha256": "00319b0add346f808d28f3c773132b82bb13265cfb1556832ecea80a27ad933d",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0006079.pdf",
+    "shard": "0006",
+    "member": "0006079.pdf",
+    "sha256": "0031b0c92b2a910ac0263394c43fd41074e05d0c657524e696460a7c643a1f07",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0006744.pdf",
+    "shard": "0006",
+    "member": "0006744.pdf",
+    "sha256": "0036f0b475feacd917736e9fc135ddae46c86dedabe1e817c6c2b1a8a072c4da",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0006883.pdf",
+    "shard": "0006",
+    "member": "0006883.pdf",
+    "sha256": "0038244d349b3625b3de3ead1c99459f8a6bdeb34f901be85d9f6e2ecffd3a8a",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0007045.pdf",
+    "shard": "0007",
+    "member": "0007045.pdf",
+    "sha256": "003975fa510567b4389578e694c25944b06116d09eae81125e64ea71d8e3dbe2",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0007066.pdf",
+    "shard": "0007",
+    "member": "0007066.pdf",
+    "sha256": "0039a355272864205a06c8cfa480bbf74681954ab5de61f7b71b5b28c85c06d2",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0007111.pdf",
+    "shard": "0007",
+    "member": "0007111.pdf",
+    "sha256": "0039f4c3a75d2b5cd65885acc69d0cc0e9dc95930d6fd0e893260e5b98e37ba6",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0007456.pdf",
+    "shard": "0007",
+    "member": "0007456.pdf",
+    "sha256": "003cea82d92b92f713cd74b0be09ccea05168b58d8ffbe895d694816c25e85bc",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0007494.pdf",
+    "shard": "0007",
+    "member": "0007494.pdf",
+    "sha256": "003d39d93e43634e0f8b2ee78d8027dbac5bad651aa9ffd80b958627a213c331",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0007720.pdf",
+    "shard": "0007",
+    "member": "0007720.pdf",
+    "sha256": "003f0ec7e2c459bb724659eae966555d6719766b90ae64c4c4ea6e88dc36a271",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0007841.pdf",
+    "shard": "0007",
+    "member": "0007841.pdf",
+    "sha256": "00401932fa95b390306b54d2702989734544b89507ade5fd8b8f0d9e68ed8f73",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0007912.pdf",
+    "shard": "0007",
+    "member": "0007912.pdf",
+    "sha256": "0040d46d535d16384f75a098e66b39ed107f1b16cb1779b77d6e813c526c07e4",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0007946.pdf",
+    "shard": "0007",
+    "member": "0007946.pdf",
+    "sha256": "004113b25b07096c1479658eefd2ee8f0f1a8069943dcaa317f50a13cd113fac",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0008257.pdf",
+    "shard": "0008",
+    "member": "0008257.pdf",
+    "sha256": "0043a9fbc4166347a1a53a1051e7b5b7bc07b372cef8cd7c92c7ec7e8df7e4e3",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0008636.pdf",
+    "shard": "0008",
+    "member": "0008636.pdf",
+    "sha256": "00471819853d18b1bf2260b1ac8b69fb36fd109037d4d2a8b0beccbdcecf6622",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0008816.pdf",
+    "shard": "0008",
+    "member": "0008816.pdf",
+    "sha256": "0048a0794a214ef622bdab2e769f1245e375cdf97ba9cd0a9696bfb1c91491a9",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0009565.pdf",
+    "shard": "0009",
+    "member": "0009565.pdf",
+    "sha256": "004ecd468c7c72ca1b72a0292b26f875a665d8bd10d9b5f63cfb42f3ebc5e43a",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0009576.pdf",
+    "shard": "0009",
+    "member": "0009576.pdf",
+    "sha256": "004eea233b0fa7ddf17b4845a8d5372bbef955e39015fd48f970f231da3b3413",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0009770.pdf",
+    "shard": "0009",
+    "member": "0009770.pdf",
+    "sha256": "00507b0d73ea74c5ee0f41ed23b4219f4dbee18ceecaa9f4aafd657d18ccca6b",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0011640.pdf",
+    "shard": "0011",
+    "member": "0011640.pdf",
+    "sha256": "00606facbe878a36500c3e4a93c043b51dd3c2bbfef304731a57a8e3f9314106",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0012418.pdf",
+    "shard": "0012",
+    "member": "0012418.pdf",
+    "sha256": "0066b7add85a33520097c7b676faf6286fb77722a06bb59602f74ffa57b3ee31",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0012932.pdf",
+    "shard": "0012",
+    "member": "0012932.pdf",
+    "sha256": "006af6fd31333d7715f703e776e06a424c0efdef21e1157b107481054df3d81c",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0013025.pdf",
+    "shard": "0013",
+    "member": "0013025.pdf",
+    "sha256": "006bc08e1794ac2585b5e162a6a235ed0a2b3997d97b4b9880afb13d836150e3",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0013088.pdf",
+    "shard": "0013",
+    "member": "0013088.pdf",
+    "sha256": "006c57e0a8ea09082e4e01c3afe66733b955ca59ac1b25427165f139590aa2e5",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0013211.pdf",
+    "shard": "0013",
+    "member": "0013211.pdf",
+    "sha256": "006d44c098ac19d18320aee75f9c16e72d2173e02891aa6681ec2b29d3807c46",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0013421.pdf",
+    "shard": "0013",
+    "member": "0013421.pdf",
+    "sha256": "006eff35df9dd0289ed5dac1e813ff1ba1b4175df43724cb5c1392e1690dde4a",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0014161.pdf",
+    "shard": "0014",
+    "member": "0014161.pdf",
+    "sha256": "00755c40325ec3b5b059ea555cf6e91ea3965560a476dd31b1a80a42b32d78d7",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0014668.pdf",
+    "shard": "0014",
+    "member": "0014668.pdf",
+    "sha256": "0079670c5aecdba7a685fa6f049d0e486e104f8ebb0d163e2ac65f74b6b056ea",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0014935.pdf",
+    "shard": "0014",
+    "member": "0014935.pdf",
+    "sha256": "007bb91b90896eef415948f4c83e504aabba887e6a6f9c4b558d839f548285a4",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0015466.pdf",
+    "shard": "0015",
+    "member": "0015466.pdf",
+    "sha256": "00800889fafc4ab135d246589b79f05e86e5f9c9a875d92fa607ea93f818620b",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0016403.pdf",
+    "shard": "0016",
+    "member": "0016403.pdf",
+    "sha256": "0087f5e27c6fa56c8ea6b9058808dee1589c668b2754623de9b6b67811b09996",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0017625.pdf",
+    "shard": "0017",
+    "member": "0017625.pdf",
+    "sha256": "00923cfd9d54c5cf86674fa7eb28528b7b8f9aaadbde489654461118f62fc294",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0017649.pdf",
+    "shard": "0017",
+    "member": "0017649.pdf",
+    "sha256": "00925d6081a8750766280e5393da7ec0d126ef7b879ee21c0daded7523f96f58",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0018242.pdf",
+    "shard": "0018",
+    "member": "0018242.pdf",
+    "sha256": "0097977604f78f41d302fd33f8e85b720d088715caaaabe191cff1bf7e42b0dd",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0019058.pdf",
+    "shard": "0019",
+    "member": "0019058.pdf",
+    "sha256": "009e38d6ca2b8e388200fa39e44aea6d04b71bfc3e0c9598143ac6f696e5b8ae",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0019160.pdf",
+    "shard": "0019",
+    "member": "0019160.pdf",
+    "sha256": "009efd7d5b19d5407905ac0a94482a611755729971a605fd2b73574b2afc0c4a",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0019280.pdf",
+    "shard": "0019",
+    "member": "0019280.pdf",
+    "sha256": "009fd192c42ac603c311c7066bffe59fa2575b54762162d2a70df25722c14638",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0019546.pdf",
+    "shard": "0019",
+    "member": "0019546.pdf",
+    "sha256": "00a20cc2c25284bf5daeb2dbcf9cb9b4f07094c3d58acf0ceadd9f705dbd2ea5",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0020334.pdf",
+    "shard": "0020",
+    "member": "0020334.pdf",
+    "sha256": "00a8a673769a33d16b2db29466690982a38d97292583a6afe6916727def003ab",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0020703.pdf",
+    "shard": "0020",
+    "member": "0020703.pdf",
+    "sha256": "00ab68ef23d2ed3fff9d1e19a3d6898c660e11fb3e0c5f444a8a0e9c4705476f",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0021681.pdf",
+    "shard": "0021",
+    "member": "0021681.pdf",
+    "sha256": "00b35a5e7b3bf0ee93d424d2de91c1171caac4f4e35e79b5abd320af2d66910b",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0022029.pdf",
+    "shard": "0022",
+    "member": "0022029.pdf",
+    "sha256": "00b649fb3b088fb189d01977a9ba121719aea915a5575f6704be2dc858e43cc5",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0022216.pdf",
+    "shard": "0022",
+    "member": "0022216.pdf",
+    "sha256": "00b7f04ea44196ac2ecad96f6e34ffe1737fcb17c0f310c5161776570ae5dff9",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0022356.pdf",
+    "shard": "0022",
+    "member": "0022356.pdf",
+    "sha256": "00b90a3f205796a0b6c65eeda566d10839665fc785143d89649bcb2c16fc2cd9",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0022794.pdf",
+    "shard": "0022",
+    "member": "0022794.pdf",
+    "sha256": "00bc4fc198a4bd90ab0a88091097454f9b877a399d5cb828a14dbe9dc86ce044",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0022920.pdf",
+    "shard": "0022",
+    "member": "0022920.pdf",
+    "sha256": "00bd426560ba35be1ea3269c542b5c8f573347a92cd834f7fb79903f1c8ee4be",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0022987.pdf",
+    "shard": "0022",
+    "member": "0022987.pdf",
+    "sha256": "00bde33367fb043425d7e525e2e5260e7892ca88e57ce51ed714a329a5760c46",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0023984.pdf",
+    "shard": "0023",
+    "member": "0023984.pdf",
+    "sha256": "00c61d7b4764e648a258046a076907862b17f317972ece379325a546d1e7add4",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0024855.pdf",
+    "shard": "0024",
+    "member": "0024855.pdf",
+    "sha256": "00cd44d7e6d46a756a3eb042cf7bcb091070a4d9b419005a75c2d3760d5505b2",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0024918.pdf",
+    "shard": "0024",
+    "member": "0024918.pdf",
+    "sha256": "00cdbd2664ff99583bcfd7390778e6839528d55a1a7aea7a9930cd101ac39f02",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0025488.pdf",
+    "shard": "0025",
+    "member": "0025488.pdf",
+    "sha256": "00d25f2a11229620ab8b6980fce534e898ceb0eea3dcd9561c162a27c8fc7658",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0026208.pdf",
+    "shard": "0026",
+    "member": "0026208.pdf",
+    "sha256": "00d863fa31e2ae39e01499af8f80f15ca7703c63171f6904467c7cc2cc349046",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0026620.pdf",
+    "shard": "0026",
+    "member": "0026620.pdf",
+    "sha256": "00dbe2dd3db21256c40b5770751378b5416e19eb96f4ae331acd3ab9c8bf23de",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0027648.pdf",
+    "shard": "0027",
+    "member": "0027648.pdf",
+    "sha256": "00e4b13b7fe6066c1aad880bffbad0db153669d56d26c2530baaa4bfe8840efe",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0028170.pdf",
+    "shard": "0028",
+    "member": "0028170.pdf",
+    "sha256": "00e945b966b454aa5b650a97397af2d82ac04a8eb6e2099349886e8613af444c",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0029515.pdf",
+    "shard": "0029",
+    "member": "0029515.pdf",
+    "sha256": "00f412f9b8b2039822227e778f7671b7b5ecaf2192deaf8bf8926efd2d736fff",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0030589.pdf",
+    "shard": "0030",
+    "member": "0030589.pdf",
+    "sha256": "00fcc1da01bc565c1ca70725baa007f21d4640f28213f364580d586287f31607",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0031301.pdf",
+    "shard": "0031",
+    "member": "0031301.pdf",
+    "sha256": "010268b982060d77346d1f318c20a8bb1672ec1c07099f45d8b7146c45e8e92f",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0031348.pdf",
+    "shard": "0031",
+    "member": "0031348.pdf",
+    "sha256": "0102ba1318ddcf53a17c0955fd6734d6c479ed51e3681600accdd9a7b1afebfa",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0032452.pdf",
+    "shard": "0032",
+    "member": "0032452.pdf",
+    "sha256": "010b83f444b83b40e291461cc54a3a769bc01b3d84615acbafe22e7a9194bb9f",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0034676.pdf",
+    "shard": "0034",
+    "member": "0034676.pdf",
+    "sha256": "011de1960671eea9e16246acfc1f47629a01eb3d4af3f711e218ab3e1c81ebba",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0034939.pdf",
+    "shard": "0034",
+    "member": "0034939.pdf",
+    "sha256": "01201779799b2c180e4e31fe05771cf206fead8e8150281b09fc2a12a73c0329",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0035549.pdf",
+    "shard": "0035",
+    "member": "0035549.pdf",
+    "sha256": "0125577cb640a9e5495f921d0951275e191700098dfe87e999fe9cd362075ada",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0036433.pdf",
+    "shard": "0036",
+    "member": "0036433.pdf",
+    "sha256": "012ca27de1348c03c1716befcdddceb442e7b47c33d51c7894fa461ff723f565",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0037220.pdf",
+    "shard": "0037",
+    "member": "0037220.pdf",
+    "sha256": "013398f50e772990496a3e55047895d6b5d7fbc61097c341650c24ec0466a64d",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0037714.pdf",
+    "shard": "0037",
+    "member": "0037714.pdf",
+    "sha256": "0137da35579b01c816e1d8999a6ee1ac45c42960b3ca95351886eab7bd054878",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0040214.pdf",
+    "shard": "0040",
+    "member": "0040214.pdf",
+    "sha256": "014cbf68f360bc919ae5b0338469e7213fb23c857e0b93f6301df5342747c52b",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0042418.pdf",
+    "shard": "0042",
+    "member": "0042418.pdf",
+    "sha256": "015e930694c937d97fec95e5673b104dbb19768685d379fd20979d56a70ae1cc",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0043851.pdf",
+    "shard": "0043",
+    "member": "0043851.pdf",
+    "sha256": "016a4df55d3ae9be1434b666ae4b27b179bbc8487286e7f8351fb8da192b6392",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0044512.pdf",
+    "shard": "0044",
+    "member": "0044512.pdf",
+    "sha256": "016fc10f812f569bb69d0f62491b0b5f5eb1dfd7bce220eda9b1beb471ba6657",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0045209.pdf",
+    "shard": "0045",
+    "member": "0045209.pdf",
+    "sha256": "01758f97b81a7f582e1638aef276bb09cbcf4660bae6abb5c319cb481da45cd0",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0046961.pdf",
+    "shard": "0046",
+    "member": "0046961.pdf",
+    "sha256": "01843c644d4a4fbbf8e13711dd476b8ef87075906f4c444d68798a98537e4531",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0048650.pdf",
+    "shard": "0048",
+    "member": "0048650.pdf",
+    "sha256": "019252745b522f4bb4d44289706a88b07cf646c9ce07503f8c2e602c561b54f5",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0048859.pdf",
+    "shard": "0048",
+    "member": "0048859.pdf",
+    "sha256": "01940a046d3ec1e02c6e13803ed0dbd4777b51b2b711e123aad8b159c3dc18da",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0049478.pdf",
+    "shard": "0049",
+    "member": "0049478.pdf",
+    "sha256": "0199377059aee07d83ebfb4191339f999f66b39dac13fb41638b8b7719fb2d0d",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "jpn_0050839.pdf",
+    "shard": "0050",
+    "member": "0050839.pdf",
+    "sha256": "01a43203665c2dcc05e31ef9652c2f3bd78876717b655f0c04eb530784a4b5c8",
+    "category": "japanese_cjk_vertical",
+    "lang": "jpn"
+  },
+  {
+    "name": "khm_0094747.pdf",
+    "shard": "0094",
+    "member": "0094747.pdf",
+    "sha256": "0311770b8abd84741a21a2857ffc8ef855fe3a9ef44d28947272a740e4c56a78",
+    "category": "multilingual_non_latin",
+    "lang": "khm"
+  },
+  {
+    "name": "kor_0003566.pdf",
+    "shard": "0003",
+    "member": "0003566.pdf",
+    "sha256": "001d7b235c96e365df441f32ac8f343ec90d87a06e4a780ffd1f6b440d3aff7d",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0003719.pdf",
+    "shard": "0003",
+    "member": "0003719.pdf",
+    "sha256": "001ead0a58a284089abcf6dad8cb785285e5b3e59bfffbf834e99b13514697bf",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0004054.pdf",
+    "shard": "0004",
+    "member": "0004054.pdf",
+    "sha256": "0021592da997b8d5924de2a7f6bbbeca8e8e5087f7ee626fcea2f584f9c9092a",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0005017.pdf",
+    "shard": "0005",
+    "member": "0005017.pdf",
+    "sha256": "002946fefbf67722fe0dac12f9567f74d715915e2f6bc37665477f639837a48a",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0005356.pdf",
+    "shard": "0005",
+    "member": "0005356.pdf",
+    "sha256": "002beece312a5ff9acc91716b4c2b8c476214810a58f4ab13a2897fb7cff62d8",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0005826.pdf",
+    "shard": "0005",
+    "member": "0005826.pdf",
+    "sha256": "002fad0862f7ae7a741735c465566a0bd9ac546009d0e969f58c752a174d4830",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0007980.pdf",
+    "shard": "0007",
+    "member": "0007980.pdf",
+    "sha256": "00414b778732518134fe6f3b3105aa6ac2eed96634746b826da22f2cecd64281",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0010242.pdf",
+    "shard": "0010",
+    "member": "0010242.pdf",
+    "sha256": "005477022be57cfdc3afd9c8b717094dbda1aa1d22bbaf8a2c84fed459708c1a",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0010796.pdf",
+    "shard": "0010",
+    "member": "0010796.pdf",
+    "sha256": "0059466714b40c7fb5841c22b3f4a37925e542f65aed406137209b6cc22b2deb",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0013340.pdf",
+    "shard": "0013",
+    "member": "0013340.pdf",
+    "sha256": "006e692f61766e14c6d51507217d05f577ed372f68029086e1e8b443f2699f42",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0014548.pdf",
+    "shard": "0014",
+    "member": "0014548.pdf",
+    "sha256": "00786554f8444169b298f43176d32641dd05dd6957857d60b6a928ab1a08d768",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0024001.pdf",
+    "shard": "0024",
+    "member": "0024001.pdf",
+    "sha256": "00c63dfea2588714dcb7cb4f1c9865f665007c224f0be46c2368e130e89f0252",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0026279.pdf",
+    "shard": "0026",
+    "member": "0026279.pdf",
+    "sha256": "00d9084504879a5a90c465b352a4d074440dad9cabf3c43e3f177b0c46ad4409",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0027842.pdf",
+    "shard": "0027",
+    "member": "0027842.pdf",
+    "sha256": "00e688da74d9a331d5870473a587b58f74da79d5b4c352d58f65bd6b14d1a166",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0028168.pdf",
+    "shard": "0028",
+    "member": "0028168.pdf",
+    "sha256": "00e9431492b20bb4b9398495d752973ea3a22f4ad76c31ca78e9d5e886b38766",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0029411.pdf",
+    "shard": "0029",
+    "member": "0029411.pdf",
+    "sha256": "00f34676e8674626e13098b458dd2aa73cc8f132039f6d46966283020191139b",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0029561.pdf",
+    "shard": "0029",
+    "member": "0029561.pdf",
+    "sha256": "00f46c228cc8ccfe1c19f60f749ddc98f61da85258d96d28871b699838a39dd6",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0029602.pdf",
+    "shard": "0029",
+    "member": "0029602.pdf",
+    "sha256": "00f4b2d7cb836f96192657e5c0ce6aaf857afd4e3bc12314f9be3c6a9d208b51",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0031433.pdf",
+    "shard": "0031",
+    "member": "0031433.pdf",
+    "sha256": "010346ffd23080dbd73facbc7455ce43bd07f937717ed7b38b37b317e3c33d09",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0032028.pdf",
+    "shard": "0032",
+    "member": "0032028.pdf",
+    "sha256": "010838c9cc2209d860208adffe5faed3d86d98bdc0f01843669b496cf91a95db",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0032181.pdf",
+    "shard": "0032",
+    "member": "0032181.pdf",
+    "sha256": "01097709f8e9e8f7a945cdd3539452d9aa2e15a69e8e0bd81acc2efb19cf8021",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0034096.pdf",
+    "shard": "0034",
+    "member": "0034096.pdf",
+    "sha256": "0118fbb0bc21eb5c3618427bde67ac10ecd435320a5b580b2ac95a8c30be0900",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0037902.pdf",
+    "shard": "0037",
+    "member": "0037902.pdf",
+    "sha256": "0139455b946ef82add8f6951768fefe33e6ed8fe43ed7cfa6d2999bb3ff5dea8",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0044083.pdf",
+    "shard": "0044",
+    "member": "0044083.pdf",
+    "sha256": "016c1f7b1b1f087f1395361cc73f8f627911289b954ffcd248ec8b5aaa39cdc1",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0044956.pdf",
+    "shard": "0044",
+    "member": "0044956.pdf",
+    "sha256": "0173a872b41044724f4a0c50d1dd2fee2fee1b210d3c8c199cede0efdb28b0dc",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0046401.pdf",
+    "shard": "0046",
+    "member": "0046401.pdf",
+    "sha256": "017fc5174b97ca7d62a9e17199f80b861e132b61a148dbb12758bc55d4bb3b25",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0049516.pdf",
+    "shard": "0049",
+    "member": "0049516.pdf",
+    "sha256": "019987a99d39f63a628e43cd3c107e1343e2324e9d45582a3ae338b8e3827709",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0054409.pdf",
+    "shard": "0054",
+    "member": "0054409.pdf",
+    "sha256": "01c291c294398cce946f50ecb351eb211cab41f5b0f7da26c9437ab0596d711d",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0057341.pdf",
+    "shard": "0057",
+    "member": "0057341.pdf",
+    "sha256": "01daa8b406a26f38635f6fa53dd9dfbab327f0ded2652fa00d6e8fcdc6e54249",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0057368.pdf",
+    "shard": "0057",
+    "member": "0057368.pdf",
+    "sha256": "01dadb12e4fe21b75c36bd1d80e022d50e94488ab80c1edadc21ef2fe264e128",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0059259.pdf",
+    "shard": "0059",
+    "member": "0059259.pdf",
+    "sha256": "01eab19bc4ef4a0a8d5442b80c4688f08f3cd2d4bd2a6e2f2e324e0b9934519f",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0062508.pdf",
+    "shard": "0062",
+    "member": "0062508.pdf",
+    "sha256": "0205ac1b32cff66c14b6dd183752b17c6ab1bb3f1712c9fc82b11f59d92533d0",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0064537.pdf",
+    "shard": "0064",
+    "member": "0064537.pdf",
+    "sha256": "0216fc887d4e50603484fb3ec99691c36c1be2709e24a83f458d583298a7ca58",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0065843.pdf",
+    "shard": "0065",
+    "member": "0065843.pdf",
+    "sha256": "02220484abf7d83673fdd6b475d0be44206f0c9957142b7c471113eba24fb635",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0072030.pdf",
+    "shard": "0072",
+    "member": "0072030.pdf",
+    "sha256": "0254d8261d154ee33cff361f2f8a5a23a132d701a98a269edbf4de491273fbf7",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0073842.pdf",
+    "shard": "0073",
+    "member": "0073842.pdf",
+    "sha256": "0263c416282ee65f39527e0ba7f99ba804bcacfa1caf06eb9f1cec2e43a768f6",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0078615.pdf",
+    "shard": "0078",
+    "member": "0078615.pdf",
+    "sha256": "028c00b5c0a84f4d168996812735740d1455da7bd4b6c68fdac5bd74cabe51a6",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0078827.pdf",
+    "shard": "0078",
+    "member": "0078827.pdf",
+    "sha256": "028daedfbee885fc3030d42be560dc69ec7d3f64698b185b90d268db89b738ab",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0081986.pdf",
+    "shard": "0081",
+    "member": "0081986.pdf",
+    "sha256": "02a72d0d921ce7178d5b489b4dbdc4ec86e4d9a7961b4f050ca894c29f26cabf",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0086000.pdf",
+    "shard": "0086",
+    "member": "0086000.pdf",
+    "sha256": "02c903a526695ca6ef6dfbb266d00f0e0d4f19aa4d4ef2bea1eaf4af01f29d7f",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0086726.pdf",
+    "shard": "0086",
+    "member": "0086726.pdf",
+    "sha256": "02cf2d204c3dd2067936dbedb7d753225cfbdb88293a5441fb11c599e9c9d40a",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0092645.pdf",
+    "shard": "0092",
+    "member": "0092645.pdf",
+    "sha256": "02ffe97c1ef683369c32c9e555c734ba483cf3f0ce8b1da822aa697d45a15ce6",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0094702.pdf",
+    "shard": "0094",
+    "member": "0094702.pdf",
+    "sha256": "0310fde09d9219a21fd2dc487f10783e65a00f8f970bb64264cbe12b1b5c11a5",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0097537.pdf",
+    "shard": "0097",
+    "member": "0097537.pdf",
+    "sha256": "0328dc3c6e52161016d967bb0412551369f37d39e1c4e99a777bbf39bf4075e5",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0099692.pdf",
+    "shard": "0099",
+    "member": "0099692.pdf",
+    "sha256": "033b0b5b8a8955898d3dc9bcc10ea2be5fa5d9861ad6fea7b459dc51556b64ae",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0100997.pdf",
+    "shard": "0100",
+    "member": "0100997.pdf",
+    "sha256": "034617c5520e6d950e2b275d212c136cad42cafc0092f33d3a774187239904df",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0113197.pdf",
+    "shard": "0113",
+    "member": "0113197.pdf",
+    "sha256": "03aa7a7f80675572c90d1b0dfca3d390ca1c75c39a7747446f66ef9f1fd41107",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0124771.pdf",
+    "shard": "0124",
+    "member": "0124771.pdf",
+    "sha256": "040a32b532789d1deb7f78085028ac4ffa7c83add4c662060abd295d156ac0e6",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0125754.pdf",
+    "shard": "0125",
+    "member": "0125754.pdf",
+    "sha256": "041206e46c89c7da1ffc74612b9606dee56c279994be6cc49b3fdf56af8c85e9",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0129774.pdf",
+    "shard": "0129",
+    "member": "0129774.pdf",
+    "sha256": "04333ab6f71232f79898f48a3ee4b9c079a94286726c60ecd5dfe677b00214f8",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0131270.pdf",
+    "shard": "0131",
+    "member": "0131270.pdf",
+    "sha256": "043fbd445c4af1c33993a5bd41a59284cad60da71d3a3042dc1147abb64d3bfb",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0141955.pdf",
+    "shard": "0141",
+    "member": "0141955.pdf",
+    "sha256": "0497ae0a378de3d13243de01d5d9e62c0515951ba8f1df705f14b286c0a108ed",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0142402.pdf",
+    "shard": "0142",
+    "member": "0142402.pdf",
+    "sha256": "049b97ea2683ae3c9346713e79265a6d79974bc61c7bd38979f580a31919afa6",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0154848.pdf",
+    "shard": "0154",
+    "member": "0154848.pdf",
+    "sha256": "050256785cdcdc212dc8000dca21afb630a6a11b75eb376f027f92f7d9529fb4",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0157624.pdf",
+    "shard": "0157",
+    "member": "0157624.pdf",
+    "sha256": "0518fe77373849f582d3839951da694508886f77b74d4995dbb7ada6de738548",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0159743.pdf",
+    "shard": "0159",
+    "member": "0159743.pdf",
+    "sha256": "052a58919d904dba257a45f031d30d2f7139821f6bf7cf4f7a37613fa5b328d7",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0163212.pdf",
+    "shard": "0163",
+    "member": "0163212.pdf",
+    "sha256": "0547d0d50105204da22e96426352b9cf665e8f5f91b1df7b8cb1447a799c593d",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0175237.pdf",
+    "shard": "0175",
+    "member": "0175237.pdf",
+    "sha256": "05aa56c56e19d9331f3bcedceaf7ba71176bba61993b4f7762f90576010b0ee5",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0175268.pdf",
+    "shard": "0175",
+    "member": "0175268.pdf",
+    "sha256": "05aaa87912f1d7d1ed4254e166d548599026e067ad83d4195f40ae45d400a939",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0176949.pdf",
+    "shard": "0176",
+    "member": "0176949.pdf",
+    "sha256": "05b89d4ca1a16c3eaca72c926f1a21ab8fce430667b94c7e087c730334e2809a",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0177354.pdf",
+    "shard": "0177",
+    "member": "0177354.pdf",
+    "sha256": "05bc10e7381f31652428b012e7416fbff00ce60ee3e2e0b3851e987d8a8730a4",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0178465.pdf",
+    "shard": "0178",
+    "member": "0178465.pdf",
+    "sha256": "05c554a910ed63a011ee1cff9178c074453b508f3f10d5222ad77ce821570d8a",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0180464.pdf",
+    "shard": "0180",
+    "member": "0180464.pdf",
+    "sha256": "05d5d8949afb414ab04be9eef9f9e8f07e57a863b905eb9f03cc6942aee64c75",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0184038.pdf",
+    "shard": "0184",
+    "member": "0184038.pdf",
+    "sha256": "05f3880ca7876700875e0ff09c5d1c2e87cb338d58521ef7ff1376e110ca1093",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0185447.pdf",
+    "shard": "0185",
+    "member": "0185447.pdf",
+    "sha256": "05ff544f6a72475c476667ed2ec61e718043c88edb916b175cead5ddb1bd7cd7",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0190792.pdf",
+    "shard": "0190",
+    "member": "0190792.pdf",
+    "sha256": "062bc5d0bc5083d9e322d1b463f77dfb25d5cbbda26574ef4ba22dcc4c1323c4",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0197555.pdf",
+    "shard": "0197",
+    "member": "0197555.pdf",
+    "sha256": "06641e967d80e75866cd3f7b0dc79e442033bc5eabe5b5366831ab469a44743d",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0200645.pdf",
+    "shard": "0200",
+    "member": "0200645.pdf",
+    "sha256": "067e74b3c6ff432ed71413db347303cf92ce69590ebe945a0dc23a82b06ace24",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0200732.pdf",
+    "shard": "0200",
+    "member": "0200732.pdf",
+    "sha256": "067f190b208233f3b4b714256041c27374609e21dcbbecdf2728921beb15b3d9",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0218588.pdf",
+    "shard": "0218",
+    "member": "0218588.pdf",
+    "sha256": "071190449d03af3d709e4e9822251634a84466ba7e8cf7cebd9242a957e2df20",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0228477.pdf",
+    "shard": "0228",
+    "member": "0228477.pdf",
+    "sha256": "0764e464f3adb4e376d2cc2b25a84f33b2650665f319d9a5f10e296d810d21a4",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0231720.pdf",
+    "shard": "0231",
+    "member": "0231720.pdf",
+    "sha256": "07801311be6812f4d1d2cb16d8f30432463d7f1bfe387fc2c774d34f41ab29ff",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0243318.pdf",
+    "shard": "0243",
+    "member": "0243318.pdf",
+    "sha256": "07e0d62432f111fc6d6457eb24a5f9084f599506b0f07edb076672a88b3d3166",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "kor_0249024.pdf",
+    "shard": "0249",
+    "member": "0249024.pdf",
+    "sha256": "08101c993f023c8cb7c888217a5c552b913249276e004411d27d415c23d9c37a",
+    "category": "multilingual_non_latin",
+    "lang": "kor"
+  },
+  {
+    "name": "mar_0021255.pdf",
+    "shard": "0021",
+    "member": "0021255.pdf",
+    "sha256": "00afecd1b78a51f5e396f934438ff2b4a4710565288e8e7c061f46fe260a30f3",
+    "category": "multilingual_non_latin",
+    "lang": "mar"
+  },
+  {
+    "name": "mar_0024907.pdf",
+    "shard": "0024",
+    "member": "0024907.pdf",
+    "sha256": "00cdaeed0076f14a5d18faa95971fb18959440cb7871de6dbd6be21052f4576a",
+    "category": "multilingual_non_latin",
+    "lang": "mar"
+  },
+  {
+    "name": "mar_0097475.pdf",
+    "shard": "0097",
+    "member": "0097475.pdf",
+    "sha256": "03285e561f704ab4b8452e9e45c5e909e27efa8b9f7fbcf8e250ba4fd44a9532",
+    "category": "multilingual_non_latin",
+    "lang": "mar"
+  },
+  {
+    "name": "mar_0103815.pdf",
+    "shard": "0103",
+    "member": "0103815.pdf",
+    "sha256": "035d81349c32fcacf63fb151acd3d917c1b1372eff9d0a57c8d463a32cff5eb5",
+    "category": "multilingual_non_latin",
+    "lang": "mar"
+  },
+  {
+    "name": "mar_0161864.pdf",
+    "shard": "0161",
+    "member": "0161864.pdf",
+    "sha256": "053c843fbe13979b5193b74f822f48428e9664904c27128c2eccadaee79b3f7c",
+    "category": "multilingual_non_latin",
+    "lang": "mar"
+  },
+  {
+    "name": "mar_0178528.pdf",
+    "shard": "0178",
+    "member": "0178528.pdf",
+    "sha256": "05c5ba16a9bb11b68d7f4628ae1695d65fa742783d6ff113fac418aa1b480e09",
+    "category": "multilingual_non_latin",
+    "lang": "mar"
+  },
+  {
+    "name": "mar_0222788.pdf",
+    "shard": "0222",
+    "member": "0222788.pdf",
+    "sha256": "07361e201d7aa804da2bd8c6f2f11577c4291977b51339dfd048c93ca421d555",
+    "category": "multilingual_non_latin",
+    "lang": "mar"
+  },
+  {
+    "name": "mar_0243430.pdf",
+    "shard": "0243",
+    "member": "0243430.pdf",
+    "sha256": "07e1c3d6c30de8489472140d99e2a4a535f2a0500336f174a50f3c18f2aa1427",
+    "category": "multilingual_non_latin",
+    "lang": "mar"
+  },
+  {
+    "name": "mya_0059500.pdf",
+    "shard": "0059",
+    "member": "0059500.pdf",
+    "sha256": "01ec842d58cc7a94d4b62e4ec6563e08d5381c969738683d0d7578d42b4f2019",
+    "category": "multilingual_non_latin",
+    "lang": "mya"
+  },
+  {
+    "name": "rus_0002114.pdf",
+    "shard": "0002",
+    "member": "0002114.pdf",
+    "sha256": "0011b2d47e60b38204bffc211ea3cc69525da29cbbbc96ee139f24ba3a4d4296",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0002155.pdf",
+    "shard": "0002",
+    "member": "0002155.pdf",
+    "sha256": "001204a31bdb3ce98f31885a71645189b61da0d1ea065c0fb2c19d4fc2090878",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0002318.pdf",
+    "shard": "0002",
+    "member": "0002318.pdf",
+    "sha256": "00133794d2524a1a403c013b84e69d461ac39e293c38594dc23291314ae9bddb",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0002339.pdf",
+    "shard": "0002",
+    "member": "0002339.pdf",
+    "sha256": "001351d02c6949c1f3f087536da9dbcdb870cfd921b9f19fb1cf2b7c96877f8d",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0002401.pdf",
+    "shard": "0002",
+    "member": "0002401.pdf",
+    "sha256": "0013e2edcd0bd12aac31682131886947ec3ed6c2988ec4450d7d6bb9c50315f3",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0002467.pdf",
+    "shard": "0002",
+    "member": "0002467.pdf",
+    "sha256": "00146c7d50947197bd8e52c508e551444e3b57e133834d769e54a1eb546e05a4",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0002477.pdf",
+    "shard": "0002",
+    "member": "0002477.pdf",
+    "sha256": "00148224b22cae60a1e0366f38095932a369e7185b3d4c28b26600f5dba9d723",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0002668.pdf",
+    "shard": "0002",
+    "member": "0002668.pdf",
+    "sha256": "0016094053b5fd7395020091c9350409afc82b524d83288e4e02e7f68802f26c",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0003099.pdf",
+    "shard": "0003",
+    "member": "0003099.pdf",
+    "sha256": "00197b1534e0beb4f73afd997d1974c10bdeef1144593fce981610c5c141d521",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0003551.pdf",
+    "shard": "0003",
+    "member": "0003551.pdf",
+    "sha256": "001d6134a52e846684a2e89b04e908668cf419d56ac0c5aa8f78d1599fedcc14",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0003569.pdf",
+    "shard": "0003",
+    "member": "0003569.pdf",
+    "sha256": "001d863b0f294400b8663550a6f5851a9512ebd609f1a0d8b76120d7493629d6",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0004093.pdf",
+    "shard": "0004",
+    "member": "0004093.pdf",
+    "sha256": "0021a85f3b14282b5b4ac3ae1eee98758f52481efbde753450463c360bede318",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0004868.pdf",
+    "shard": "0004",
+    "member": "0004868.pdf",
+    "sha256": "002832a5c3f0f5a249d4c6971bbdb08467623795a5daa2f0fa14936e73d57be9",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0005254.pdf",
+    "shard": "0005",
+    "member": "0005254.pdf",
+    "sha256": "002b12fc5caf1065a8e8202f56e2324401875f4aceea17dd69abf373762379db",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0007476.pdf",
+    "shard": "0007",
+    "member": "0007476.pdf",
+    "sha256": "003d1616ca1f20af71a035dd46ca706954917f100f00735e33881ed8caba0525",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0007727.pdf",
+    "shard": "0007",
+    "member": "0007727.pdf",
+    "sha256": "003f21bb7623a8580a381379dc8a86276c7bea990612fb541d685e967c93f8d5",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0008720.pdf",
+    "shard": "0008",
+    "member": "0008720.pdf",
+    "sha256": "0047b6d3b73f07e945f80563ceb1ccd5d0fbcab34184d902d9dbf893337114c1",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0009202.pdf",
+    "shard": "0009",
+    "member": "0009202.pdf",
+    "sha256": "004bda3674bb6dd1a31e3b3d83957838dbd0983d2d372f755df647fcb80db94a",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0010759.pdf",
+    "shard": "0010",
+    "member": "0010759.pdf",
+    "sha256": "0058ed8a12f650d363e65b95e22a45877832c3418f07b0eb063a07069678dcf7",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0011264.pdf",
+    "shard": "0011",
+    "member": "0011264.pdf",
+    "sha256": "005d34dfad3a3f642cf5a8bcc921df14249e6d1732f58ddb61153bfe983b52bf",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0015506.pdf",
+    "shard": "0015",
+    "member": "0015506.pdf",
+    "sha256": "008078189ee130b0426309ea0303857d3f04e09634500b03cdb46f7cbf658d03",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0019094.pdf",
+    "shard": "0019",
+    "member": "0019094.pdf",
+    "sha256": "009e70d0110946a567c15c8d7ad0743feb9b427b3f3bb9c699bd242928046532",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0020009.pdf",
+    "shard": "0020",
+    "member": "0020009.pdf",
+    "sha256": "00a6057b25812d3847d31f59f3133df81da5f2a3165ff615cf54e81d12095540",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0021361.pdf",
+    "shard": "0021",
+    "member": "0021361.pdf",
+    "sha256": "00b0deedaee2d47a21e71f883622beda48f383eb6536d26dbc38939e55e75d60",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0027310.pdf",
+    "shard": "0027",
+    "member": "0027310.pdf",
+    "sha256": "00e1accd80cda25c889284782472a64a1d5570fefcce64c4df54907e7fc050b1",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0027823.pdf",
+    "shard": "0027",
+    "member": "0027823.pdf",
+    "sha256": "00e65b6d5be7cf3c72bc5bc26bc48a579a7b830ac0ffdedc8b1889a507a0bf92",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0038418.pdf",
+    "shard": "0038",
+    "member": "0038418.pdf",
+    "sha256": "013db3547d1e1d05ad650e32569140b40b5e11b5dfb35276f0827830a8797020",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0040000.pdf",
+    "shard": "0040",
+    "member": "0040000.pdf",
+    "sha256": "014b0407c49f0f3552abfe85991c0363c65beb87e6997b05fb1987db9f23fb09",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0040530.pdf",
+    "shard": "0040",
+    "member": "0040530.pdf",
+    "sha256": "014f35d8608947fcc316f410ee30fdd9b5710232a79f2029bb059731f0f124d3",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "rus_0046007.pdf",
+    "shard": "0046",
+    "member": "0046007.pdf",
+    "sha256": "017c5bd52a742e003a034b41bd4322879571d094055997e460826e1eefd15ca5",
+    "category": "multilingual_non_latin",
+    "lang": "rus"
+  },
+  {
+    "name": "sin_0181847.pdf",
+    "shard": "0181",
+    "member": "0181847.pdf",
+    "sha256": "05e17b62106980eb103f41c8afaff7baf5e3da26a64f3730056e91ef6a8cee8e",
+    "category": "multilingual_non_latin",
+    "lang": "sin"
+  },
+  {
+    "name": "tam_0136032.pdf",
+    "shard": "0136",
+    "member": "0136032.pdf",
+    "sha256": "04674f8760bfb469791f6afbc2148eea25e6717018b3678c0f54f48df9e085b4",
+    "category": "multilingual_non_latin",
+    "lang": "tam"
+  },
+  {
+    "name": "tam_0255275.pdf",
+    "shard": "0255",
+    "member": "0255275.pdf",
+    "sha256": "0843f328bd9dc8ded5012b729afa116fe21a8d75c7ed004bd5c82703b5e150a6",
+    "category": "multilingual_non_latin",
+    "lang": "tam"
+  },
+  {
+    "name": "tel_0003956.pdf",
+    "shard": "0003",
+    "member": "0003956.pdf",
+    "sha256": "00208d09a54aa714dbe6032715fafb73ffc8e0b637156ac2655f06018e4ed1ba",
+    "category": "multilingual_non_latin",
+    "lang": "tel"
+  },
+  {
+    "name": "tel_0040909.pdf",
+    "shard": "0040",
+    "member": "0040909.pdf",
+    "sha256": "015285b6c090a3fda65c79e5b0af9d49b94b4ceebec206c5d922a6d0d8bc91a2",
+    "category": "multilingual_non_latin",
+    "lang": "tel"
+  },
+  {
+    "name": "tel_0125329.pdf",
+    "shard": "0125",
+    "member": "0125329.pdf",
+    "sha256": "040ea672e73cf628503760ed5c3a5f9df4cf34146023ab75f2cf87a276b9f163",
+    "category": "multilingual_non_latin",
+    "lang": "tel"
+  },
+  {
+    "name": "tel_0140054.pdf",
+    "shard": "0140",
+    "member": "0140054.pdf",
+    "sha256": "0487122ced47a201879d3c4c3b349450148de95bfaac9217e9a2947789e5436d",
+    "category": "multilingual_non_latin",
+    "lang": "tel"
+  },
+  {
+    "name": "tha_0002021.pdf",
+    "shard": "0002",
+    "member": "0002021.pdf",
+    "sha256": "0010e642dd4adeca8c4f73ffb327c0dce321189a4a7a085b6ab5e880d1937e5d",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0003114.pdf",
+    "shard": "0003",
+    "member": "0003114.pdf",
+    "sha256": "00198e1a42248df04d6098c284f250890da93cff9943bca94f5cae5a6a276abc",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0003710.pdf",
+    "shard": "0003",
+    "member": "0003710.pdf",
+    "sha256": "001e9a87fadf44d1a003d0125b1fcdd2f8a1a042554c33c53639436610c76ca4",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0004044.pdf",
+    "shard": "0004",
+    "member": "0004044.pdf",
+    "sha256": "00214ff9baf1da4c7db267186e3879887cc713aaf9862ba8ed5157e7787ba7d3",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0004149.pdf",
+    "shard": "0004",
+    "member": "0004149.pdf",
+    "sha256": "002221c9972888d22d5b7e44582ee44ed2e10436fa3aff9234796fbfdb4bc8a9",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0005054.pdf",
+    "shard": "0005",
+    "member": "0005054.pdf",
+    "sha256": "0029919e4b4b4b88c98366793e9df10832dc50b39fe8db9f4d867e34187e0097",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0005759.pdf",
+    "shard": "0005",
+    "member": "0005759.pdf",
+    "sha256": "002f411e55c541d550fa3bff61316aa4b1ad365d6ccf844fbb6def5a7ca5cd3d",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0007751.pdf",
+    "shard": "0007",
+    "member": "0007751.pdf",
+    "sha256": "003f4e77f29eb6f9c5c2ef78361cea40960ed351049144644a3905f308f5a0ec",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0008094.pdf",
+    "shard": "0008",
+    "member": "0008094.pdf",
+    "sha256": "00421954038a2484025cbd2e6c8bd7dcfd2cdf45cd14723ba27ac2bd8d3f2610",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0008845.pdf",
+    "shard": "0008",
+    "member": "0008845.pdf",
+    "sha256": "0048e0c99fe20a44931247accf6a55d2ed9fc68da93753849140d3036278814a",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0009533.pdf",
+    "shard": "0009",
+    "member": "0009533.pdf",
+    "sha256": "004e957eb0356259a4d17357992cd9051f9e03baeef9c61194f927f6ee454bbc",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0010976.pdf",
+    "shard": "0010",
+    "member": "0010976.pdf",
+    "sha256": "005ac3bc78c375cdefe87038377324e68c89f4e230019b93d2c44371e8b79cbf",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0031914.pdf",
+    "shard": "0031",
+    "member": "0031914.pdf",
+    "sha256": "010755b976625bf215016b7bb22277fff8f9e774384890c87821ebea032abee2",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0037554.pdf",
+    "shard": "0037",
+    "member": "0037554.pdf",
+    "sha256": "013694577284d981fff7c5f8d173551c105383a3afe90e9db1727546da4aa699",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0045640.pdf",
+    "shard": "0045",
+    "member": "0045640.pdf",
+    "sha256": "01791365bf95537ae510b69da849f1794440972b1a524727b67745352c704a4a",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0046113.pdf",
+    "shard": "0046",
+    "member": "0046113.pdf",
+    "sha256": "017d44d1ce457530335d495249673dead14b70c751f0d8396a6a8cb2e562e83c",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0083222.pdf",
+    "shard": "0083",
+    "member": "0083222.pdf",
+    "sha256": "02b1344f4a0f82ee72de0f145d6030b5f3498930eb721d90e188a39dfb908a55",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0094615.pdf",
+    "shard": "0094",
+    "member": "0094615.pdf",
+    "sha256": "031043a147af2077813c2b703b54dff807f0af3706cba54dc5f44ab082a829bb",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0103595.pdf",
+    "shard": "0103",
+    "member": "0103595.pdf",
+    "sha256": "035bae8c10222d72622d15e5da95d8b3b32f9625fd9c49c131753bcf31324cba",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "tha_0104358.pdf",
+    "shard": "0104",
+    "member": "0104358.pdf",
+    "sha256": "0361dec9148d8612a480a838df273e28be10847e547def6013f804a137c99d08",
+    "category": "multilingual_non_latin",
+    "lang": "tha"
+  },
+  {
+    "name": "ukr_0002266.pdf",
+    "shard": "0002",
+    "member": "0002266.pdf",
+    "sha256": "0012e509255f8238f5fa44489fdad0f87300f3b40e1a2026a0abb834262c088d",
+    "category": "multilingual_non_latin",
+    "lang": "ukr"
+  },
+  {
+    "name": "ukr_0002896.pdf",
+    "shard": "0002",
+    "member": "0002896.pdf",
+    "sha256": "0017c124640c139ba08f4c2c3906a54f31d56dfaa47238a49dd198cb6259322d",
+    "category": "multilingual_non_latin",
+    "lang": "ukr"
+  },
+  {
+    "name": "ukr_0010352.pdf",
+    "shard": "0010",
+    "member": "0010352.pdf",
+    "sha256": "00558f66247b9e4efb14125845b13b563327660a02e647338e0ee7be4665c5d8",
+    "category": "multilingual_non_latin",
+    "lang": "ukr"
+  },
+  {
+    "name": "ukr_0037891.pdf",
+    "shard": "0037",
+    "member": "0037891.pdf",
+    "sha256": "0139343700e2e0b1ce7608a091759e0ae71281ae0f0ff0fd7c38155897836182",
+    "category": "multilingual_non_latin",
+    "lang": "ukr"
+  },
+  {
+    "name": "ukr_0040329.pdf",
+    "shard": "0040",
+    "member": "0040329.pdf",
+    "sha256": "014dadb28e06c6f8af8c448f524265b85aea1c31222f00cbf107cff065611bf4",
+    "category": "multilingual_non_latin",
+    "lang": "ukr"
+  },
+  {
+    "name": "urd_0117417.pdf",
+    "shard": "0117",
+    "member": "0117417.pdf",
+    "sha256": "03cdb8f0f777550321c041b49f32fd149506dc40d18d3866beb2fbdcc9034f3f",
+    "category": "multilingual_non_latin",
+    "lang": "urd"
+  },
+  {
+    "name": "vie_0008617.pdf",
+    "shard": "0008",
+    "member": "0008617.pdf",
+    "sha256": "0046de037380bc1a4c5b892376f4a680818f55b87d30e23039e7461f04414095",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0009585.pdf",
+    "shard": "0009",
+    "member": "0009585.pdf",
+    "sha256": "004ef4b3fee9fb8594808272196f27ec5cf2b95c7eede1365aba0578a8357dce",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0026906.pdf",
+    "shard": "0026",
+    "member": "0026906.pdf",
+    "sha256": "00de27d5dd70685f70b57bf8cae933e2da933930da5c11d2f38f04d799decf7e",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0028485.pdf",
+    "shard": "0028",
+    "member": "0028485.pdf",
+    "sha256": "00ebda04b9348d9ab1e18f45eba3e0a2462ad9adcd540dd755da4740ce76563b",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0028715.pdf",
+    "shard": "0028",
+    "member": "0028715.pdf",
+    "sha256": "00edadcbbee8d3b83e337c7e0cf5f2b934a450bdffd50e863530fdf434a4554f",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0031381.pdf",
+    "shard": "0031",
+    "member": "0031381.pdf",
+    "sha256": "0102e07653989d5090ba422044cbbd0d30efc9e0403b8007f57ceacb75faa6d4",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0041150.pdf",
+    "shard": "0041",
+    "member": "0041150.pdf",
+    "sha256": "0154539d623f6efd5e7a4e32576bcfc210c1a304d6a7d5a2fd82a4c583535441",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0056860.pdf",
+    "shard": "0056",
+    "member": "0056860.pdf",
+    "sha256": "01d6effe0653546df6ceb9dc06e3715facb34a4898bb8f1612499771d4ef7208",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0069101.pdf",
+    "shard": "0069",
+    "member": "0069101.pdf",
+    "sha256": "023c90adedf38c19f3bfde34aae71600fc61f09544cd3f2a3b4b44e10067ac5e",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0070752.pdf",
+    "shard": "0070",
+    "member": "0070752.pdf",
+    "sha256": "0249ae0bb7296c2efbc3c66a1a4e4279d4f788e5986538b1e42cfa30f46ae055",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0086802.pdf",
+    "shard": "0086",
+    "member": "0086802.pdf",
+    "sha256": "02cfcaa531aea42386f3032b84c38b902d4ed96752146679366183cc60a84c77",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0096606.pdf",
+    "shard": "0096",
+    "member": "0096606.pdf",
+    "sha256": "0320dd7465d7aedb9326250e0c1e5691bdb9e672a1d483cfa137fef1e9b9fb19",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "vie_0103827.pdf",
+    "shard": "0103",
+    "member": "0103827.pdf",
+    "sha256": "035d99c619105b7c44daded8213c07d01e739bb65b0a90df26faae080a4a4538",
+    "category": "multilingual_non_latin",
+    "lang": "vie"
+  },
+  {
+    "name": "zho-simp_0008461.pdf",
+    "shard": "0008",
+    "member": "0008461.pdf",
+    "sha256": "004572f82dbad6625b9f229cd00eaf43d694f0e5a69bc6777be9da39bd4fbde7",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0008911.pdf",
+    "shard": "0008",
+    "member": "0008911.pdf",
+    "sha256": "00497c3be94dfc6c0bb0f9d3c775f63ef96cf34471a07c790e07d7a5a781e3e8",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0012075.pdf",
+    "shard": "0012",
+    "member": "0012075.pdf",
+    "sha256": "006400e1c9621a9c770f6735d39c7efc69c98a2b9af1c947d0415462210b48fc",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0013564.pdf",
+    "shard": "0013",
+    "member": "0013564.pdf",
+    "sha256": "007027f62b2bc47968ce7e4b52f71d123f870064e9ee30e5e220f5267ecc88ee",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0013907.pdf",
+    "shard": "0013",
+    "member": "0013907.pdf",
+    "sha256": "007301cad43f6341e1aa4371278fee02912c8e7bef0c6637d83cf6e717ffed98",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0015092.pdf",
+    "shard": "0015",
+    "member": "0015092.pdf",
+    "sha256": "007ce1b31427c564d8a8e953f1314595b488d068b4081b203537c5bf977a0676",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0015687.pdf",
+    "shard": "0015",
+    "member": "0015687.pdf",
+    "sha256": "0081ee8507b7f2ff6343b8dfbc61465464bb47d28370104ec3de84a478a059fd",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0017067.pdf",
+    "shard": "0017",
+    "member": "0017067.pdf",
+    "sha256": "008dc8e78bdadc945d825e5dbf8e004cbab8ae8c916b108dba4dba48a2c83d3b",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0017743.pdf",
+    "shard": "0017",
+    "member": "0017743.pdf",
+    "sha256": "00933d736f279a1a66d8e0af5c14532e93e03d29b429acdba75436009a38b0bb",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0018465.pdf",
+    "shard": "0018",
+    "member": "0018465.pdf",
+    "sha256": "00995c4fa037393d8091be02d2c5f0e25d4aa05360c270ce4f12d732f913b3b5",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0018609.pdf",
+    "shard": "0018",
+    "member": "0018609.pdf",
+    "sha256": "009a8fb62e7eb4ba248cb71d7994a7265403d3d59ba2ed5b094a7516e307ee43",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0019453.pdf",
+    "shard": "0019",
+    "member": "0019453.pdf",
+    "sha256": "00a15abd87cb3d605dffa657684bc670bab3defd1411e8bac3cf08e7e6e02286",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0020174.pdf",
+    "shard": "0020",
+    "member": "0020174.pdf",
+    "sha256": "00a7500a8df8ca2821fb12abe9f5c88fa63857d27570b361dc2275fa00c141bf",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0020526.pdf",
+    "shard": "0020",
+    "member": "0020526.pdf",
+    "sha256": "00aa0b177f83edc6a2ea4a89885809ee314fc3b9b1cbedb5105276bce51d1d13",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0020646.pdf",
+    "shard": "0020",
+    "member": "0020646.pdf",
+    "sha256": "00aafbcaf10a9b0861e78bdfbb19d7e30f8debfbad37da94e196b729c7d8b138",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0021406.pdf",
+    "shard": "0021",
+    "member": "0021406.pdf",
+    "sha256": "00b1362a3f264dbcd9fb40309e380a299e70692b4ce5efe99593af500e95b016",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0023720.pdf",
+    "shard": "0023",
+    "member": "0023720.pdf",
+    "sha256": "00c3ce4239b1d9a1d7e9367fceb2b5773a4eb591903a6e4f3602bb771594bf50",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0023947.pdf",
+    "shard": "0023",
+    "member": "0023947.pdf",
+    "sha256": "00c5b9f38284feb77cfb5b24c3a0f1c718247b4bae73dea0edc56fea97cbb7a6",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0024587.pdf",
+    "shard": "0024",
+    "member": "0024587.pdf",
+    "sha256": "00caf904b0976d2c8afd8ff3dbf60c51c95e65d399030bb828ed82a86bbea2e7",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0024814.pdf",
+    "shard": "0024",
+    "member": "0024814.pdf",
+    "sha256": "00ccf0fb645309901a9788aa7d6fa68b318d9001e571d4164ab67e58fd9d7ac7",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0025620.pdf",
+    "shard": "0025",
+    "member": "0025620.pdf",
+    "sha256": "00d364a8ac4018f9a140067382b95866b5454e03170b25ca4b47c72fee54763c",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0025642.pdf",
+    "shard": "0025",
+    "member": "0025642.pdf",
+    "sha256": "00d38e65d5101542873ab6fd8e9d2b459181b98299e1df58985e61361541febb",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0026344.pdf",
+    "shard": "0026",
+    "member": "0026344.pdf",
+    "sha256": "00d99fdf1628d71b7a63f35603a8addc34e6e87ade63fb5ed8130cd9e03e6130",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0026937.pdf",
+    "shard": "0026",
+    "member": "0026937.pdf",
+    "sha256": "00de71edc765146170289f06992455263c844333ffb7ffc7c60c648ecaf11b3a",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0027944.pdf",
+    "shard": "0027",
+    "member": "0027944.pdf",
+    "sha256": "00e75c1a8797b2d426088ee4e32604074fde538d964bc89f3cd5dacdfdaf4c9e",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0029861.pdf",
+    "shard": "0029",
+    "member": "0029861.pdf",
+    "sha256": "00f6b62f609dfcebede510885e9f884ab96e12fac832c5140e5cd5fd19367ebd",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0030401.pdf",
+    "shard": "0030",
+    "member": "0030401.pdf",
+    "sha256": "00fb587de8fd028ed59dce7d464db19befa4d3288d849f7ba03d35dc6f1747e1",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0030614.pdf",
+    "shard": "0030",
+    "member": "0030614.pdf",
+    "sha256": "00fcef0730a5047d2b4363bf215ddff71a5b0a4eb193e48d56825c7c2588ae3a",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0030947.pdf",
+    "shard": "0030",
+    "member": "0030947.pdf",
+    "sha256": "00ff7d3649e93c214f74a36e53bed727f0f790b46e7c039e55e4ffa186a576b9",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0031942.pdf",
+    "shard": "0031",
+    "member": "0031942.pdf",
+    "sha256": "0107801b2039494020099ba7d249cced45a07a856da1768cc4d630a23d361408",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0033532.pdf",
+    "shard": "0033",
+    "member": "0033532.pdf",
+    "sha256": "01146bd1ba03c408242d61d3e4763983dd2df7d5baba50a8ceb26d446bbc9952",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0037310.pdf",
+    "shard": "0037",
+    "member": "0037310.pdf",
+    "sha256": "01348b7bd2be2a93e54f33c831835a4b6ba3795aa641f2c633a0f401ed451d7f",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0037808.pdf",
+    "shard": "0037",
+    "member": "0037808.pdf",
+    "sha256": "01386e560879e8db5c9c0502a73d668372158cd1be94ddca4fbb413c5fce2dd5",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0038072.pdf",
+    "shard": "0038",
+    "member": "0038072.pdf",
+    "sha256": "013adc62610f8d218d67f32d97564092490490f4b0b780936055e1e991abd8be",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0039554.pdf",
+    "shard": "0039",
+    "member": "0039554.pdf",
+    "sha256": "01473ac7e21e297f1695f1a7c8037b0643f3c29bfe37e57aecc26e71a979b8c2",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0040762.pdf",
+    "shard": "0040",
+    "member": "0040762.pdf",
+    "sha256": "0151347fef152ea2ab3c9fd13159d409e8a1bcf876c6c8232ec49693439a124e",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0041824.pdf",
+    "shard": "0041",
+    "member": "0041824.pdf",
+    "sha256": "01599de8894ba8fd5cdecc2ee84a2b7e08771938becdfede65a63b1d162659dc",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0048330.pdf",
+    "shard": "0048",
+    "member": "0048330.pdf",
+    "sha256": "018fc98422e5cc18b2debccc4ebdd0fed4b48e671c3727512995987b7a79073b",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0049791.pdf",
+    "shard": "0049",
+    "member": "0049791.pdf",
+    "sha256": "019bda1aa2ef46875132c42d6cda48589f2962825bbaa38a8f2edc578e83999d",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0050819.pdf",
+    "shard": "0050",
+    "member": "0050819.pdf",
+    "sha256": "01a403d0144aad979a0d96949c4c4f2d01f075a5647ea8c0a424318c5def6d7e",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0051159.pdf",
+    "shard": "0051",
+    "member": "0051159.pdf",
+    "sha256": "01a6c5809e042cfe10250772739c918ea70e054d2db27c8e768317674a6c2f09",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0054306.pdf",
+    "shard": "0054",
+    "member": "0054306.pdf",
+    "sha256": "01c1c22ba25b7d9ec3036ccbf240f35a99fb1ed33fe65fa5732f0f604bc81fb0",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0058521.pdf",
+    "shard": "0058",
+    "member": "0058521.pdf",
+    "sha256": "01e4c6bc1752e8e6032ecf8595171f14781d9fb2c3c9eb935211bda69ef2e203",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0076209.pdf",
+    "shard": "0076",
+    "member": "0076209.pdf",
+    "sha256": "02779536896bd28b8360d8c0843a946dab98d312eace10cc20889680d79f1222",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0076468.pdf",
+    "shard": "0076",
+    "member": "0076468.pdf",
+    "sha256": "0279b9d5804172736a7de1939e2899252d4cebab400ee8db79480fd92f444ba3",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0081258.pdf",
+    "shard": "0081",
+    "member": "0081258.pdf",
+    "sha256": "02a1098e0f28548bea0cad7b2288ef889db501972ea94c95c812dff942cd2275",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0088068.pdf",
+    "shard": "0088",
+    "member": "0088068.pdf",
+    "sha256": "02da717955f3cb6edd7873fc3fda318e1cc1ebabf73bca8ee4f0bc20da6ed195",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0090192.pdf",
+    "shard": "0090",
+    "member": "0090192.pdf",
+    "sha256": "02ec6792bc63e57ac3e080389bb4599314dffc2eb985a2af15b593c91eefd39e",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0096158.pdf",
+    "shard": "0096",
+    "member": "0096158.pdf",
+    "sha256": "031d25662b62b5d7d551fffeb7219c9b92f76c589647606bf4b6943d9b289aac",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0097939.pdf",
+    "shard": "0097",
+    "member": "0097939.pdf",
+    "sha256": "032c4043431e2dfe304b4ec5b0bbe8b7019dcfe68050ff1910c449097a974ca5",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0104516.pdf",
+    "shard": "0104",
+    "member": "0104516.pdf",
+    "sha256": "03634ff0051ab6295c5a5cfc3a68be881e55c26d9ca00223dd89a4611e6d806f",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0107545.pdf",
+    "shard": "0107",
+    "member": "0107545.pdf",
+    "sha256": "037bcfc8489099c9c17303eae9f18cb29f8b80848f2c4be931d249f5577ce802",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0119560.pdf",
+    "shard": "0119",
+    "member": "0119560.pdf",
+    "sha256": "03dfa664a43bd1b0ff4eb7631ad73efc95d3d1b726c785e2c36909edb8ce38ef",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0119687.pdf",
+    "shard": "0119",
+    "member": "0119687.pdf",
+    "sha256": "03e0bdaf2a47e35b4044d126873e8a3e2f47167a74fdd8abc985c47adb803ef2",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0123744.pdf",
+    "shard": "0123",
+    "member": "0123744.pdf",
+    "sha256": "040199a8e92f6c12ec6bc6e14c47176286a76386133ee69299789426c0cd215c",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0123756.pdf",
+    "shard": "0123",
+    "member": "0123756.pdf",
+    "sha256": "0401b4dcdc8cabbe6b27be9c67dd5d33321d352847a41ac1f393ba40ac06d5a5",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0125325.pdf",
+    "shard": "0125",
+    "member": "0125325.pdf",
+    "sha256": "040e9c32cca00260f553bd212507067824e9e68fd25a215ecd5fb1df29132921",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0131001.pdf",
+    "shard": "0131",
+    "member": "0131001.pdf",
+    "sha256": "043d710913b43a1b27d4a675bae14f7ef0b2961bb9721d2ca398af2ff73eb4d9",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0133914.pdf",
+    "shard": "0133",
+    "member": "0133914.pdf",
+    "sha256": "0455748f2848746c12f14a1e85ae7cc052e5331764add8fa6ca7297d667e967d",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0138793.pdf",
+    "shard": "0138",
+    "member": "0138793.pdf",
+    "sha256": "047d8d7e874462f7cc9c750b98a8b8f8c6465e0d79c30f4e47c1333ec69a3f45",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0143907.pdf",
+    "shard": "0143",
+    "member": "0143907.pdf",
+    "sha256": "04a8c60a2efd13c02bdf13ba9b21846dee2a28e5d0d69b9097adf080f6b07408",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0145940.pdf",
+    "shard": "0145",
+    "member": "0145940.pdf",
+    "sha256": "04b9b165a777d8d2dd7881bbfb6807185f2013ab78b7a6e1d54d6b6ab3fac944",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0149446.pdf",
+    "shard": "0149",
+    "member": "0149446.pdf",
+    "sha256": "04d6afcbd8137080dbccd5c8d1cbe3011f967d4011df47fe0499581ff82ef18d",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0151130.pdf",
+    "shard": "0151",
+    "member": "0151130.pdf",
+    "sha256": "04e4f19a89c7b538d6d901212b08072c4c650ff7ce5bd1604d02cdeee5d95819",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0153959.pdf",
+    "shard": "0153",
+    "member": "0153959.pdf",
+    "sha256": "04fb585af78e78827aac63116ad11068f3d5fe1f1a03af725f115091f6619a27",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0162534.pdf",
+    "shard": "0162",
+    "member": "0162534.pdf",
+    "sha256": "054227574f864bad9e7356b78dacdcf48e17bbbdda478cbdde5057726a834c3f",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0162543.pdf",
+    "shard": "0162",
+    "member": "0162543.pdf",
+    "sha256": "05423da392fbca1534d10c51d1976957c4923872676755bfe60374ffbc2bcce4",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0174369.pdf",
+    "shard": "0174",
+    "member": "0174369.pdf",
+    "sha256": "05a37078a93158e5ed10d9774d351d3b7004030a73149f1b3f91fa030c893a1d",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0185741.pdf",
+    "shard": "0185",
+    "member": "0185741.pdf",
+    "sha256": "0601d1e34cd50fddfd5cc89f76fa13de920be9591c6c4868e4a2bf8985b44fee",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0187276.pdf",
+    "shard": "0187",
+    "member": "0187276.pdf",
+    "sha256": "060e182ce34f70de15c5575fca991b79854752c961fb6e96058f709bc7676364",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0196399.pdf",
+    "shard": "0196",
+    "member": "0196399.pdf",
+    "sha256": "065a444442011e42c69967d952cf5e0e942a7288a29ea246d3123a402402c735",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0199543.pdf",
+    "shard": "0199",
+    "member": "0199543.pdf",
+    "sha256": "0674d0d3b8d83c703c500108e70db700449e8792682c1901730741ad537c62fe",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0201302.pdf",
+    "shard": "0201",
+    "member": "0201302.pdf",
+    "sha256": "06839a3463c9126b19998e3d8cdc7b51949580076edb16204ffd70744a5de5bd",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0208603.pdf",
+    "shard": "0208",
+    "member": "0208603.pdf",
+    "sha256": "06beaa0bff37f8bb4475d2b13dfabe7522b4dc14447465823b923012fed24bf7",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0210278.pdf",
+    "shard": "0210",
+    "member": "0210278.pdf",
+    "sha256": "06ccae568928105c8ee1834f5bddb5f370b9b014215a85e9b314f7afd9138f03",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0211537.pdf",
+    "shard": "0211",
+    "member": "0211537.pdf",
+    "sha256": "06d7b785b9c3f29bb5ed102070034c226998d312cab521cc5863b321e15dc64c",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0214297.pdf",
+    "shard": "0214",
+    "member": "0214297.pdf",
+    "sha256": "06ee35845a77bc60982ae66e4af732efac058db1f0c6646c872f9cb46bc81115",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0220432.pdf",
+    "shard": "0220",
+    "member": "0220432.pdf",
+    "sha256": "0721bd170f2de0d7c1816df1e22c8432fa253006dc247d54242e29295203a1e0",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-simp_0255513.pdf",
+    "shard": "0255",
+    "member": "0255513.pdf",
+    "sha256": "0845d31a9973f97cf553e0d7b6405bc90ad740c53592ff1bf14852761a76e70a",
+    "category": "multilingual_non_latin",
+    "lang": "zho-simp"
+  },
+  {
+    "name": "zho-trad_0002805.pdf",
+    "shard": "0002",
+    "member": "0002805.pdf",
+    "sha256": "00171eec4d59dfc129e3ac623f38d9c83703af19ead5cca0c9481b2a9909150c",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0003268.pdf",
+    "shard": "0003",
+    "member": "0003268.pdf",
+    "sha256": "001af31ba756dbf637d25968c827a13a769eee5d89f83361bf1c5b897940dbd6",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0004242.pdf",
+    "shard": "0004",
+    "member": "0004242.pdf",
+    "sha256": "0022f35552dc6bb6c1fcf08852f2623e7f555c56de3b581f21e20bbe55043171",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0004553.pdf",
+    "shard": "0004",
+    "member": "0004553.pdf",
+    "sha256": "0025b37dbb17a296e49b7381b3c686df7b87aeb0e4751abeec4b812b822a1e62",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0004659.pdf",
+    "shard": "0004",
+    "member": "0004659.pdf",
+    "sha256": "00268c1a81cc590129ccaa4ff4eaa9b42339a8b6746b9d2cef1f3d7134bc0983",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0005576.pdf",
+    "shard": "0005",
+    "member": "0005576.pdf",
+    "sha256": "002dcbf595722042cb7396d220476d8d79335aa5489e22b64e9ea56a6813035e",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0006507.pdf",
+    "shard": "0006",
+    "member": "0006507.pdf",
+    "sha256": "00353c111ba205ad3fb2c6a3da9f937f4a1218ada057b93660e30c63f69457ed",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0007143.pdf",
+    "shard": "0007",
+    "member": "0007143.pdf",
+    "sha256": "003a2edf21fff59dbb84a43e3b2832f28fa951ba58af40b8b62502410776eeac",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0007432.pdf",
+    "shard": "0007",
+    "member": "0007432.pdf",
+    "sha256": "003cbaa21a3ef8f47b0c6e595412b6e66292ce913299b2ffe578c3f76ad902ec",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0007732.pdf",
+    "shard": "0007",
+    "member": "0007732.pdf",
+    "sha256": "003f28dbd5ce3afb15c9f05d22c5028ea33cf512c71617323c61d0afd5a7c714",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0008250.pdf",
+    "shard": "0008",
+    "member": "0008250.pdf",
+    "sha256": "00439a0b1b367897841200b2c27720c3fc448b8e5b68afd2e5c3a9992217d536",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0008374.pdf",
+    "shard": "0008",
+    "member": "0008374.pdf",
+    "sha256": "0044985c08aa666420250c105b34a2a3f2a367bfc7d3424b3b513e96356ef7ee",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0008668.pdf",
+    "shard": "0008",
+    "member": "0008668.pdf",
+    "sha256": "004749476b49f1044a1153f6c16e17a5605e6d418cb6624809c08c700ce0b283",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0009003.pdf",
+    "shard": "0009",
+    "member": "0009003.pdf",
+    "sha256": "004a2ec87fec3f432c0272351759d12eb4168a01a2089389b4731cdeaad58816",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0011290.pdf",
+    "shard": "0011",
+    "member": "0011290.pdf",
+    "sha256": "005d67c881f632f7052d269d45169f6c81e2ce89dde7e4e1014a6fdc48b4ca8b",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0011807.pdf",
+    "shard": "0011",
+    "member": "0011807.pdf",
+    "sha256": "0061add4b63777197fb35a882cb2ae8efc7618aabd1686df20a586fa0a36a3bf",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0011876.pdf",
+    "shard": "0011",
+    "member": "0011876.pdf",
+    "sha256": "00624ee71f8bb89129922f070d95016f24f0a99040fd6bbfaecd162748cb35a1",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0013485.pdf",
+    "shard": "0013",
+    "member": "0013485.pdf",
+    "sha256": "006f7fce46c42d026df0c3a51e13593a145cc353c6ae51ebd9318d8599785c28",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0015450.pdf",
+    "shard": "0015",
+    "member": "0015450.pdf",
+    "sha256": "007feea6b3480194aa79e491d9447820476c16baf5c89d2e38da83d71baf0a37",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0017717.pdf",
+    "shard": "0017",
+    "member": "0017717.pdf",
+    "sha256": "0092fac332943dc2827a4638cadbf0efb71598b39f2fdd97f05f7b52c424138a",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0017725.pdf",
+    "shard": "0017",
+    "member": "0017725.pdf",
+    "sha256": "009315db8725fab232d14d5ea3ee2f656a668adf138a151a04ce3925e1b7f50f",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0020355.pdf",
+    "shard": "0020",
+    "member": "0020355.pdf",
+    "sha256": "00a8d180a3b03b7f97b3a3f0cb254cd1682e9e10e9fdc25f5fcb9e75c151b9a8",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0022101.pdf",
+    "shard": "0022",
+    "member": "0022101.pdf",
+    "sha256": "00b6e1c3f7fd4e4e92355a37714be6f62b377e8ef2e41cb807f3528b5f67dc2d",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0023910.pdf",
+    "shard": "0023",
+    "member": "0023910.pdf",
+    "sha256": "00c562d54e820c304c953c82798cbe70083e759f42391a243e85b83a38e7c005",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0030311.pdf",
+    "shard": "0030",
+    "member": "0030311.pdf",
+    "sha256": "00fab3d2343ae82542c5d62de3f6acda83da586e778ac5a96e72c922cc9c960f",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0033159.pdf",
+    "shard": "0033",
+    "member": "0033159.pdf",
+    "sha256": "01117a21ab680c83df8836355f3226f5cbca5b97039cdd851ffb82246391cdf7",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0033525.pdf",
+    "shard": "0033",
+    "member": "0033525.pdf",
+    "sha256": "01144e3021a2ea0d1e015d40d1df4a7851bd03d3b489635217c6e8238edcd98b",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0033838.pdf",
+    "shard": "0033",
+    "member": "0033838.pdf",
+    "sha256": "0116c7f543ae8413e2c9248694f90a2be7880cb3b739dad2687315ab8fe464e5",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0034403.pdf",
+    "shard": "0034",
+    "member": "0034403.pdf",
+    "sha256": "011b960d48388c6cbe1d603c6b61cf03a421a300cc39c793e8945adbc108c186",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0034625.pdf",
+    "shard": "0034",
+    "member": "0034625.pdf",
+    "sha256": "011d6773b6ff85aea150f0b86f4d18ac95a059a5646f5e668a99ee1dfe1a4cee",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0040892.pdf",
+    "shard": "0040",
+    "member": "0040892.pdf",
+    "sha256": "01525e15e7cb530e4639a5511c2559b791bb903085d2d3c8a1eb20116f687737",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0041966.pdf",
+    "shard": "0041",
+    "member": "0041966.pdf",
+    "sha256": "015adf47dff177533a5a8f93ed968f5a5c23883ae400ecd4cfb67786ea086ebc",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0044187.pdf",
+    "shard": "0044",
+    "member": "0044187.pdf",
+    "sha256": "016ce4d5f7a01d28ec768a145d6b55d48e513363825faf0ccab9aa390949f66f",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0044593.pdf",
+    "shard": "0044",
+    "member": "0044593.pdf",
+    "sha256": "0170805c2e3d3b6c8617dd91f73571518fc09985f17f789382bcc9c98f263b84",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0047561.pdf",
+    "shard": "0047",
+    "member": "0047561.pdf",
+    "sha256": "0189678143e0f4b7853b7367271c7f39519d89a534422c435aaf98bb89fe770e",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0050890.pdf",
+    "shard": "0050",
+    "member": "0050890.pdf",
+    "sha256": "01a491580b858832834de8ed056faea9fb139927be81f46de7c146067127f15b",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0053183.pdf",
+    "shard": "0053",
+    "member": "0053183.pdf",
+    "sha256": "01b8229bff07d8d3d25adf53d840cb31bc489730183e14eb51eea29089c44b8a",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0053302.pdf",
+    "shard": "0053",
+    "member": "0053302.pdf",
+    "sha256": "01b92322780bfb48e9232ff780fd38ba99e9e5a96bdbbae9bc6b4fe3c05102a1",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0053605.pdf",
+    "shard": "0053",
+    "member": "0053605.pdf",
+    "sha256": "01bbbe4d74832360ae89c890a0c2b6676e180319153d36de1f0433eb89e2d4fc",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0053759.pdf",
+    "shard": "0053",
+    "member": "0053759.pdf",
+    "sha256": "01bce4a0675e026eb6f719f90105662bca470ac31d060a88aa7d56bab3bc9a21",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0057414.pdf",
+    "shard": "0057",
+    "member": "0057414.pdf",
+    "sha256": "01db337fa82008701cc7477d61d07ea13fd839a275c6e2a4b81c4967fa896b01",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0061361.pdf",
+    "shard": "0061",
+    "member": "0061361.pdf",
+    "sha256": "01fc1db7ee3a2446aaec6b6659db978d9da5fdb53607a69e5f227eb0f3f0a5cd",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0061531.pdf",
+    "shard": "0061",
+    "member": "0061531.pdf",
+    "sha256": "01fd7c4574dc4632621fdf765fa93e6a907ba196b31f0f93ef11a665428ec91a",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0062357.pdf",
+    "shard": "0062",
+    "member": "0062357.pdf",
+    "sha256": "02044d57307ea9f8cacfd165f1b59c23c8b578444afae6e9e5eebe0a4da9b494",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0063459.pdf",
+    "shard": "0063",
+    "member": "0063459.pdf",
+    "sha256": "020ddfe5453340fac55cdd1cb2e2be09bbd41f9e9063a73b5e0e9798ab509e65",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0068188.pdf",
+    "shard": "0068",
+    "member": "0068188.pdf",
+    "sha256": "02350ffb7f7007801ec1391856b7b3e37575bfff4132c602fedcbad2c32d07b5",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0068793.pdf",
+    "shard": "0068",
+    "member": "0068793.pdf",
+    "sha256": "0239fe3ea52d7e3f49ac64c00f5bd1848914350cf93cf48180b2bcb550d05197",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0070521.pdf",
+    "shard": "0070",
+    "member": "0070521.pdf",
+    "sha256": "0247c62455d62c0415145365a90c953fb2cee5a997aa2a7df01e9cf5b955185d",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0078467.pdf",
+    "shard": "0078",
+    "member": "0078467.pdf",
+    "sha256": "028abb0856743ff53cc67af8ef2d517c082dd78fca9d3f6483430994034fc18e",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0081188.pdf",
+    "shard": "0081",
+    "member": "0081188.pdf",
+    "sha256": "02a06ffd90f548bb6e294899a354ab41ff962f40175d757b4a7bd93b5ecacc37",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0089810.pdf",
+    "shard": "0089",
+    "member": "0089810.pdf",
+    "sha256": "02e9577c2fa06e8a99404246f56a99f859290ea3bdba504f1a54445de7573243",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0097532.pdf",
+    "shard": "0097",
+    "member": "0097532.pdf",
+    "sha256": "0328d41fb5ddc4500d91d887cc35ed1bf33bbf0b9e77926ec95e5326d721b204",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0111937.pdf",
+    "shard": "0111",
+    "member": "0111937.pdf",
+    "sha256": "03a01bcb01fa27b010be8a3bb1602e1a5f11f7eea4e12790ed9be7a28646c7ea",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0137106.pdf",
+    "shard": "0137",
+    "member": "0137106.pdf",
+    "sha256": "04702dac70720fc05c479a3cdeb90da5a48320c80fa60ee1a87b53b01cfc2372",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0144835.pdf",
+    "shard": "0144",
+    "member": "0144835.pdf",
+    "sha256": "04b04e4bee9d37c3bcb186a34c60dbd409ea794d8c3951202645c44ef213a5f0",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0169463.pdf",
+    "shard": "0169",
+    "member": "0169463.pdf",
+    "sha256": "057b3bda6f9bbecfd264b5852fc988e8a68e897c98c0d696e40410cf5d375c80",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0176109.pdf",
+    "shard": "0176",
+    "member": "0176109.pdf",
+    "sha256": "05b192cdf119b767d785695ae216fa15eaac24e9b44f20ce87a4ce319c31430a",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  },
+  {
+    "name": "zho-trad_0177879.pdf",
+    "shard": "0177",
+    "member": "0177879.pdf",
+    "sha256": "05c03582bd08f3cc7b85a55086348574bc1dd45ea96e7666d81b30983c2edffb",
+    "category": "multilingual_non_latin",
+    "lang": "zho-trad"
+  }
+]

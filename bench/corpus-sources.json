@@ -4,29 +4,36 @@
     "two_column_papers",
     "financial_tables",
     "japanese_cjk_vertical",
+    "multilingual_non_latin",
+    "semantics_primary",
     "objstm_hybrid_xref",
     "empty_password_encrypted",
     "large_200_plus_pages",
     "scanned_outlined",
     "malformed_fuzz"
   ],
-  "fast_target_min": 200,
-  "fast_target_max": 250,
+  "fast_target_min": 220,
+  "fast_target_max": 260,
   "fast_category_quotas": {
-    "invoice_forms": 25,
-    "two_column_papers": 25,
-    "financial_tables": 30,
-    "japanese_cjk_vertical": 20,
-    "objstm_hybrid_xref": 30,
-    "empty_password_encrypted": 25,
+    "invoice_forms": 20,
+    "two_column_papers": 20,
+    "financial_tables": 25,
+    "japanese_cjk_vertical": 25,
+    "multilingual_non_latin": 35,
+    "semantics_primary": 15,
+    "objstm_hybrid_xref": 25,
+    "empty_password_encrypted": 20,
     "large_200_plus_pages": 10,
-    "scanned_outlined": 25,
-    "malformed_fuzz": 45
+    "scanned_outlined": 20,
+    "malformed_fuzz": 40
   },
   "sources": [
     {
       "id": "py-pdf-benchmarks",
-      "tiers": ["fast", "full"],
+      "tiers": [
+        "fast",
+        "full"
+      ],
       "type": "http_files",
       "pin_in_fast": true,
       "license": "BSD-3-Clause (benchmark manifest); arXiv/public source PDFs",
@@ -127,7 +134,10 @@
     },
     {
       "id": "pdf20examples",
-      "tiers": ["fast", "full"],
+      "tiers": [
+        "fast",
+        "full"
+      ],
       "type": "git_repo",
       "pin_in_fast": true,
       "license": "PDF Association public examples",
@@ -137,7 +147,10 @@
     },
     {
       "id": "soumu-whitepaper",
-      "tiers": ["fast", "full"],
+      "tiers": [
+        "fast",
+        "full"
+      ],
       "type": "http_files",
       "pin_in_fast": true,
       "license": "Japan Government Standard Terms of Use (CC BY 4.0 compatible)",
@@ -146,44 +159,61 @@
         {
           "name": "soumu_r07_00zentai.pdf",
           "url": "https://www.soumu.go.jp/johotsusintokei/whitepaper/ja/r07/pdf/00zentai.pdf",
-          "category": "japanese_cjk_vertical"
+          "category": "japanese_cjk_vertical",
+          "sha256": "57afcba821c0975d195de01e20bb7e3e57167cfea0d06ef385dcb988aca14170"
         },
         {
           "name": "soumu_r06_00zentai.pdf",
           "url": "https://www.soumu.go.jp/johotsusintokei/whitepaper/ja/r06/pdf/00zentai.pdf",
-          "category": "japanese_cjk_vertical"
+          "category": "japanese_cjk_vertical",
+          "sha256": "b565c8f0815bf3d01141109241746e5b2eb2dc180442bcf7abd9b719f535b40a"
         },
         {
           "name": "soumu_r05_00zentai.pdf",
           "url": "https://www.soumu.go.jp/johotsusintokei/whitepaper/ja/r05/pdf/00zentai.pdf",
-          "category": "japanese_cjk_vertical"
+          "category": "japanese_cjk_vertical",
+          "sha256": "ffa9db539ce928d1afc8b638a1880b2499f467a261bd8cd06de2d403a105d9d9"
         }
       ]
     },
     {
       "id": "killerpdf-fuzz",
-      "tiers": ["fast", "full"],
+      "tiers": [
+        "fast",
+        "full"
+      ],
       "type": "http_zip",
       "license": "KillerPDF-Corpus v1.8.1 (local benchmark fetch only)",
       "url": "https://github.com/SteveTheKiller/KillerPDF-Corpus/releases/download/v1.8.1/killerpdf-corpus-fuzz-v1.8.1.zip",
       "archive_name": "killerpdf-corpus-fuzz-v1.8.1.zip",
       "sha256": "8c76c46dd58c2a7bf141c741484baf5a7f0d425961f5674a28d24b3e65b0c77a",
-      "extensions": [".pdf", ".fuzz"],
+      "extensions": [
+        ".pdf",
+        ".fuzz"
+      ],
       "default_category": "malformed_fuzz"
     },
     {
       "id": "tabula-java",
-      "tiers": ["fast", "full"],
+      "tiers": [
+        "fast",
+        "full"
+      ],
       "type": "git_sparse",
       "license": "MIT",
       "url": "https://github.com/tabulapdf/tabula-java.git",
       "branch": "master",
-      "sparse_paths": ["src/test/resources/technology/tabula"],
+      "sparse_paths": [
+        "src/test/resources/technology/tabula"
+      ],
       "default_category": "financial_tables"
     },
     {
       "id": "safedocs",
-      "tiers": ["fast", "full"],
+      "tiers": [
+        "fast",
+        "full"
+      ],
       "type": "git_repo",
       "license": "Apache-2.0",
       "url": "https://github.com/pdf-association/safedocs.git",
@@ -192,27 +222,39 @@
     },
     {
       "id": "qpdf",
-      "tiers": ["fast", "full"],
+      "tiers": [
+        "fast",
+        "full"
+      ],
       "type": "git_sparse",
       "license": "Apache-2.0",
       "url": "https://github.com/qpdf/qpdf.git",
       "branch": "main",
-      "sparse_paths": ["qpdf/qtest/qpdf"],
+      "sparse_paths": [
+        "qpdf/qtest/qpdf"
+      ],
       "default_category": "spec_compliance"
     },
     {
       "id": "pdfjs-test",
-      "tiers": ["fast", "full"],
+      "tiers": [
+        "fast",
+        "full"
+      ],
       "type": "git_sparse",
       "license": "Apache-2.0",
       "url": "https://github.com/mozilla/pdf.js.git",
       "branch": "master",
-      "sparse_paths": ["test/pdfs"],
+      "sparse_paths": [
+        "test/pdfs"
+      ],
       "default_category": "wild_general"
     },
     {
       "id": "cc-main-0000",
-      "tiers": ["full"],
+      "tiers": [
+        "full"
+      ],
       "type": "s3_or_http_zip",
       "license": "AWS Open Data / Common Crawl Terms (local evaluation only)",
       "s3_uri": "s3://digitalcorpora/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/zipfiles/0000-0999/0000.zip",
@@ -220,11 +262,15 @@
       "archive_name": "cc-main-2021-31-0000.zip",
       "provenance_s3_uri": "s3://digitalcorpora/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/metadata/cc-provenance-20230324-1k.csv",
       "provenance_url": "https://downloads.digitalcorpora.org/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/metadata/cc-provenance-20230324-1k.csv",
-      "default_category": "wild_general"
+      "default_category": "wild_general",
+      "tika_s3_uri": "s3://digitalcorpora/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/metadata/tika-20230714-1k.csv",
+      "tika_url": "https://downloads.digitalcorpora.org/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/metadata/tika-20230714-1k.csv"
     },
     {
       "id": "verapdf-corpus",
-      "tiers": ["full"],
+      "tiers": [
+        "full"
+      ],
       "type": "git_repo",
       "license": "CC BY 4.0",
       "url": "https://github.com/veraPDF/veraPDF-corpus.git",
@@ -233,13 +279,892 @@
     },
     {
       "id": "killerpdf-standards",
-      "tiers": ["full"],
+      "tiers": [
+        "full"
+      ],
       "type": "http_zip",
       "license": "KillerPDF-Corpus v1.8.1 (local benchmark fetch only)",
       "url": "https://github.com/SteveTheKiller/KillerPDF-Corpus/releases/download/v1.8.1/killerpdf-corpus-standards-v1.8.1.zip",
       "archive_name": "killerpdf-corpus-standards-v1.8.1.zip",
       "sha256": "7f6347de9243d54816bd00b176c383a8e082b8e298486e455cd1c1f83227468a",
       "default_category": "spec_compliance"
+    },
+    {
+      "id": "openpreserve-format-corpus",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "CC0",
+      "url": "https://github.com/openpreserve/format-corpus.git",
+      "branch": "master",
+      "sparse_paths": [
+        "pdfCabinetOfHorrors",
+        "pdf-handbuilt-test-corpus",
+        "govdocs1-error-pdfs",
+        "jhove-errors"
+      ],
+      "default_category": "malformed_fuzz"
+    },
+    {
+      "id": "pdfium-tests",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "BSD-3-Clause",
+      "url": "https://pdfium.googlesource.com/pdfium",
+      "branch": "main",
+      "sparse_paths": [
+        "testing/resources"
+      ],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "hayro-tests",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "Apache-2.0",
+      "url": "https://github.com/LaurenzV/hayro.git",
+      "branch": "main",
+      "sparse_paths": [
+        "tests/pdfs"
+      ],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "pdfcpu-samples",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "Apache-2.0",
+      "url": "https://github.com/pdfcpu/pdfcpu.git",
+      "branch": "master",
+      "sparse_paths": [
+        "pkg/samples",
+        "pkg/testdata"
+      ],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "pdfbox-tests",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "Apache-2.0",
+      "url": "https://github.com/apache/pdfbox.git",
+      "branch": "trunk",
+      "sparse_paths": [
+        "pdfbox/src/test/resources"
+      ],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "pymupdf-tests",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "AGPL-3.0 (local benchmark fetch only)",
+      "url": "https://github.com/pymupdf/PyMuPDF.git",
+      "branch": "main",
+      "sparse_paths": [
+        "tests/resources"
+      ],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "pdfplumber-tests",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "MIT",
+      "url": "https://github.com/jsvine/pdfplumber.git",
+      "branch": "stable",
+      "sparse_paths": [
+        "tests/pdfs",
+        "examples/pdfs"
+      ],
+      "default_category": "financial_tables"
+    },
+    {
+      "id": "poppler-tests",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_repo",
+      "license": "GPL-2.0 (local benchmark fetch only)",
+      "url": "https://gitlab.freedesktop.org/poppler/test.git",
+      "branch": "master",
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "pypdf-resources",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/py-pdf/pypdf.git",
+      "branch": "main",
+      "sparse_paths": [
+        "resources"
+      ],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "py-pdf-sample-files",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_repo",
+      "license": "CC-BY-SA-4.0",
+      "url": "https://github.com/py-pdf/sample-files.git",
+      "branch": "main",
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "pdfminer-samples",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "MIT",
+      "url": "https://github.com/pdfminer/pdfminer.six.git",
+      "branch": "master",
+      "sparse_paths": [
+        "samples"
+      ],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "pdf-rs-tests",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "MIT",
+      "url": "https://github.com/pdf-rs/pdf.git",
+      "branch": "master",
+      "sparse_paths": [
+        "files",
+        "pdf/tests"
+      ],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "unstructured-docs",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "Apache-2.0",
+      "url": "https://github.com/Unstructured-IO/unstructured.git",
+      "branch": "main",
+      "sparse_paths": [
+        "example-docs"
+      ],
+      "default_category": "wild_general"
+    },
+    {
+      "id": "lopdf-assets",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "MIT",
+      "url": "https://github.com/J-F-Liu/lopdf.git",
+      "branch": "main",
+      "sparse_paths": [
+        "assets"
+      ],
+      "default_category": "spec_compliance"
+    },
+    {
+      "id": "killerpdf-regression-09",
+      "tiers": [
+        "full"
+      ],
+      "type": "http_zip",
+      "license": "KillerPDF-Corpus v1.8.1 (local benchmark fetch only)",
+      "url": "https://github.com/SteveTheKiller/KillerPDF-Corpus/releases/download/v1.8.1/killerpdf-corpus-regression-v1.8.1-part09.zip",
+      "archive_name": "killerpdf-corpus-regression-v1.8.1-part09.zip",
+      "sha256": "08ad8786d7b7d4b65185cf988e048bde73fdca726c98d66f626ea0ab10b5c39e",
+      "default_category": "wild_general"
+    },
+    {
+      "id": "killerpdf-regression-10",
+      "tiers": [
+        "full"
+      ],
+      "type": "http_zip",
+      "license": "KillerPDF-Corpus v1.8.1 (local benchmark fetch only)",
+      "url": "https://github.com/SteveTheKiller/KillerPDF-Corpus/releases/download/v1.8.1/killerpdf-corpus-regression-v1.8.1-part10.zip",
+      "archive_name": "killerpdf-corpus-regression-v1.8.1-part10.zip",
+      "sha256": "b2979fbd869dbb8b0f65bbc757b1e268332dfe16f1b9f8c057b0aec2b301cefc",
+      "default_category": "wild_general"
+    },
+    {
+      "id": "cc-main-0001",
+      "tiers": [
+        "full"
+      ],
+      "type": "s3_or_http_zip",
+      "license": "AWS Open Data / Common Crawl Terms (local evaluation only)",
+      "s3_uri": "s3://digitalcorpora/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/zipfiles/0000-0999/0001.zip",
+      "url": "https://downloads.digitalcorpora.org/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/zipfiles/0000-0999/0001.zip",
+      "archive_name": "cc-main-2021-31-0001.zip",
+      "default_category": "wild_general"
+    },
+    {
+      "id": "govdocs1-000",
+      "tiers": [
+        "full"
+      ],
+      "type": "s3_or_http_zip",
+      "license": "Digital Corpora GovDocs1 (public domain US government documents)",
+      "s3_uri": "s3://digitalcorpora/corpora/files/govdocs1/zipfiles/000.zip",
+      "url": "https://downloads.digitalcorpora.org/corpora/files/govdocs1/zipfiles/000.zip",
+      "archive_name": "govdocs1-000.zip",
+      "extensions": [
+        ".pdf"
+      ],
+      "default_category": "wild_general"
+    },
+    {
+      "id": "docling-sources",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "MIT",
+      "url": "https://github.com/docling-project/docling.git",
+      "branch": "main",
+      "sparse_paths": [
+        "tests/data/pdf/sources"
+      ],
+      "default_category": "multilingual_non_latin"
+    },
+    {
+      "id": "arabic-pdf-corpus",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "MIT",
+      "url": "https://github.com/Ifazawezk/arabic-pdf.git",
+      "branch": "main",
+      "sparse_paths": [
+        "corpus"
+      ],
+      "default_category": "multilingual_non_latin"
+    },
+    {
+      "id": "japanese-fixtures",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "MIT",
+      "url": "https://github.com/oden7777/japanese-file-processing-fixtures.git",
+      "branch": "main",
+      "sparse_paths": [
+        "cases"
+      ],
+      "default_category": "japanese_cjk_vertical"
+    },
+    {
+      "id": "hebrew-lost-in-extraction",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "git_sparse",
+      "license": "MIT",
+      "url": "https://github.com/moranbickel/lost-in-extraction.git",
+      "branch": "main",
+      "sparse_paths": [
+        "fixtures"
+      ],
+      "default_category": "multilingual_non_latin"
+    },
+    {
+      "id": "adobe-japan1",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_repo",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/adobe-type-tools/Adobe-Japan1.git",
+      "branch": "master",
+      "default_category": "japanese_cjk_vertical"
+    },
+    {
+      "id": "adobe-gb1",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_repo",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/adobe-type-tools/Adobe-GB1.git",
+      "branch": "master",
+      "default_category": "multilingual_non_latin"
+    },
+    {
+      "id": "adobe-cns1",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_repo",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/adobe-type-tools/Adobe-CNS1.git",
+      "branch": "master",
+      "default_category": "multilingual_non_latin"
+    },
+    {
+      "id": "adobe-kr",
+      "tiers": [
+        "full"
+      ],
+      "type": "git_repo",
+      "license": "BSD-3-Clause",
+      "url": "https://github.com/adobe-type-tools/Adobe-KR.git",
+      "branch": "master",
+      "default_category": "multilingual_non_latin"
+    },
+    {
+      "id": "official-multilingual-docs",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "http_files",
+      "license": "Public official UN and government reports",
+      "default_category": "multilingual_non_latin",
+      "files": [
+        {
+          "name": "un_a80_210_ar.pdf",
+          "url": "https://digitallibrary.un.org/record/4086738/files/A_80_210-AR.pdf",
+          "sha256": "47abb54e8b26480f455ba056e735d0d42b06e0f3305315e80eb17b99a3ed4af0",
+          "category": "multilingual_non_latin"
+        },
+        {
+          "name": "un_a80_210_zh.pdf",
+          "url": "https://digitallibrary.un.org/record/4086738/files/A_80_210-ZH.pdf",
+          "sha256": "a005ddd6bf02eae654e9b7981c2db31daa192f8d8ea172ecb92f6cb73fc595e3",
+          "category": "multilingual_non_latin"
+        },
+        {
+          "name": "un_a80_210_ru.pdf",
+          "url": "https://digitallibrary.un.org/record/4086738/files/A_80_210-RU.pdf",
+          "sha256": "f58aee4204db14dfe1faf3d019994ffd0795a01383cd1f277c0c2c399f9bd360",
+          "category": "multilingual_non_latin"
+        },
+        {
+          "name": "iea_weo2025_exec_ja.pdf",
+          "url": "https://www.iea.org/files/4329adc7-38d8-49f8-bd84-5db4fb6083bb/WEO2025_Executivesummary_Japanese.pdf",
+          "sha256": "7024201e4f83a80eace1b68634a38b3fdeef44ea3de533491dde88447fd8105d",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "ja_fsa_edinet_guide.pdf",
+          "url": "https://www.fsa.go.jp/search/20221108/2c-1_Toriatsukai.pdf",
+          "category": "japanese_cjk_vertical",
+          "sha256": "5dffb6740e776cadd6c22cc1b84fea2ea988cf442c4f4c04726e88550f835038"
+        },
+        {
+          "name": "ja_nta_kessan.pdf",
+          "url": "https://www.nta.go.jp/taxes/shiraberu/shinkoku/tebiki/2019/pdf/044.pdf",
+          "category": "japanese_cjk_vertical",
+          "sha256": "2964331af6e090bbe9af8371f23f0c017cc1050873b0019da13fdcf005499903"
+        },
+        {
+          "name": "ja_fsa_instance_diff.pdf",
+          "url": "https://www.fsa.go.jp/search/20190819/2b-2_InstanceGuide_Shinkyu.pdf",
+          "category": "japanese_cjk_vertical",
+          "sha256": "0a6c08a4ea853ec3d753c7fcffac81daf99d6996651193c6436a0c3b3b2f2e8f"
+        },
+        {
+          "name": "zh_hant_hk_treasury_2425.pdf",
+          "url": "https://www.try.gov.hk/cinternet/pdc_abac2425_consolidated_financial_statements.pdf",
+          "category": "multilingual_non_latin",
+          "sha256": "2a5386c55f93de38cb2c5ea73d7a84d624729d2c1dcfc3391178eb886f8326dd"
+        },
+        {
+          "name": "ta_rbi_notes.pdf",
+          "url": "https://m.rbi.org.in/CommonPerson/Upload/Tamil/Content/PDFs/Notes_COMBINED_AD_Tamil.pdf",
+          "category": "multilingual_non_latin",
+          "sha256": "39d4a620d34e384d897db13c9166b4599a6483b63713172b0d92dce6769d23d2"
+        },
+        {
+          "name": "ta_rbi_pr_2016.pdf",
+          "url": "https://www.rbi.org.in/commonman/Upload/Tamil/PressRelease/PDFs/PR1236TL17112016.pdf",
+          "category": "multilingual_non_latin",
+          "sha256": "b8727b1804adcc7b317969561f5797d82630b7d67a5ebf09959f36de7ff88e52"
+        }
+      ]
+    },
+    {
+      "id": "official-multilingual-large",
+      "tiers": [
+        "full"
+      ],
+      "type": "http_files",
+      "license": "Public official government reports (>20 MiB)",
+      "default_category": "multilingual_non_latin",
+      "files": [
+        {
+          "name": "hk_legco_afrc2025.pdf",
+          "url": "https://www.legco.gov.hk/yr2025/chinese/counmtg/papers/cm20250709-sp050-ec.pdf",
+          "sha256": "9ddee086904bbb2ae63c9074becf1e15b02858a4bb76b6cc3ecf83381022a25e",
+          "category": "multilingual_non_latin"
+        },
+        {
+          "name": "un_egov_2020_AR.pdf",
+          "url": "https://digitallibrary.un.org/record/3884686/files/1278250-AR.pdf",
+          "category": "multilingual_non_latin",
+          "sha256": "7ecf75d06f74c7580919ac682be8587d926b7ac21c0106b965793263d90641d4"
+        },
+        {
+          "name": "un_egov_2020_ZH.pdf",
+          "url": "https://digitallibrary.un.org/record/3884686/files/1278250-ZH.pdf",
+          "category": "multilingual_non_latin",
+          "sha256": "175fb4115fd92f80e4c62ebe87b42c7247e0178f4ec54f874abe727f430f50a4"
+        },
+        {
+          "name": "un_egov_2020_RU.pdf",
+          "url": "https://digitallibrary.un.org/record/3884686/files/1278250-RU.pdf",
+          "category": "multilingual_non_latin",
+          "sha256": "bea3f507384b0886094ff5230d31f9e63862a98b48a99e64c0f6714422325592"
+        }
+      ]
+    },
+    {
+      "id": "cc-main-multilingual",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "http_zip_members",
+      "license": "AWS Open Data / Common Crawl Terms (local evaluation only)",
+      "zip_url_template": "https://digitalcorpora.s3.amazonaws.com/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/zipfiles/{shard_group}/{shard}.zip",
+      "members_file": "cc-multilingual-members.json",
+      "default_category": "multilingual_non_latin"
+    },
+    {
+      "id": "semantics-primary",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "http_files",
+      "license": "Public primary-source institutional filings, standards, legal opinions, and research reports",
+      "default_category": "semantics_primary",
+      "files": [
+        {
+          "name": "un_a80_210_en.pdf",
+          "url": "https://digitallibrary.un.org/record/4086738/files/A_80_210-EN.pdf",
+          "sha256": "edaa8731aafd7b90db610b1cda5898e9460b70b6eb889a356683c856c99aa503",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fed_feds_2025073.pdf",
+          "url": "https://www.federalreserve.gov/econres/feds/files/2025073pap.pdf",
+          "sha256": "ed2ffb6c35c26e7889b237823cd4090819b3cca4fc791b4e910b2b1579e2e903",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fed_feds_2025068.pdf",
+          "url": "https://www.federalreserve.gov/econres/feds/files/2025068pap.pdf",
+          "sha256": "526f2ad5e6d6dd865b1df875b27517556e50ab3b3f4f84219f7d8576bb555cdb",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "boj_outlook_202610_full.pdf",
+          "url": "https://www.boj.or.jp/en/mopo/outlook/gor2610b.pdf",
+          "sha256": "d43db547b49361dbb35b0d1e85a263cf217a4285ec548c725c29c8f47dfc0940",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "boj_outlook_202610_view.pdf",
+          "url": "https://www.boj.or.jp/en/mopo/outlook/gor2610a.pdf",
+          "sha256": "e84c4e57b6a3b54dc12f2d0a4edc6fd1ff4b576ce3e984ae6851a2222cf2373c",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "bis_aer_2025_overview.pdf",
+          "url": "https://www.bis.org/publications/crossroads-policy-challenges-shifting-world_1.pdf",
+          "sha256": "76d290fc285f65ac783d552165d4f78df40e4075f67fcba4f2b6f85fdc7ba6f6",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "bis_aer_2025_ch1.pdf",
+          "url": "https://www.bis.org/publications/sustaining-stability-amid-uncertainty-fragmentation.pdf",
+          "sha256": "edf94141c56815d6f859803c7aaee795585c40e73dfa736e3d2478124e4d2dd5",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "ecb_ar_2025_en.pdf",
+          "url": "https://www.ecb.europa.eu/pub/pdf/annrep/ecb.ar2025~b7f898b33d.en.pdf",
+          "sha256": "59074fd6fa5928264b496e74fc5427157f9f77c9aa636d2e1a5d2a9cbf1ae50d",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "ecb_ar_2024_en.pdf",
+          "url": "https://www.ecb.europa.eu/pub/pdf/annrep/ecb.ar2024~8402d8191f.en.pdf",
+          "sha256": "9b1fa8402e6a50c318dba51c8158a14a54319dab92b3f25e0dfbc4a0e4ab43cc",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "scotus_23_477_skrmetti.pdf",
+          "url": "https://www.supremecourt.gov/opinions/24pdf/23-477_2cp3.pdf",
+          "sha256": "85fb5ba49289e9d7908024b83f67b4c5dd03b7a68deae061af098f85dcb0323f",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "scotus_23_1300_nrc.pdf",
+          "url": "https://www.supremecourt.gov/opinions/24pdf/23-1300_b97c.pdf",
+          "sha256": "a7f6b2a449ff5efdf16e3ec430d42a908ad1d5bb7115a6ea9da2974da9c0b062",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_ai_device_2025.pdf",
+          "url": "https://www.fda.gov/media/184856/download",
+          "sha256": "62e83e0f4cbd36aed96f2f98ced597f3146f25ae66abba9849325e4e4b7520bc",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_gdufa_q4_2025.pdf",
+          "url": "https://www.fda.gov/media/189425/download",
+          "sha256": "b594d1859e514ebaea9ad8a82ba38d6a1b7b7384cbced740f1b2a0668ee583b8",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "rfc9113_http2.pdf",
+          "url": "https://www.rfc-editor.org/rfc/rfc9113.pdf",
+          "sha256": "8314f1034854548baf26f9912f79c6207299cb0520b31ed25af64889bd1500bc",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "rfc9289_rpc_enc.pdf",
+          "url": "https://www.rfc-editor.org/rfc/rfc9289.pdf",
+          "sha256": "e82b7a40c05796893c4c11147fae042337789c20617663ee99c68bb8302f9b2e",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "nist_sp800_61r3.pdf",
+          "url": "https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-61r3.pdf",
+          "sha256": "e5593d6bb85daecec7e8d9549400c7b3473bcc3f06e469c82218073afa7fba2d",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "nist_sp800_53r52_changes.pdf",
+          "url": "https://csrc.nist.gov/csrc/media/Projects/risk-management/800-53%20Comment%20Site/SP800-53-r5.2.0-changes.pdf",
+          "sha256": "bc4e626745fa4cf48a1bb6d09f552aa4f7a4b945b459119407d08f2e97a89a86",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "nist_sp800_63_4_2pd.pdf",
+          "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-63-4.2pd.pdf",
+          "sha256": "f49ed7e41547a96024440931ddebd2d609943a20a3a2977671d7b557ad3e3916",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "cloudflare_customer_dpa_v6_2.pdf",
+          "url": "https://cf-assets.www.cloudflare.com/slt3lc6tev37/33zd4ZHJyP8tADGLBSUGB7/8cb20da3929645487342eed96bedd898/Cloudflare_Customer_DPA_v6.2_Nov_9_2023.pdf",
+          "sha256": "256650a4b903f4b3a74cca39307bdbdac6932c24e01303a5425a4068b7efeff7",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "cloudflare_customer_dpa_v6_3.pdf",
+          "url": "https://cf-assets.www.cloudflare.com/slt3lc6tev37/3LmXORq5FW5EuJ0OT1B871/f466268011407efbc07f4fadbd1af466/Cloudflare_Customer_DPA_v6.3_June_20__2025.pdf",
+          "sha256": "cc60ee9f4e102e4430e0184f0e9ddcb7b331d9f03114f1df7a674827145171e1",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "pinecone_security_measures.pdf",
+          "url": "https://www.pinecone.io/legal/security-measures.pdf",
+          "sha256": "f599aad200a8f3044bf04aff13dd07b364fcd72e0d7639a61ce6c5f3bf3111f8",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "pinecone_sla_addendum.pdf",
+          "url": "https://www.pinecone.io/legal/Pinecone_Database_Service_Level_Addendum.pdf",
+          "sha256": "7a08075a170f5ccb30563a67a72495fb0062ccdb98d2fd66fdee9bb63c8fd0d0",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "posthog_soc2_2026.pdf",
+          "url": "https://posthog.com/security/soc2-report-2026.pdf",
+          "sha256": "77cd3e0934012d7e03c0e61199db6b5ab5d8dfe5d2ba143e2e360d63e1c02752",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "turbopuffer_dpa.pdf",
+          "url": "https://turbopuffer.com/dpa.pdf",
+          "sha256": "13d572c972ecf4c13058dcd2e460e4dfd3c3169a95b2516094f180a6819d6ae5",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "weaviate_security_checklist.pdf",
+          "url": "https://weaviate.io/img/site/Security-Checklist.pdf",
+          "sha256": "7e7a781d02a88af6551b9ebe18d109f78bbe2bea5667c57f6b954aa253d8bcaf",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "wiw_gdpr_dpa.pdf",
+          "url": "https://d1fc5y2qmnxpnr.cloudfront.net/assets/WIW-GDPR-DPA.pdf",
+          "sha256": "6b0323401c55c0e7ab86e5c93bd847818053701d73e5817cf7cc2244e828831f",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "sec_fiserv_8a_cert_2026.pdf",
+          "url": "https://www.sec.gov/Archives/edgar/data/798354/000135445726000614/FISV_20260624_8A_Cert_798354.pdf",
+          "sha256": "19dd89e32d8ae03dadf04c43eed060e938b1cb40796404869b5cd658abb5c340",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_k243404.pdf",
+          "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf24/K243404.pdf",
+          "sha256": "5762205093b4220bca7bc0373c5fa6abda9ff78bb87e1192b5da48e7b7518cc8",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_k243713.pdf",
+          "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf24/K243713.pdf",
+          "sha256": "c4756c2e49977f6aee5e114c21294664f1e298bd49a1dfb8bcda190059ec0c12",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_k243727.pdf",
+          "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf24/K243727.pdf",
+          "sha256": "abd9a178b9b2ffa09d72f77ebba6f9aaabaab0b3c31460b583bd8c4ed8f6f290",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_k243989.pdf",
+          "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf24/K243989.pdf",
+          "sha256": "1f711c678ca611e76853be6d6f94fa8f4cf556c81c5e20126a4b1702f2119d0b",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_k250268.pdf",
+          "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf25/K250268.pdf",
+          "sha256": "a9ef3442b4a42dac19438ef307c4e155f41b033743093d454d1a8976a3b91cf9",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_k250507.pdf",
+          "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf25/K250507.pdf",
+          "sha256": "b386ae9bfed9b3aeb22da92bb1cc5bb2cf3d4906918d67d880d5f5e6be6a65c3",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_k251322.pdf",
+          "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf25/K251322.pdf",
+          "sha256": "10fdfccb7c088c87b11ad0a2740dab73f5b288ced17f760f0fb467f0c7137f7c",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_k251728.pdf",
+          "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf25/K251728.pdf",
+          "sha256": "429139148250ff0399fb67eb13174e2c3c7bdeb88fae1185e8f2b99405d8a14e",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "fda_k253712.pdf",
+          "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf25/K253712.pdf",
+          "sha256": "7dec9af55dc7d6df22190c4151979941f627892355bdf032b5f76d5e9294f8be",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "espressif_esp32_datasheet_cn.pdf",
+          "url": "https://documentation.espressif.com/esp32_datasheet_cn.pdf",
+          "sha256": "fe7522f57c68e70d061945a7b54af883a42c4e499e3f134d51a6d6049a81b516",
+          "category": "multilingual_non_latin"
+        },
+        {
+          "name": "espressif_esp32_p4_datasheet_cn.pdf",
+          "url": "https://documentation.espressif.com/esp32-p4_datasheet_cn.pdf",
+          "sha256": "ef4ae149dd391ce7e2c520415492cef537ab662bb5710fb495efedf34dbc73a5",
+          "category": "multilingual_non_latin"
+        },
+        {
+          "name": "espressif_esp32_s3_datasheet_cn.pdf",
+          "url": "https://documentation.espressif.com/esp32-s3_datasheet_cn.pdf",
+          "sha256": "adee5f18f1b565cf386f0b3feed7c437bcc1a8e57619e922198da2d47f96b400",
+          "category": "multilingual_non_latin"
+        },
+        {
+          "name": "espressif_esp32_s3_datasheet_en.pdf",
+          "url": "https://documentation.espressif.com/esp32-s3_datasheet_en.pdf",
+          "sha256": "2d5a7cb7fd559d8d972bd88db32669c0196d23f22d7afaafb0f63d099b589a3f",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "espressif_esp32_wroom_32d_en.pdf",
+          "url": "https://documentation.espressif.com/esp32-wroom-32d_esp32-wroom-32u_datasheet_en.pdf",
+          "sha256": "6654f7a5a5fe4a08d2e8d0352acb3a90ea833079d7d7840e062966574025e16b",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "espressif_esp8266ex_datasheet_en.pdf",
+          "url": "https://documentation.espressif.com/0a-esp8266ex_datasheet_en.pdf",
+          "sha256": "3a038e2fd3040ad06d95d41b16afc8292090339e9f8e728ce46a83db439cecf1",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "rohm_bm1pxxx_appnote_ja.pdf",
+          "url": "https://www.rohm.co.jp/documents/11401/2226902/BM1PXXX_Applicationnote_ver0.1.pdf",
+          "sha256": "9b0376fe1e72ad0343b6669719f3ced69bc63bcdfb2028c0e8393ccab9ea297a",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "samsung_ddr3_4gb_udimm_datasheet.pdf",
+          "url": "https://download.semiconductor.samsung.com/resources/data-sheet/DS_DDR3_4Gb_Q_die_UDIMM_Rev10-0.pdf",
+          "sha256": "e4ab0f6c944c6d7c58a9001e390c46013afcad6a20f90e66797320e34ad1e290",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "samsung_ssd_990_pro_datasheet.pdf",
+          "url": "https://download.semiconductor.samsung.com/resources/data-sheet/samsung_nvme_ssd_990_pro_datasheet_rev.2.0.pdf",
+          "sha256": "845875fecd70eeed0c8ba0d041a677b7258a7a39efebe7268149021f841717fb",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "samsung_ssd_pm9a3_datasheet.pdf",
+          "url": "https://download.semiconductor.samsung.com/resources/data-sheet/Samsung_SSD_PM9A3_Data_Sheet_Rev1.0.pdf",
+          "sha256": "9673b410afe5ab369eeca65f027fe9ab553041e2b637e9b5145ce5fb9ad37f7f",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "ti_msp430f67481_datasheet.pdf",
+          "url": "https://www.ti.com/lit/ds/symlink/msp430f67481.pdf",
+          "sha256": "d92b67038a9cfc7c49b2e2842bc3f844a00c639569bc128c064710c5bd665765",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "ti_tps5430_datasheet.pdf",
+          "url": "https://www.ti.com/lit/ds/symlink/tps5430.pdf",
+          "sha256": "7b79bdb7b425c81987920c102d2c115647e510f4c4591fd1c5f9c54b2998b434",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "nist_ai_100_1_jpn.pdf",
+          "url": "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.jpn.pdf",
+          "sha256": "06b9b65415ed7c289b904a6ece00ea755a03a2f6a21ede660c68c8a8db10adbb",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "nist_ai_600_1.pdf",
+          "url": "https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf",
+          "sha256": "6e73620ab6b64e90ef2c04bf0e0d6246185a2f4b1b13cab0df494496cff89b6a",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "shibuya_arch_review_412_ja.pdf",
+          "url": "https://files.city.shibuya.tokyo.jp/assets/12995aba8b194961be709ba879857f70/1b96469c8b2a46a5905588ff0a3c4eae/412_kenntikusinnsakai.pdf",
+          "sha256": "bbbd761b367237d97a61b19f00f8024270871a64bdb23e32757060fc10d8dd55",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "boj_mpr_202610_summary_ja.pdf",
+          "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2026/k261030b.pdf",
+          "sha256": "bb3c68a9bd1dfa74bf746c34d71c5818fce310b2b344a310fc8163d611803a70",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "boj_outlook_202604_ja.pdf",
+          "url": "https://www.boj.or.jp/mopo/outlook/gor2604b.pdf",
+          "sha256": "4f7284d096347a9d4a09966c4aefe0abf19cbc3553be15ec349a5cecf02192d7",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "boj_outlook_202610_ja.pdf",
+          "url": "https://www.boj.or.jp/mopo/outlook/gor2610b.pdf",
+          "sha256": "b36b47ecfa068843cf839c0a42c7ea6b0c46d90a389dfad0c3ffaa3d3ac6c8f6",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "nasa_ntrs_20160013680.pdf",
+          "url": "https://ntrs.nasa.gov/api/citations/20160013680/downloads/20160013680.pdf",
+          "sha256": "5b8be4834722a2b974a30b33d69738c88f4e099aefea565aa69ce84a3a9e2a88",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "owasp_llm_checklist_v1_1_jp.pdf",
+          "url": "https://genai.owasp.org/wp-content/uploads/2024/05/LLM_AI_Security_and_Governance_Checklist-v1_1_JP.pdf",
+          "sha256": "bced211d36902c856d454908b469d252675d894250c536a88736bfbfadc36b73",
+          "category": "japanese_cjk_vertical"
+        },
+        {
+          "name": "itu_wsis_gdc_objectives.pdf",
+          "url": "https://www.itu.int/en/Documents/ITU-WSIS-global-digital-compact-objectives.pdf",
+          "sha256": "4478b5a6d78c85384b2c4d21607adf0dbcf5a41c7c793d41f09c66187d351a17",
+          "category": "semantics_primary"
+        }
+      ]
+    },
+    {
+      "id": "semantics-primary-large",
+      "tiers": [
+        "full"
+      ],
+      "type": "http_files",
+      "license": "Public regulatory, academic, and corporate disclosures (local evaluation fetch only)",
+      "default_category": "semantics_primary",
+      "files": [
+        {
+          "name": "bis_aer_2025_full.pdf",
+          "url": "https://www.bis.org/publications/aer-2025.pdf",
+          "sha256": "32f914f3ffd894d18e3ee274d5dc622197b7d104df624bc7ce8f55925b71cd27",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "imf_weo_202504.pdf",
+          "url": "https://www.imf.org/-/media/files/publications/weo/2025/april/english/text.pdf",
+          "sha256": "8e1c2dbf9827dd38b14735b1d9f90fb0faade821930b667a510e0e977047adb5",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "iea_weo_2025.pdf",
+          "url": "https://www.iea.org/files/9753df19-0a71-422a-b725-012c555763b3/WorldEnergyOutlook2025.pdf",
+          "sha256": "ebee58b6b93d6aed43db5247d54b03a7248510c2986bd24cfb4cca59d339b8f4",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "sec_ulta_ars_2026.pdf",
+          "url": "https://www.sec.gov/Archives/edgar/data/1403568/000110465926046620/tmb-20260131xars.pdf",
+          "sha256": "a32d7ce56d64cbd7c12344ebd066079d6ced70aa23efa8d40b6b6926d7f17b38",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "toyota_sdb26_en.pdf",
+          "url": "https://global.toyota/pages/global_toyota/sustainability/report/sdb/sdb26_en.pdf",
+          "sha256": "b4d725a58922a5c6e8ff0078b597d7c599f5e61c1d445065a839f073b5084bea",
+          "category": "semantics_primary"
+        },
+        {
+          "name": "arxiv_2612_29444v1.pdf",
+          "url": "https://arxiv.org/pdf/2612.29444v1",
+          "sha256": "7479a7ad46a43065e8c2d94947a8a5f96ba57057003050844edde62768e41eac",
+          "category": "semantics_primary"
+        }
+      ]
     }
   ]
 }

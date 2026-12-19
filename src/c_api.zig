@@ -51,6 +51,7 @@ fn mapErrorCode(err: anyerror) abi.SkiveErrorCode {
         error.ObjectNotFoundInObjStm,
         error.InvalidPdf,
         error.CorruptStream,
+        error.InvalidCiphertext,
         error.InvalidDecodeParms,
         error.UnexpectedEof,
         error.UnexpectedToken,

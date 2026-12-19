@@ -345,6 +345,7 @@ fn mapWasmError(err: anyerror) i32 {
         error.ObjectNotFoundInObjStm,
         error.InvalidPdf,
         error.CorruptStream,
+        error.InvalidCiphertext,
         error.InvalidDecodeParms,
         error.UnexpectedEof,
         error.UnexpectedToken,

@@ -442,7 +442,7 @@ pub fn analyzePageWithScratch(
         const wm: u8 = if (q.writing_mode == 1) 1 else 0;
         const dx_adv = @abs(end_x - q.origin_x);
         const dy_adv = @abs(end_y - q.origin_y);
-        const is_rotated = (wm == 0) and (dy_adv > 0.5) and (dy_adv > dx_adv * 2.0);
+        const is_rotated = (wm == 0) and (dy_adv > 0.5) and (dy_adv > dx_adv * 0.40);
 
         const has_ws_before = pending_ws and wm == 0 and !is_rotated and
             (@abs(q.origin_y - pending_ws_y) <= 0.45 * @max(fs, pending_ws_fs)) and
@@ -5062,4 +5062,62 @@ test "layout keeps borderless 2-column equal-width prose as prose not a table" {
     defer pl.deinit(gpa);
     try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
     try std.testing.expect(std.mem.indexOfScalar(u8, pl.markdown, '|') == null);
+}
+
+test "layout separates parallel 45-degree diagonal watermark lines" {
+    const gpa = std.testing.allocator;
+    var tb = TestTapeBuilder.init(gpa);
+    defer tb.deinit();
+
+    const s = core.ObjRef{ .num = 1, .gen = 0 };
+    const line1 = "SANDBOX";
+    const line2 = "watermark";
+    const step: f32 = 8.0;
+    for (line1, 0..) |ch, idx| {
+        const off: u32 = @intCast(tb.utf8.items.len);
+        try tb.utf8.append(gpa, ch);
+        const x = 100.0 + @as(f32, @floatFromInt(idx)) * step;
+        const y = 200.0 + @as(f32, @floatFromInt(idx)) * step;
+        try tb.glyphs.append(gpa, .{
+            .bbox = .{ x, y, x + step, y + step },
+            .origin_x = x,
+            .origin_y = y,
+            .end_x = x + step,
+            .end_y = y + step,
+            .font_size = 12.0,
+            .space_width = 3.0,
+            .utf8_offset = off,
+            .utf8_len = 1,
+            .source_stream = s,
+            .writing_mode = 0,
+            .flags = 0,
+        });
+    }
+    for (line2, 0..) |ch, idx| {
+        const off: u32 = @intCast(tb.utf8.items.len);
+        try tb.utf8.append(gpa, ch);
+        const x = 100.0 + @as(f32, @floatFromInt(idx)) * step;
+        const y = 240.0 + @as(f32, @floatFromInt(idx)) * step;
+        try tb.glyphs.append(gpa, .{
+            .bbox = .{ x, y, x + step, y + step },
+            .origin_x = x,
+            .origin_y = y,
+            .end_x = x + step,
+            .end_y = y + step,
+            .font_size = 12.0,
+            .space_width = 3.0,
+            .utf8_offset = off,
+            .utf8_len = 1,
+            .source_stream = s,
+            .writing_mode = 0,
+            .flags = 0,
+        });
+    }
+
+    const tape = tb.build();
+    var pl = try analyzePage(gpa, core.PageIndex.fromInt(0), .{ 0, 0, 612, 792 }, &tape);
+    defer pl.deinit(gpa);
+    try assertGroundedSpanInvariants(&pl, core.PageIndex.fromInt(0));
+    try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "SANDBOX") != null);
+    try std.testing.expect(std.mem.indexOf(u8, pl.markdown, "watermark") != null);
 }

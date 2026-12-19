@@ -17,7 +17,7 @@ if [[ $# -eq 1 ]]; then
             echo "usage: $0 [--fast|--formal|--full]"
             echo "  --fast    (default) corpus-free build, self-tests, WASM size gate, synthetic multi-target parity & budget exit 5"
             echo "  --formal  Lean 4.19.0 formal proof check + qpdf/mutool/pdftotext differential property test"
-            echo "  --full    --fast + scripts/verify-targets.sh (requires corpus) + scripts/verify-formal.sh"
+            echo "  --full    build & unit tests + scripts/verify-targets.sh (requires corpus) + scripts/verify-formal.sh"
             exit 0
             ;;
         *)
@@ -59,11 +59,11 @@ assert_eq() {
     fi
 }
 
-run_fast() {
-    echo "=== [skive-verify --fast] 1/6 Python corpus fetcher unit tests ==="
+build_and_unit_test() {
+    echo "=== [skive-verify] Python corpus fetcher unit tests ==="
     python3 -m unittest scripts/test_fetch_corpus.py
 
-    echo "=== [skive-verify --fast] 2/6 Zig tests & Release builds (CLI, libskive.a, skive.wasm, skive-bench) ==="
+    echo "=== [skive-verify] Zig tests & Release builds (CLI, libskive.a, skive.wasm, skive-bench) ==="
     run_zig_cmd '
         zig version
         zig build test --summary all
@@ -73,7 +73,14 @@ run_fast() {
         zig build bench -Doptimize=ReleaseFast
     '
 
-    echo "=== [skive-verify --fast] 3/6 WASM gzipped size gate (<= 250,000 bytes) ==="
+    echo "=== [skive-verify] Benchmark oracle self-check ==="
+    ./zig-out/bin/skive-bench self-check --runs 7
+}
+
+run_fast() {
+    build_and_unit_test
+
+    echo "=== [skive-verify --fast] WASM gzipped size gate (<= 250,000 bytes) ==="
     local raw_bytes gzip_bytes
     raw_bytes="$(wc -c < zig-out/bin/skive.wasm)"
     gzip_bytes="$(gzip -9 -c zig-out/bin/skive.wasm | wc -c)"
@@ -84,16 +91,13 @@ run_fast() {
     fi
     echo "PASS WASM size gate"
 
-    echo "=== [skive-verify --fast] 4/6 Benchmark oracle self-check ==="
-    ./zig-out/bin/skive-bench self-check --runs 7
-
-    echo "=== [skive-verify --fast] 5/6 C-ABI & WASM self-tests ==="
+    echo "=== [skive-verify --fast] C-ABI & WASM self-tests ==="
     local c_bin="$TMP_DIR/skive-c-verify"
     cc -O2 -Wall -Wextra -Iinclude scripts/verify-c-abi.c zig-out/lib/libskive.a -lm -o "$c_bin"
     "$c_bin" self-test
     node scripts/verify-wasm.mjs self-test
 
-    echo "=== [skive-verify --fast] 6/6 Synthetic multi-target SHA-256 parity & budget exit code ==="
+    echo "=== [skive-verify --fast] Synthetic multi-target SHA-256 parity & budget exit code ==="
     local version_out
     version_out="$(./zig-out/bin/skive --version)"
     assert_eq "CLI version" "skive 0.1.2" "$version_out"
@@ -102,16 +106,30 @@ run_fast() {
     local smoke_pdf="$TMP_DIR/smoke.pdf"
     python3 - "$smoke_pdf" << 'PY'
 import sys
+
+stream = b"BT /F1 12 Tf 72 720 Td (Hello Skive!) Tj ET"
+objects = [
+    b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+    b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+    b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n",
+    f"4 0 obj << /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream\nendobj\n",
+    b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n",
+]
+
+buf = bytearray(b"%PDF-1.7\n")
+offsets = [0]
+for obj in objects:
+    offsets.append(len(buf))
+    buf.extend(obj)
+
+xref_offset = len(buf)
+buf.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+for off in offsets[1:]:
+    buf.extend(f"{off:010d} 00000 n \n".encode())
+buf.extend(f"trailer << /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode())
+
 with open(sys.argv[1], "wb") as f:
-    f.write(
-        b"%PDF-1.7\n"
-        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
-        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
-        b"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n"
-        b"4 0 obj << /Length 41 >>\nstream\nBT /F1 12 Tf 72 720 Td (Hello Skive!) Tj ET\nendstream\nendobj\n"
-        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n"
-        b"trailer << /Size 6 /Root 1 0 R >>\n%%EOF\n"
-    )
+    f.write(buf)
 PY
 
     local h_u_file h_u_stdin h_u_c h_u_w
@@ -176,33 +194,6 @@ run_formal() {
     echo "=== [skive-verify --formal] ALL CHECKS PASSED ==="
 }
 
-check_corpus() {
-    local corpus_dir="${SKIVE_CORPUS_DIR:-$REPO_ROOT/bench/corpus}"
-    local required=(
-        "$corpus_dir/sources/pdfjs-test/test/pdfs/tracemonkey.pdf"
-        "$corpus_dir/sources/pdfjs-test/test/pdfs/pr6531_2.pdf"
-        "$corpus_dir/sources/tabula-java/src/test/resources/technology/tabula/us-007.pdf"
-        "$corpus_dir/sources/tabula-java/src/test/resources/technology/tabula/MultiColumn.pdf"
-        "$corpus_dir/sources/pdfjs-test/test/pdfs/vertical.pdf"
-        "$corpus_dir/sources/tabula-java/src/test/resources/technology/tabula/AnimalSounds.pdf"
-        "$corpus_dir/sources/qpdf/qpdf/qtest/qpdf/enc-XI-R6,V5,U=view,O=master.pdf"
-        "$corpus_dir/sources/py-pdf-benchmarks/source2e.pdf"
-        "$corpus_dir/sources/soumu-whitepaper/soumu_r07_00zentai.pdf"
-    )
-    local missing=0
-    for f in "${required[@]}"; do
-        if [[ ! -f "$f" ]]; then
-            echo "MISSING corpus file: $f" >&2
-            missing=1
-        fi
-    done
-    if [[ "$missing" -ne 0 ]]; then
-        echo "error: required corpus files missing in $corpus_dir" >&2
-        echo "hint: run 'python3 scripts/fetch-corpus.py --tier fast' (or '--tier full') or set SKIVE_CORPUS_DIR" >&2
-        exit 1
-    fi
-}
-
 case "$MODE" in
     --fast)
         run_fast
@@ -211,10 +202,17 @@ case "$MODE" in
         run_formal
         ;;
     --full)
-        check_corpus
-        run_fast
+        corpus_dir="${SKIVE_CORPUS_DIR:-$REPO_ROOT/bench/corpus}"
+        if [[ ! -d "$corpus_dir/sources" ]]; then
+            echo "Run: python3 scripts/fetch-corpus.py --tier fast  (or --tier full)" >&2
+            exit 1
+        fi
+        build_and_unit_test
         echo "=== [skive-verify --full] Running scripts/verify-targets.sh ==="
-        bash scripts/verify-targets.sh
+        if ! bash scripts/verify-targets.sh; then
+            echo "Run: python3 scripts/fetch-corpus.py --tier fast  (or --tier full)" >&2
+            exit 1
+        fi
         run_formal
         echo "=== [skive-verify --full] ALL CHECKS PASSED ==="
         ;;

@@ -122,6 +122,9 @@ pub const PageTape = struct {
         try out_buf.ensureUnusedCapacity(gpa, est_max);
 
         const page_start = out_buf.items.len;
+        var line_start = page_start;
+        var line_rtl_neg_x: usize = 0;
+        var line_rtl_pos_x: usize = 0;
         var has_prev = false;
         var prev_origin_x: f32 = 0.0;
         var prev_origin_y: f32 = 0.0;
@@ -149,7 +152,13 @@ pub const PageTape = struct {
                         const dx_b = @abs(q.origin_x - prev_origin_x);
                         if (dx_b > 0.55 * max_fs) {
                             if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
+                                if (line_rtl_pos_x >= line_rtl_neg_x and line_rtl_pos_x > 0) {
+                                    try reorderVisualBidiUtf8(gpa, out_buf, line_start);
+                                }
+                                line_rtl_neg_x = 0;
+                                line_rtl_pos_x = 0;
                                 out_buf.appendAssumeCapacity('\n');
+                                line_start = out_buf.items.len;
                                 last_was_ws = true;
                             }
                         } else if (!is_ws and !last_was_ws) {
@@ -163,7 +172,13 @@ pub const PageTape = struct {
                         const dy = @abs(q.origin_y - prev_origin_y);
                         if (dy > 0.55 * max_fs) {
                             if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
+                                if (line_rtl_pos_x >= line_rtl_neg_x and line_rtl_pos_x > 0) {
+                                    try reorderVisualBidiUtf8(gpa, out_buf, line_start);
+                                }
+                                line_rtl_neg_x = 0;
+                                line_rtl_pos_x = 0;
                                 out_buf.appendAssumeCapacity('\n');
+                                line_start = out_buf.items.len;
                                 last_was_ws = true;
                             }
                         } else if (!is_ws and !last_was_ws) {
@@ -177,7 +192,13 @@ pub const PageTape = struct {
                         const dy = @abs(q.origin_y - prev_origin_y);
                         if (dy > 0.55 * max_fs) {
                             if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
+                                if (line_rtl_pos_x >= line_rtl_neg_x and line_rtl_pos_x > 0) {
+                                    try reorderVisualBidiUtf8(gpa, out_buf, line_start);
+                                }
+                                line_rtl_neg_x = 0;
+                                line_rtl_pos_x = 0;
                                 out_buf.appendAssumeCapacity('\n');
+                                line_start = out_buf.items.len;
                                 last_was_ws = true;
                             }
                         } else if (!is_ws and !last_was_ws) {
@@ -192,7 +213,13 @@ pub const PageTape = struct {
                     const dx = @abs(q.origin_x - prev_origin_x);
                     if (dx > 0.55 * max_fs) {
                         if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
-                            out_buf.appendAssumeCapacity('\n');
+                            if (line_rtl_pos_x >= line_rtl_neg_x and line_rtl_pos_x > 0) {
+                                    try reorderVisualBidiUtf8(gpa, out_buf, line_start);
+                                }
+                                line_rtl_neg_x = 0;
+                                line_rtl_pos_x = 0;
+                                out_buf.appendAssumeCapacity('\n');
+                                line_start = out_buf.items.len;
                             last_was_ws = true;
                         }
                     } else if (!is_ws and !last_was_ws) {
@@ -212,6 +239,13 @@ pub const PageTape = struct {
                 }
             } else {
                 const slice = q.utf8Slice(self.utf8_bytes);
+                if (slice.len > 0 and slice[0] >= 0x80) {
+                    const slen = std.unicode.utf8ByteSequenceLength(slice[0]) catch 1;
+                    const cp0: u21 = std.unicode.utf8Decode(slice[0..@min(slen, slice.len)]) catch 0;
+                    if (isRtlLetterCp(cp0)) {
+                        if (q.end_x < q.origin_x - 0.01 * fs) line_rtl_neg_x += 1 else line_rtl_pos_x += 1;
+                    }
+                }
                 out_buf.appendSliceAssumeCapacity(slice);
                 last_was_ws = false;
             }
@@ -223,6 +257,9 @@ pub const PageTape = struct {
             prev_end_y = q.end_y;
             prev_font_size = fs;
             prev_space_width = q.space_width;
+        }
+        if (line_rtl_pos_x >= line_rtl_neg_x and line_rtl_pos_x > 0) {
+            try reorderVisualBidiUtf8(gpa, out_buf, line_start);
         }
     }
 
@@ -558,7 +595,41 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
             if (ev_in.utf8.len == 0) return;
             if (ev_in.utf8.len == 1 and ev_in.utf8[0] == 0) return;
 
+            // Scrub disallowed C0 control bytes (b < 0x20 except tab, LF, CR, FF) such as
+            // InDesign 0x07 Indent-to-Here emitted via /ToUnicode. Fast-path when clean.
+            var has_bad_c0 = false;
+            for (ev_in.utf8) |b| {
+                if (b < 0x20 and b != '\t' and b != '\n' and b != '\r' and b != 0x0C) {
+                    has_bad_c0 = true;
+                    break;
+                }
+            }
+            var c0_stack_buf: [64]u8 = undefined;
             var ev = ev_in;
+            if (has_bad_c0) {
+                if (ev_in.utf8.len <= c0_stack_buf.len) {
+                    var n: usize = 0;
+                    for (ev_in.utf8) |b| {
+                        if (b >= 0x20 or b == '\t' or b == '\n' or b == '\r' or b == 0x0C) {
+                            c0_stack_buf[n] = b;
+                            n += 1;
+                        }
+                    }
+                    if (n == 0) return;
+                    ev.utf8 = c0_stack_buf[0..n];
+                } else {
+                    var cleaned = try self.arena.alloc(u8, ev_in.utf8.len);
+                    var n: usize = 0;
+                    for (ev_in.utf8) |b| {
+                        if (b >= 0x20 or b == '\t' or b == '\n' or b == '\r' or b == 0x0C) {
+                            cleaned[n] = b;
+                            n += 1;
+                        }
+                    }
+                    if (n == 0) return;
+                    ev.utf8 = cleaned[0..n];
+                }
+            }
             if (self.rotate_deg != 0) {
                 const orig = self.transformPoint(ev_in.origin_x, ev_in.origin_y);
                 const endp = self.transformPoint(ev_in.end_x, ev_in.end_y);
@@ -948,6 +1019,173 @@ fn isPrivateUseArea(utf8: []const u8) bool {
     if (len > utf8.len) return false;
     const cp = std.unicode.utf8Decode(utf8[0..len]) catch return false;
     return (cp >= 0xE000 and cp <= 0xF8FF) or (cp >= 0xF0000 and cp <= 0x10FFFD) or cp == 0xFFFD;
+}
+
+
+fn isStrongRtlCp(cp: u21) bool {
+    return (cp >= 0x0590 and cp <= 0x05FF) or
+        (cp >= 0x0600 and cp <= 0x06FF) or
+        (cp >= 0x0750 and cp <= 0x077F) or
+        (cp >= 0x08A0 and cp <= 0x08FF) or
+        (cp >= 0xFB50 and cp <= 0xFDFF) or
+        (cp >= 0xFE70 and cp <= 0xFEFF);
+}
+
+fn isRtlLetterCp(cp: u21) bool {
+    return isStrongRtlCp(cp) and !(cp >= 0x0660 and cp <= 0x0669) and !(cp >= 0x06F0 and cp <= 0x06F9);
+}
+
+fn isLtrOrDigitCp(cp: u21) bool {
+    return (cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z') or
+        (cp >= '0' and cp <= '9') or
+        (cp >= 0x00C0 and cp <= 0x024F);
+}
+
+fn isLtrAlphaCp(cp: u21) bool {
+    return (cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z') or
+        (cp >= 0x00C0 and cp <= 0x024F);
+}
+
+fn isCombiningMarkCp(cp: u21) bool {
+    return (cp >= 0x0300 and cp <= 0x036F) or
+        (cp >= 0x0591 and cp <= 0x05C7) or
+        (cp >= 0x0610 and cp <= 0x061A) or
+        (cp >= 0x064B and cp <= 0x065F) or
+        (cp == 0x0670) or
+        (cp >= 0x06D6 and cp <= 0x06ED);
+}
+
+fn isBidiBridgeCp(cp: u21) bool {
+    return cp == ' ' or cp == '.' or cp == ',' or cp == '/' or cp == '-' or cp == ':' or cp == '+' or cp == '%' or cp == '_';
+}
+
+const BidiCluster = struct {
+    start: usize,
+    end: usize,
+    first_cp: u21,
+    has_rtl: bool,
+    has_ltr_alpha: bool,
+    has_ltr_or_digit: bool,
+};
+
+pub fn reorderVisualBidiUtf8(gpa: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), line_start: usize) std.mem.Allocator.Error!void {
+    const line = out.items[line_start..];
+    if (line.len < 2) return;
+
+    var has_non_ascii = false;
+    for (line) |b| {
+        if (b >= 0x80) {
+            has_non_ascii = true;
+            break;
+        }
+    }
+    if (!has_non_ascii) return;
+
+    var clusters: std.ArrayListUnmanaged(BidiCluster) = .empty;
+    defer clusters.deinit(gpa);
+
+    var rtl_count: usize = 0;
+    var ltr_count: usize = 0;
+    var i: usize = 0;
+    while (i < line.len) {
+        const seq_len = std.unicode.utf8ByteSequenceLength(line[i]) catch 1;
+        const end = @min(i + seq_len, line.len);
+        const cp: u21 = std.unicode.utf8Decode(line[i..end]) catch 0xFFFD;
+        if (isCombiningMarkCp(cp) and clusters.items.len > 0) {
+            clusters.items[clusters.items.len - 1].end = end;
+            i = end;
+            continue;
+        }
+        const h_rtl = isRtlLetterCp(cp);
+        const h_ltr_a = isLtrAlphaCp(cp);
+        const h_ltr_d = isLtrOrDigitCp(cp);
+        if (h_rtl) rtl_count += 1;
+        if (h_ltr_a) ltr_count += 1;
+        try clusters.append(gpa, .{
+            .start = i,
+            .end = end,
+            .first_cp = cp,
+            .has_rtl = h_rtl,
+            .has_ltr_alpha = h_ltr_a,
+            .has_ltr_or_digit = h_ltr_d,
+        });
+        i = end;
+    }
+
+    if (rtl_count < 1 or clusters.items.len < 2) return;
+
+    const cs = clusters.items;
+    var tmp: std.ArrayListUnmanaged(u8) = .empty;
+    defer tmp.deinit(gpa);
+    try tmp.ensureTotalCapacity(gpa, line.len);
+
+    if (rtl_count > ltr_count) {
+        // RTL paragraph: walk visual left-to-right clusters from right to left,
+        // keeping embedded LTR/numeric spans forward left-to-right.
+        var idx = cs.len;
+        while (idx > 0) {
+            const c = cs[idx - 1];
+            if (c.has_ltr_or_digit) {
+                var span_start = idx - 1;
+                while (span_start > 0) {
+                    const prev = cs[span_start - 1];
+                    if (prev.has_ltr_or_digit) {
+                        span_start -= 1;
+                        continue;
+                    }
+                    if (isBidiBridgeCp(prev.first_cp)) {
+                        var peek = span_start - 1;
+                        while (peek > 0 and isBidiBridgeCp(cs[peek - 1].first_cp)) peek -= 1;
+                        if (peek > 0 and cs[peek - 1].has_ltr_or_digit) {
+                            span_start = peek - 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                for (span_start..idx) |k| {
+                    tmp.appendSliceAssumeCapacity(line[cs[k].start..cs[k].end]);
+                }
+                idx = span_start;
+            } else {
+                tmp.appendSliceAssumeCapacity(line[c.start..c.end]);
+                idx -= 1;
+            }
+        }
+    } else {
+        // LTR paragraph with embedded RTL: walk left to right, reversing each
+        // maximal contiguous visual-RTL cluster sub-span in place.
+        var idx: usize = 0;
+        while (idx < cs.len) {
+            if (cs[idx].has_rtl) {
+                var span_end = idx + 1;
+                var last_rtl = idx + 1;
+                while (span_end < cs.len) {
+                    if (cs[span_end].has_rtl) {
+                        span_end += 1;
+                        last_rtl = span_end;
+                    } else if (isBidiBridgeCp(cs[span_end].first_cp) or
+                        (cs[span_end].first_cp >= 0x0600 and cs[span_end].first_cp <= 0x06FF))
+                    {
+                        span_end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                var k = last_rtl;
+                while (k > idx) {
+                    k -= 1;
+                    tmp.appendSliceAssumeCapacity(line[cs[k].start..cs[k].end]);
+                }
+                idx = last_rtl;
+            } else {
+                tmp.appendSliceAssumeCapacity(line[cs[idx].start..cs[idx].end]);
+                idx += 1;
+            }
+        }
+    }
+
+    @memcpy(out.items[line_start .. line_start + line.len], tmp.items);
 }
 
 fn isGarbledControlOrNonChar(utf8: []const u8) bool {

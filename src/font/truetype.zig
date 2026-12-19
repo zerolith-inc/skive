@@ -577,7 +577,13 @@ pub const TrueTypeFont = struct {
 
             var mapping: agl.UnicodeMapping = .{};
             if (rev_uni.lookup(gid)) |cp| {
-                mapping = agl.UnicodeMapping.fromCodepoint(cp);
+                // Normalize Microsoft Symbol PUA mirror (0xF020..0xF0FF) when duplicated into (3,1)
+                // on fonts like WPTypographicSymbols (e.g. U+F046 -> 'F').
+                const norm_cp: u21 = if (sym_sub != null and cp >= 0xF020 and cp <= 0xF0FF)
+                    cp - 0xF000
+                else
+                    cp;
+                mapping = agl.UnicodeMapping.fromCodepoint(norm_cp);
             } else if (lookupPostV2CustomName(self.post, gid)) |gname| {
                 mapping = agl.lookupGlyphName(gname);
             }

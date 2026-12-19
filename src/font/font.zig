@@ -480,8 +480,14 @@ pub const GlyphIterator = struct {
             const effective_ros: ?cjk.RosKind = m.cid_ros orelse
                 (if (m.predefined_cmap) |pc| pc.defaultRos() else null);
             if (effective_ros) |ros| {
-                if (cjk.cidToUnicode(ros, cid)) |cp| {
-                    if (encodeGlyphCodepoint(&glyph, cp)) return glyph;
+                var ubuf: [4]u8 = undefined;
+                if (cjk.cidToUtf8(ros, cid, &ubuf)) |utf8| {
+                    if (utf8.len > 0 and utf8.len <= glyph.utf8_buf.len) {
+                        @memcpy(glyph.utf8_buf[0..utf8.len], utf8);
+                        glyph.utf8_len = @intCast(utf8.len);
+                        glyph.unmapped = false;
+                        return glyph;
+                    }
                 }
             }
         }

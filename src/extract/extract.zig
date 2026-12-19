@@ -1541,6 +1541,7 @@ fn emitWidgetFallbackText(
     const ft_str = scratch.local_names.resolve(ft_nid) orelse return;
 
     var raw_bytes: ?[]const u8 = null;
+    var utf8_override: ?[]const u8 = null;
     if (std.mem.eql(u8, ft_str, "Btn")) {
         const ff_i64: i64 = blk: {
             const ff_v = (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "Ff")) orelse break :blk 0;
@@ -1562,17 +1563,59 @@ fn emitWidgetFallbackText(
                     }
                 }
             }
+        } else {
+            // Checkbox / Radio button: check /AS (falling back to inherited /V).
+            const state_entry: ?core.Value = blk: {
+                if (scratch.local_names.lookup("AS")) |as_nid| {
+                    if (annot_dict.get(as_nid)) |e| break :blk e;
+                }
+                break :blk try lookupInheritedFieldEntry(doc, scratch, annot_dict, "V");
+            };
+            if (state_entry) |se| {
+                const sv = try text.resolveIndirectNonFatal(doc, scratch, se);
+                if (sv.asName()) |snid| {
+                    if (scratch.local_names.resolve(snid)) |sname| {
+                        if (!std.mem.eql(u8, sname, "Off") and sname.len > 0) {
+                            utf8_override = "✓";
+                        }
+                    }
+                }
+            }
         }
     } else if (std.mem.eql(u8, ft_str, "Tx")) {
         if (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "V")) |v_entry| {
             const v_val = try text.resolveIndirectNonFatal(doc, scratch, v_entry);
             if (v_val.asString()) |s| raw_bytes = s.bytes;
         }
+    } else if (std.mem.eql(u8, ft_str, "Ch")) {
+        if (try lookupInheritedFieldEntry(doc, scratch, annot_dict, "V")) |v_entry| {
+            const v_val = try text.resolveIndirectNonFatal(doc, scratch, v_entry);
+            if (v_val.asString()) |s| {
+                raw_bytes = s.bytes;
+            } else if (v_val.asArray()) |arr| {
+                var joined: std.ArrayListUnmanaged(u8) = .empty;
+                for (arr) |item| {
+                    const iv = try text.resolveIndirectNonFatal(doc, scratch, item);
+                    if (iv.asString()) |s| {
+                        const part = try content.decodePdfTextString(scratch.allocator(), s.bytes);
+                        if (part.len > 0) {
+                            if (joined.items.len > 0) try joined.append(scratch.allocator(), ' ');
+                            try joined.appendSlice(scratch.allocator(), part);
+                        }
+                    }
+                }
+                if (joined.items.len > 0) utf8_override = joined.items;
+            }
+        }
     }
 
-    const raw = raw_bytes orelse return;
-    if (raw.len == 0) return;
-    const utf8 = try content.decodePdfTextString(scratch.allocator(), raw);
+    const utf8: []const u8 = if (utf8_override) |ov|
+        ov
+    else blk: {
+        const raw = raw_bytes orelse return;
+        if (raw.len == 0) return;
+        break :blk try content.decodePdfTextString(scratch.allocator(), raw);
+    };
     if (utf8.len == 0) return;
 
     const fs: f32 = @floatCast(@min(@max(rect.height() * 0.6, 8.0), 14.0));

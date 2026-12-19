@@ -1688,6 +1688,48 @@ const AnalyzerCtx = struct {
     // Stage 2: Visual TextRun assembly (horizontal, vertical & rotated modes)
     // -------------------------------------------------------------------------
 
+    fn isPseudoVertCjkGlyph(self: *const AnalyzerCtx, g: GlyphItem) bool {
+        const s = self.glyphSlice(g);
+        if (s.len == 0 or s[0] < 0x80) return false;
+        const slen = std.unicode.utf8ByteSequenceLength(s[0]) catch return false;
+        if (slen != s.len) return false;
+        const cp = std.unicode.utf8Decode(s) catch return false;
+        return (cp >= 0x3000 and cp <= 0x30FF) or
+            (cp >= 0x3400 and cp <= 0x4DBF) or
+            (cp >= 0x4E00 and cp <= 0x9FFF) or
+            (cp >= 0xF900 and cp <= 0xFAFF) or
+            (cp >= 0xFF00 and cp <= 0xFF65);
+    }
+
+    fn promotePseudoVerticalCjkColumns(self: *AnalyzerCtx, consumed: []const bool) std.mem.Allocator.Error!void {
+        const items = self.items;
+        if (items.len < 3) return;
+        var i: usize = 0;
+        while (i < items.len) {
+            if (consumed[i] or items[i].rotated or items[i].writing_mode != 0 or !self.isPseudoVertCjkGlyph(items[i])) {
+                i += 1;
+                continue;
+            }
+            var j = i + 1;
+            while (j < items.len) : (j += 1) {
+                if (consumed[j] or items[j].rotated or items[j].writing_mode != 0) break;
+                const prev = items[j - 1];
+                const cur = items[j];
+                if (prev.source_stream.num != cur.source_stream.num or prev.source_stream.gen != cur.source_stream.gen) break;
+                if (!self.isPseudoVertCjkGlyph(cur)) break;
+                const max_fs = @max(prev.font_size, cur.font_size);
+                const min_fs = @min(prev.font_size, cur.font_size);
+                const dy = prev.origin_y - cur.origin_y;
+                if (@abs(cur.origin_x - prev.origin_x) > 0.30 * max_fs) break;
+                if (dy < 0.60 * min_fs or dy > 2.20 * max_fs) break;
+            }
+            if (j - i >= 3) {
+                for (i..j) |k| self.items[k].writing_mode = 1;
+            }
+            i = j;
+        }
+    }
+
     fn assembleTextRuns(self: *AnalyzerCtx, consumed: []const bool) std.mem.Allocator.Error!void {
         var horiz_idx: std.ArrayListUnmanaged(u32) = .empty;
         defer horiz_idx.deinit(self.gpa);
@@ -1695,6 +1737,9 @@ const AnalyzerCtx = struct {
         defer vert_idx.deinit(self.gpa);
         var rot_idx: std.ArrayListUnmanaged(u32) = .empty;
         defer rot_idx.deinit(self.gpa);
+
+        // Promote stream-consecutive pseudo-vertical CJK columns (/WMode 0 glyphs stepping downward).
+        try self.promotePseudoVerticalCjkColumns(consumed);
 
         for (self.items, 0..) |g, i| {
             if (consumed[i]) continue;
@@ -2031,6 +2076,7 @@ const AnalyzerCtx = struct {
                 while (j < indices.len) : (j += 1) {
                     if (used[j]) continue;
                     const cand = items[indices[j]];
+                    if (cand.source_stream.num != cur.source_stream.num or cand.source_stream.gen != cur.source_stream.gen) continue;
                     const mfs = @max(cur.font_size, cand.font_size);
                     const v_gap = cur.end_y - cand.origin_y;
                     if (v_gap > 1.60 * mfs) break;
@@ -2070,9 +2116,117 @@ const AnalyzerCtx = struct {
     /// their advance axis and flag narrow outer-margin stamps so they never pollute tables.
     fn assembleRotatedRuns(self: *AnalyzerCtx, indices: []u32) std.mem.Allocator.Error!void {
         const items = self.items;
+        var distinct_streams: [8]core.ObjRef = undefined;
+        var stream_count: usize = 0;
+        var overflow = false;
+        for (indices) |gi| {
+            const st = items[gi].source_stream;
+            var found = false;
+            for (distinct_streams[0..stream_count]) |ds| {
+                if (ds.num == st.num and ds.gen == st.gen) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                if (stream_count < distinct_streams.len) {
+                    distinct_streams[stream_count] = st;
+                    stream_count += 1;
+                } else {
+                    overflow = true;
+                    break;
+                }
+            }
+        }
+        if (stream_count > 1 and !overflow) {
+            var layer_buf: std.ArrayListUnmanaged(u32) = .empty;
+            defer layer_buf.deinit(self.gpa);
+            for (distinct_streams[0..stream_count]) |ds| {
+                layer_buf.clearRetainingCapacity();
+                for (indices) |gi| {
+                    const st = items[gi].source_stream;
+                    if (st.num == ds.num and st.gen == ds.gen) try layer_buf.append(self.gpa, gi);
+                }
+                if (layer_buf.items.len > 0) try self.assembleRotatedStreamRuns(layer_buf.items);
+            }
+            return;
+        }
+        try self.assembleRotatedStreamRuns(indices);
+    }
+
+    fn assembleRotatedStreamRuns(self: *AnalyzerCtx, indices: []u32) std.mem.Allocator.Error!void {
+        const items = self.items;
+        const page_w = @max(self.crop_box[2] - self.crop_box[0], 1.0);
+
+        // If the stream contains diagonal glyphs (e.g. 45-degree watermarks), cluster by
+        // perpendicular distance to each line's advance normal first so parallel lines
+        // sharing the same X range never interleave during sorting.
+        var has_diagonal = false;
+        for (indices) |gi| {
+            const g = items[gi];
+            const adx = g.end_x - g.origin_x;
+            const ady = g.end_y - g.origin_y;
+            const alen = @sqrt(adx * adx + ady * ady);
+            if (alen > 0.1 and @abs(adx) > 0.15 * alen and @abs(ady) > 0.15 * alen) {
+                has_diagonal = true;
+                break;
+            }
+        }
+        if (has_diagonal) {
+            const used = try self.gpa.alloc(bool, indices.len);
+            defer self.gpa.free(used);
+            @memset(used, false);
+            var line_buf: std.ArrayListUnmanaged(u32) = .empty;
+            defer line_buf.deinit(self.gpa);
+
+            for (indices, 0..) |seed_gi, si| {
+                if (used[si]) continue;
+                used[si] = true;
+                line_buf.clearRetainingCapacity();
+                try line_buf.append(self.gpa, seed_gi);
+                const g0 = items[seed_gi];
+                const adx = g0.end_x - g0.origin_x;
+                const ady = g0.end_y - g0.origin_y;
+                const alen = @max(@sqrt(adx * adx + ady * ady), 1e-4);
+                const ux = adx / alen;
+                const uy = ady / alen;
+                const nx = -uy;
+                const ny = ux;
+                for (indices, 0..) |cand_gi, ci| {
+                    if (used[ci]) continue;
+                    const gc = items[cand_gi];
+                    const mfs = @max(g0.font_size, gc.font_size);
+                    const perp = @abs((gc.origin_x - g0.origin_x) * nx + (gc.origin_y - g0.origin_y) * ny);
+                    if (perp <= 0.65 * mfs) {
+                        used[ci] = true;
+                        try line_buf.append(self.gpa, cand_gi);
+                    }
+                }
+                const ProjCtx = struct {
+                    its: []const GlyphItem,
+                    ox: f32,
+                    oy: f32,
+                    ux: f32,
+                    uy: f32,
+                };
+                const cmpProj = struct {
+                    fn less(ctx: ProjCtx, a: u32, b: u32) bool {
+                        const ga = ctx.its[a];
+                        const gb = ctx.its[b];
+                        const pa = (ga.origin_x - ctx.ox) * ctx.ux + (ga.origin_y - ctx.oy) * ctx.uy;
+                        const pb = (gb.origin_x - ctx.ox) * ctx.ux + (gb.origin_y - ctx.oy) * ctx.uy;
+                        if (pa != pb) return pa < pb;
+                        return ga.glyph_idx < gb.glyph_idx;
+                    }
+                }.less;
+                compactSort(u32, line_buf.items, ProjCtx{ .its = items, .ox = g0.origin_x, .oy = g0.origin_y, .ux = ux, .uy = uy }, cmpProj);
+                try self.emitTextRun(line_buf.items, 0, true);
+            }
+            return;
+        }
+
         compactSort(u32, indices, items, cmpGlyphXAscYDesc);
 
-        const page_w = @max(self.crop_box[2] - self.crop_box[0], 1.0);
         var i: usize = 0;
         while (i < indices.len) {
             const band_start = i;
@@ -2257,42 +2411,40 @@ const AnalyzerCtx = struct {
     ) std.mem.Allocator.Error!void {
         const neg_x = (writing_mode == 0) and self.isNegXBand(glyph_indices);
 
-        // Visual-order RTL reordering: if a horizontal run contains predominantly strong-RTL
-        // glyphs ordered left-to-right visually (not already a negative-X logical advance run),
-        // reverse the glyph order into logical reading order.
+        // Visual-order BiDi reordering using tape_mod.reorderVisualBidiUtf8.
         if (writing_mode == 0 and !neg_x and glyph_indices.len >= 2) {
-            var rtl_count: usize = 0;
-            var ltr_count: usize = 0;
+            var has_rtl = false;
             for (glyph_indices) |gi| {
-                const s = self.glyphSlice(self.items[gi]);
-                if (sliceIsStrongRtl(s)) {
-                    rtl_count += 1;
-                } else if (s.len > 0) {
-                    const c0 = s[0];
-                    if ((c0 >= 'A' and c0 <= 'Z') or (c0 >= 'a' and c0 <= 'z')) ltr_count += 1;
+                if (sliceIsStrongRtl(self.glyphSlice(self.items[gi]))) {
+                    has_rtl = true;
+                    break;
                 }
             }
-            if (rtl_count >= 2 and rtl_count > ltr_count) {
+            if (has_rtl) {
+                const start_len = out.items.len;
                 var prev: ?GlyphItem = null;
-                var idx = glyph_indices.len;
-                while (idx > 0) {
-                    idx -= 1;
-                    const g = self.items[glyph_indices[idx]];
+                var prev_slice: []const u8 = &.{};
+                for (glyph_indices) |gi| {
+                    const g = self.items[gi];
                     const slice = self.glyphSlice(g);
                     if (prev) |p| {
                         const mfs = @max(p.font_size, g.font_size);
-                        const gap = p.origin_x - g.end_x;
+                        const gap = g.origin_x - p.end_x;
                         const ref_sw = @max(g.space_width, p.space_width);
-                        const thresh: f32 = @max(0.20 * g.font_size, 0.35 * ref_sw);
-                        if (gap > thresh or gap < -0.5 * mfs) {
-                            if (out.items.len > 0 and out.items[out.items.len - 1] != ' ') {
+                        const both_cjk = isCjkSliceEnd(prev_slice) and isCjkSliceStart(slice);
+                        const thresh: f32 = if (both_cjk) 0.45 * g.font_size else @max(0.20 * g.font_size, 0.35 * ref_sw);
+                        const explicit_ws = g.ws_before and g.glyph_idx > p.glyph_idx and gap > 0.02 * mfs;
+                        if (explicit_ws or gap > thresh or gap < -0.5 * mfs) {
+                            if (out.items.len > start_len and out.items[out.items.len - 1] != ' ') {
                                 try out.append(self.gpa, ' ');
                             }
                         }
                     }
                     try out.appendSlice(self.gpa, slice);
                     prev = g;
+                    prev_slice = slice;
                 }
+                try tape_mod.reorderVisualBidiUtf8(self.gpa, out, start_len);
                 return;
             }
         }

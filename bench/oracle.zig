@@ -768,14 +768,6 @@ fn countUfffdSlice(cps: []const u21) usize {
     return n;
 }
 
-fn hasPuaOrControlSlice(cps: []const u21) bool {
-    for (cps) |cp| {
-        if (isPuaCodepoint(cp)) return true;
-        if (cp < 0x20 and cp != '\t' and cp != '\n' and cp != '\r' and cp != 0x0C) return true;
-    }
-    return false;
-}
-
 fn isUnicodeMathSymbol(cp: u21) bool {
     return (cp >= 0x2190 and cp <= 0x22FF) or
         (cp >= 0x2A00 and cp <= 0x2AFF) or

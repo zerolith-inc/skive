@@ -14,6 +14,7 @@ Run Zig commands inside `nix develop` (pinned to Zig 0.16.0):
 - `python3 -m unittest scripts/test_fetch_corpus.py` tests the corpus fetcher and manifest generator.
 - `python3 scripts/fetch-corpus.py --tier fast` fetches Tier 0 plus stratified fast-loop PDFs into `bench/corpus/manifest-fast.tsv`.
 - `python3 scripts/fetch-corpus.py --tier full` fetches the full compatibility corpus (3,000+ PDFs) and writes both `manifest-fast.tsv` and `manifest-full.tsv`.
+- See `.agents/skills/skive-verify/SKILL.md` for self-cleaning end-to-end verification (`--fast`, `--formal`, `--full`).
 
 ## Invariants
 

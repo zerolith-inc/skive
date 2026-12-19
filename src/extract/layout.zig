@@ -1850,11 +1850,14 @@ const AnalyzerCtx = struct {
                                         self.items[lead_gi].utf8_offset = @intCast(self.utf8_bytes.len + extra_start);
                                         self.items[lead_gi].utf8_len = @intCast(total_utf8);
                                     }
+                                    for (0..count) |k| {
+                                        absorbed[band_start + r_start + k] = true;
+                                    }
+                                } else {
+                                    continue;
                                 }
-                            }
-
-                            for (0..count) |k| {
-                                absorbed[band_start + r_start + k] = true;
+                            } else {
+                                absorbed[band_start + r_start] = true;
                             }
                             self.items[lead_gi].glyph_idx = min_glyph_idx;
                             self.items[lead_gi].x0 = hx0;

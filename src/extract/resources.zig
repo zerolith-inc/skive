@@ -54,7 +54,7 @@ pub const FilterStreamDecoder = struct {
             return allocator.dupe(u8, raw_bytes);
         };
 
-        var steps_buf: [16]filter.FilterStep = undefined;
+        var steps_buf: [64]filter.FilterStep = undefined;
         var step_count: usize = 0;
 
         switch (filter_val) {
@@ -63,12 +63,11 @@ pub const FilterStreamDecoder = struct {
                 step_count = 1;
             },
             .array => |arr| {
+                if (arr.len > steps_buf.len) return error.CorruptStream;
                 for (arr) |item| {
-                    if (step_count >= steps_buf.len) break;
-                    if (item.asName()) |nid| {
-                        steps_buf[step_count] = .{ .kind = mapFilterKind(nid) };
-                        step_count += 1;
-                    }
+                    const nid = item.asName() orelse return error.CorruptStream;
+                    steps_buf[step_count] = .{ .kind = mapFilterKind(nid) };
+                    step_count += 1;
                 }
             },
             else => return allocator.dupe(u8, raw_bytes),
@@ -120,7 +119,18 @@ pub const FilterStreamDecoder = struct {
             steps_buf[0..step_count],
             .{ .max_output_bytes = remaining },
         );
-        _ = self.decompressed_bytes.fetchAdd(out.len, .monotonic);
+        var cur = self.decompressed_bytes.load(.monotonic);
+        while (true) {
+            if (out.len > self.max_doc_bytes or cur > self.max_doc_bytes - out.len) {
+                allocator.free(out);
+                return error.StreamTooLarge;
+            }
+            if (self.decompressed_bytes.cmpxchgWeak(cur, cur + out.len, .acq_rel, .monotonic)) |actual| {
+                cur = actual;
+            } else {
+                break;
+            }
+        }
         return out;
     }
 };
@@ -167,8 +177,16 @@ pub const NamedCryptFilter = struct {
 pub const CryptoAdapter = struct {
     ctx: crypto.DecryptContext,
     encrypt_obj_ref: ?core.ObjRef = null,
-    cf_entries: [8]NamedCryptFilter = undefined,
-    cf_len: u8 = 0,
+    cf_entries: []NamedCryptFilter = &.{},
+    cf_len: usize = 0,
+
+    pub fn deinit(self: *CryptoAdapter, gpa: std.mem.Allocator) void {
+        if (self.cf_entries.len > 0) {
+            gpa.free(self.cf_entries);
+            self.cf_entries = &.{};
+            self.cf_len = 0;
+        }
+    }
 
     pub fn initFromDocument(doc: *const core.Document, gpa: std.mem.Allocator, password: []const u8) anyerror!?CryptoAdapter {
         const enc_entry = doc.trailer.get(.Encrypt) orelse return null;
@@ -233,8 +251,8 @@ pub const CryptoAdapter = struct {
 
         var stm_cfm: crypto.CipherMethod = .v2_rc4;
         var str_cfm: crypto.CipherMethod = .v2_rc4;
-        var cf_entries: [8]NamedCryptFilter = undefined;
-        var cf_len: u8 = 0;
+        var cf_list: std.ArrayListUnmanaged(NamedCryptFilter) = .empty;
+        errdefer cf_list.deinit(gpa);
         if (v == 4 or v == 5) {
             const cf_dict: ?core.DictView = if (enc_dict.get(.CF)) |cf_v| blk: {
                 const resolved_cf: core.Value = try resolveOrNull(doc, &scratch, cf_v);
@@ -248,7 +266,6 @@ pub const CryptoAdapter = struct {
 
             if (cf_dict) |cf| {
                 for (cf.entries) |entry| {
-                    if (cf_len >= cf_entries.len) break;
                     const shared_nid: core.NameId = if (entry.key.isStatic())
                         entry.key
                     else if (scratch.local_names.resolve(entry.key)) |kstr|
@@ -256,8 +273,7 @@ pub const CryptoAdapter = struct {
                     else
                         continue;
                     const entry_cfm = try resolveCryptFilterCfm(doc, &scratch, cf_dict, .{ .name = entry.key }, default_cfm, v, &cf_key_bits);
-                    cf_entries[cf_len] = .{ .name = shared_nid, .cfm = entry_cfm };
-                    cf_len += 1;
+                    try cf_list.append(gpa, .{ .name = shared_nid, .cfm = entry_cfm });
                 }
             }
 
@@ -294,21 +310,28 @@ pub const CryptoAdapter = struct {
             error.InvalidPassword => {
                 // ISO 32000-1 §7.6.5: V4/V5 PDFs with /StmF /Identity and /StrF /Identity
                 // (e.g. /EFF-only password-protected attachments) leave document content unencrypted.
-                if (v >= 4 and stm_cfm == .none and str_cfm == .none) return null;
+                if (v >= 4 and stm_cfm == .none and str_cfm == .none) {
+                    cf_list.deinit(gpa);
+                    return null;
+                }
                 return error.Encrypted;
             },
             error.UnsupportedEncryption => return error.UnsupportedEncryption,
             error.InvalidEncryptParams => {
-                if (v >= 4 and stm_cfm == .none and str_cfm == .none) return null;
+                if (v >= 4 and stm_cfm == .none and str_cfm == .none) {
+                    cf_list.deinit(gpa);
+                    return null;
+                }
                 return error.InvalidPdf;
             },
         };
 
+        const cf_slice: []NamedCryptFilter = if (cf_list.items.len > 0) try cf_list.toOwnedSlice(gpa) else @constCast(@as([]const NamedCryptFilter, &.{}));
         return CryptoAdapter{
             .ctx = dctx,
             .encrypt_obj_ref = encrypt_obj_ref,
-            .cf_entries = cf_entries,
-            .cf_len = cf_len,
+            .cf_entries = cf_slice,
+            .cf_len = cf_slice.len,
         };
     }
 
@@ -353,6 +376,7 @@ pub const CryptoAdapter = struct {
                         break;
                     }
                 }
+                if (cfm_override == null) return error.UnsupportedEncryption;
             }
         }
 
@@ -946,14 +970,10 @@ pub fn decodeFontDict(
                         // and hmtx widths when needed.
                         const has_explicit_dw = (desc_dict.get(.DW) != null);
                         const has_predefined_unicode = (fm.predefined_cmap != null and fm.predefined_cmap.?.isUnicode());
-                        const tu_is_small_partial = if (fm.to_unicode) |*tu|
-                            (tu.bf_single.len + tu.bf_ranges.len <= 64)
-                        else
-                            true;
                         const need_tt_cmap = !has_predefined_unicode;
                         const need_tt_widths = (fm.cid_widths.ranges.len == 0 and !has_explicit_dw);
                         if (need_tt_cmap or need_tt_widths) {
-                            loadEmbeddedTrueType(doc, scratch, out_alloc, desc_dict, &fm, need_tt_cmap, need_tt_widths, tu_missing_or_empty or tu_is_small_partial) catch |err| switch (err) {
+                            loadEmbeddedTrueType(doc, scratch, out_alloc, desc_dict, &fm, need_tt_cmap, need_tt_widths, true) catch |err| switch (err) {
                                 error.OutOfMemory => return err,
                                 else => {},
                             };
@@ -1057,7 +1077,12 @@ pub fn decodeFontDict(
                                 .name => |gnid| {
                                     if (cur_code < 256) {
                                         if (scratch.local_names.resolve(gnid)) |gname| {
-                                            enc_table.entries[cur_code] = font.agl.lookupGlyphName(gname);
+                                            const mapped = font.agl.lookupGlyphName(gname);
+                                            if (!mapped.isEmpty()) {
+                                                enc_table.entries[cur_code] = mapped;
+                                            } else if (is_type3 and cur_code >= 0x20 and cur_code <= 0x7E and enc_table.entries[cur_code].isEmpty()) {
+                                                enc_table.entries[cur_code] = font.agl.UnicodeMapping.fromCodepoint(@intCast(cur_code));
+                                            }
                                         }
                                         cur_code += 1;
                                     }
@@ -1142,7 +1167,7 @@ pub fn decodeFontDict(
 }
 
 const max_partial_tu_type1_stream_bytes: u64 = 128 * 1024;
-const max_partial_tu_sfnt_compressed_bytes: u64 = 64 * 1024;
+const max_partial_tu_sfnt_compressed_bytes: u64 = 4 * 1024 * 1024;
 
 const ParsedCMapStream = struct {
     cmap: font.cmap.CMap,
@@ -1175,7 +1200,7 @@ fn parseCMapStreamWithUseCMap(
                 base_name = scratch.local_names.resolve(nid);
             },
             .stream => |base_st| {
-                if (depth < 4) {
+                if (depth < 16) {
                     if (try parseCMapStreamWithUseCMap(doc, scratch, out_alloc, base_st, depth + 1)) |base_parsed_in| {
                         var base_parsed = base_parsed_in;
                         defer base_parsed.cmap.deinit(out_alloc);
@@ -1369,13 +1394,14 @@ fn loadEmbeddedTrueType(
     }
     if (keep_hmtx and tt.hmtx.len >= 4 and tt.number_of_h_metrics > 0) {
         const owned_hmtx = try out_alloc.dupe(u8, tt.hmtx);
+        const owned_cmap: []const u8 = if (!fm.is_cid and tt.cmap.len > 0) try out_alloc.dupe(u8, tt.cmap) else &.{};
         fm.tt_font = .{
             .data = &.{},
             .units_per_em = tt.units_per_em,
             .num_glyphs = tt.num_glyphs,
             .number_of_h_metrics = tt.number_of_h_metrics,
             .hmtx = owned_hmtx,
-            .cmap = &.{},
+            .cmap = owned_cmap,
             .post = &.{},
         };
     }

@@ -117,7 +117,10 @@ pub const OpenedDocument = struct {
         errdefer doc.close();
 
         var cadapter_ptr: ?*CryptoAdapter = null;
-        errdefer if (cadapter_ptr) |p| allocator.destroy(p);
+        errdefer if (cadapter_ptr) |p| {
+            p.deinit(allocator);
+            allocator.destroy(p);
+        };
 
         if (try CryptoAdapter.initFromDocument(&doc, allocator, opts.password)) |cadapter| {
             const ptr = try allocator.create(CryptoAdapter);
@@ -138,7 +141,10 @@ pub const OpenedDocument = struct {
 
     pub fn close(self: *OpenedDocument) void {
         self.doc.close();
-        if (self.crypto_adapter) |p| self.allocator.destroy(p);
+        if (self.crypto_adapter) |p| {
+            p.deinit(self.allocator);
+            self.allocator.destroy(p);
+        }
         self.stream_decoder.deinit();
         self.allocator.destroy(self.stream_decoder);
     }
@@ -1221,7 +1227,7 @@ fn executePageContents(
                 };
                 defer scratch.backing_allocator.free(decoded);
                 if (decoded.len == 0) continue;
-                if (combined.items.len > 0) {
+                if (combined.items.len > 0 and !endsInsideLiteralString(combined.items)) {
                     try combined.append(scratch.backing_allocator, '\n');
                 }
                 try combined.appendSlice(scratch.backing_allocator, decoded);
@@ -1239,6 +1245,38 @@ fn executePageContents(
         },
         else => {},
     }
+}
+
+fn endsInsideLiteralString(bytes: []const u8) bool {
+    var paren_depth: usize = 0;
+    var in_comment = false;
+    var escaped = false;
+    for (bytes) |b| {
+        if (in_comment) {
+            if (b == '\n' or b == '\r') in_comment = false;
+            continue;
+        }
+        if (paren_depth > 0) {
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (b == '\\') {
+                escaped = true;
+            } else if (b == '(') {
+                paren_depth += 1;
+            } else if (b == ')') {
+                paren_depth -= 1;
+            }
+        } else {
+            if (b == '%') {
+                in_comment = true;
+            } else if (b == '(') {
+                paren_depth = 1;
+            }
+        }
+    }
+    return paren_depth > 0;
 }
 
 fn extractSinglePage(

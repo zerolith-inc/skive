@@ -295,15 +295,16 @@ const CffIndex = struct {
         if (start + 3 > data.len) return null;
         const off_size = data[start + 2];
         if (off_size < 1 or off_size > 4) return null;
-        const offsets_start = start + 3;
-        const offsets_bytes = (@as(usize, count) + 1) * off_size;
-        if (offsets_start + offsets_bytes > data.len) return null;
+        const offsets_start = std.math.add(usize, start, 3) catch return null;
+        const offsets_bytes = std.math.mul(usize, @as(usize, count) + 1, off_size) catch return null;
+        const offsets_end = std.math.add(usize, offsets_start, offsets_bytes) catch return null;
+        if (offsets_end > data.len) return null;
 
         const first_off = readBeVar(data, offsets_start, off_size);
         const last_off = readBeVar(data, offsets_start + @as(usize, count) * off_size, off_size);
         if (first_off < 1 or last_off < first_off) return null;
-        const data_base = offsets_start + offsets_bytes - 1;
-        const end_pos = data_base + last_off;
+        const data_base = offsets_end - 1;
+        const end_pos = std.math.add(usize, data_base, last_off) catch return null;
         if (end_pos > data.len) return null;
 
         return .{
@@ -321,9 +322,9 @@ const CffIndex = struct {
         const o0 = readBeVar(self.data, self.offsets_start + idx * self.off_size, self.off_size);
         const o1 = readBeVar(self.data, self.offsets_start + (idx + 1) * self.off_size, self.off_size);
         if (o0 < 1 or o1 < o0) return null;
-        const s = self.data_base + o0;
-        const e = self.data_base + o1;
-        if (e > self.data.len) return null;
+        const s = std.math.add(usize, self.data_base, o0) catch return null;
+        const e = std.math.add(usize, self.data_base, o1) catch return null;
+        if (e > self.data.len or s > e) return null;
         return self.data[s..e];
     }
 };
@@ -742,26 +743,172 @@ const cff_expert_subset_charset = [_]u16{
 };
 
 const ExpertEncEntry = struct { code: u8, sid: u16 };
-// Adobe TN #5176 Appendix B: Predefined Expert Encoding (key non-empty code -> SID entries).
+// Adobe TN #5176 Appendix B: Predefined Expert Encoding (full code -> SID table).
 const cff_expert_encoding_entries = [_]ExpertEncEntry{
     .{ .code = 32, .sid = 1 }, // space
+    .{ .code = 33, .sid = 229 }, // exclamsmall
+    .{ .code = 34, .sid = 230 }, // Hungarumlautsmall
+    .{ .code = 36, .sid = 231 }, // dollaroldstyle
+    .{ .code = 37, .sid = 232 }, // dollarsuperior
+    .{ .code = 38, .sid = 233 }, // ampersandsmall
+    .{ .code = 39, .sid = 234 }, // Acutesmall
+    .{ .code = 40, .sid = 235 }, // parenleftsuperior
+    .{ .code = 41, .sid = 236 }, // parenrightsuperior
+    .{ .code = 42, .sid = 237 }, // twodotenleader
+    .{ .code = 43, .sid = 238 }, // onedotenleader
     .{ .code = 44, .sid = 13 }, // comma
     .{ .code = 45, .sid = 14 }, // hyphen
     .{ .code = 46, .sid = 15 }, // period
     .{ .code = 47, .sid = 99 }, // fraction
+    .{ .code = 48, .sid = 239 }, // zerooldstyle
+    .{ .code = 49, .sid = 240 }, // oneoldstyle
+    .{ .code = 50, .sid = 241 }, // twooldstyle
+    .{ .code = 51, .sid = 242 }, // threeoldstyle
+    .{ .code = 52, .sid = 243 }, // fouroldstyle
+    .{ .code = 53, .sid = 244 }, // fiveoldstyle
+    .{ .code = 54, .sid = 245 }, // sixoldstyle
+    .{ .code = 55, .sid = 246 }, // sevenoldstyle
+    .{ .code = 56, .sid = 247 }, // eightoldstyle
+    .{ .code = 57, .sid = 248 }, // nineoldstyle
     .{ .code = 58, .sid = 27 }, // colon
     .{ .code = 59, .sid = 28 }, // semicolon
+    .{ .code = 60, .sid = 249 }, // commasuperior
+    .{ .code = 61, .sid = 250 }, // threequartersemdash
+    .{ .code = 62, .sid = 251 }, // periodsuperior
+    .{ .code = 63, .sid = 252 }, // questionsmall
+    .{ .code = 65, .sid = 253 }, // asuperior
+    .{ .code = 66, .sid = 254 }, // bsuperior
+    .{ .code = 68, .sid = 255 }, // dsuperior
+    .{ .code = 69, .sid = 256 }, // esuperior
+    .{ .code = 73, .sid = 257 }, // isuperior
+    .{ .code = 76, .sid = 258 }, // lsuperior
+    .{ .code = 77, .sid = 259 }, // msuperior
+    .{ .code = 78, .sid = 260 }, // nsuperior
+    .{ .code = 79, .sid = 261 }, // osuperior
+    .{ .code = 82, .sid = 262 }, // rsuperior
+    .{ .code = 83, .sid = 263 }, // ssuperior
+    .{ .code = 84, .sid = 264 }, // tsuperior
     .{ .code = 86, .sid = 266 }, // ff
     .{ .code = 87, .sid = 109 }, // fi
     .{ .code = 88, .sid = 110 }, // fl
     .{ .code = 89, .sid = 267 }, // ffi
     .{ .code = 90, .sid = 268 }, // ffl
-    .{ .code = 169, .sid = 150 }, // onesuperior
-    .{ .code = 178, .sid = 164 }, // twosuperior
-    .{ .code = 179, .sid = 169 }, // threesuperior
+    .{ .code = 91, .sid = 269 }, // parenleftinferior
+    .{ .code = 93, .sid = 270 }, // parenrightinferior
+    .{ .code = 94, .sid = 271 }, // Circumflexsmall
+    .{ .code = 95, .sid = 272 }, // hyphensuperior
+    .{ .code = 96, .sid = 273 }, // Gravesmall
+    .{ .code = 97, .sid = 274 }, // Asmall
+    .{ .code = 98, .sid = 275 }, // Bsmall
+    .{ .code = 99, .sid = 276 }, // Csmall
+    .{ .code = 100, .sid = 277 }, // Dsmall
+    .{ .code = 101, .sid = 278 }, // Esmall
+    .{ .code = 102, .sid = 279 }, // Fsmall
+    .{ .code = 103, .sid = 280 }, // Gsmall
+    .{ .code = 104, .sid = 281 }, // Hsmall
+    .{ .code = 105, .sid = 282 }, // Ismall
+    .{ .code = 106, .sid = 283 }, // Jsmall
+    .{ .code = 107, .sid = 284 }, // Ksmall
+    .{ .code = 108, .sid = 285 }, // Lsmall
+    .{ .code = 109, .sid = 286 }, // Msmall
+    .{ .code = 110, .sid = 287 }, // Nsmall
+    .{ .code = 111, .sid = 288 }, // Osmall
+    .{ .code = 112, .sid = 289 }, // Psmall
+    .{ .code = 113, .sid = 290 }, // Qsmall
+    .{ .code = 114, .sid = 291 }, // Rsmall
+    .{ .code = 115, .sid = 292 }, // Ssmall
+    .{ .code = 116, .sid = 293 }, // Tsmall
+    .{ .code = 117, .sid = 294 }, // Usmall
+    .{ .code = 118, .sid = 295 }, // Vsmall
+    .{ .code = 119, .sid = 296 }, // Wsmall
+    .{ .code = 120, .sid = 297 }, // Xsmall
+    .{ .code = 121, .sid = 298 }, // Ysmall
+    .{ .code = 122, .sid = 299 }, // Zsmall
+    .{ .code = 123, .sid = 300 }, // colonmonetary
+    .{ .code = 124, .sid = 301 }, // onefitted
+    .{ .code = 125, .sid = 302 }, // rupiah
+    .{ .code = 126, .sid = 303 }, // Tildesmall
+    .{ .code = 161, .sid = 304 }, // exclamdownsmall
+    .{ .code = 162, .sid = 305 }, // centoldstyle
+    .{ .code = 163, .sid = 306 }, // Lslashsmall
+    .{ .code = 166, .sid = 307 }, // Scaronsmall
+    .{ .code = 167, .sid = 308 }, // Zcaronsmall
+    .{ .code = 168, .sid = 309 }, // Dieresissmall
+    .{ .code = 169, .sid = 310 }, // Brevesmall
+    .{ .code = 170, .sid = 311 }, // Caronsmall
+    .{ .code = 172, .sid = 312 }, // Dotaccentsmall
+    .{ .code = 175, .sid = 313 }, // Macronsmall
+    .{ .code = 178, .sid = 314 }, // figuredash
+    .{ .code = 179, .sid = 315 }, // hypheninferior
+    .{ .code = 182, .sid = 316 }, // Ogoneksmall
+    .{ .code = 183, .sid = 317 }, // Ringsmall
+    .{ .code = 184, .sid = 318 }, // Cedillasmall
     .{ .code = 188, .sid = 158 }, // onequarter
     .{ .code = 189, .sid = 155 }, // onehalf
     .{ .code = 190, .sid = 163 }, // threequarters
+    .{ .code = 191, .sid = 319 }, // questiondownsmall
+    .{ .code = 192, .sid = 320 }, // oneeighth
+    .{ .code = 193, .sid = 321 }, // threeeighths
+    .{ .code = 194, .sid = 322 }, // fiveeighths
+    .{ .code = 195, .sid = 323 }, // seveneighths
+    .{ .code = 196, .sid = 324 }, // onethird
+    .{ .code = 197, .sid = 325 }, // twothirds
+    .{ .code = 200, .sid = 326 }, // zerosuperior
+    .{ .code = 201, .sid = 150 }, // onesuperior
+    .{ .code = 202, .sid = 164 }, // twosuperior
+    .{ .code = 203, .sid = 169 }, // threesuperior
+    .{ .code = 204, .sid = 327 }, // foursuperior
+    .{ .code = 205, .sid = 328 }, // fivesuperior
+    .{ .code = 206, .sid = 329 }, // sixsuperior
+    .{ .code = 207, .sid = 330 }, // sevensuperior
+    .{ .code = 208, .sid = 331 }, // eightsuperior
+    .{ .code = 209, .sid = 332 }, // ninesuperior
+    .{ .code = 210, .sid = 333 }, // zeroinferior
+    .{ .code = 211, .sid = 334 }, // oneinferior
+    .{ .code = 212, .sid = 335 }, // twoinferior
+    .{ .code = 213, .sid = 336 }, // threeinferior
+    .{ .code = 214, .sid = 337 }, // fourinferior
+    .{ .code = 215, .sid = 338 }, // fiveinferior
+    .{ .code = 216, .sid = 339 }, // sixinferior
+    .{ .code = 217, .sid = 340 }, // seveninferior
+    .{ .code = 218, .sid = 341 }, // eightinferior
+    .{ .code = 219, .sid = 342 }, // nineinferior
+    .{ .code = 220, .sid = 343 }, // centinferior
+    .{ .code = 221, .sid = 344 }, // dollarinferior
+    .{ .code = 222, .sid = 345 }, // periodinferior
+    .{ .code = 223, .sid = 346 }, // commainferior
+    .{ .code = 224, .sid = 347 }, // Agravesmall
+    .{ .code = 225, .sid = 348 }, // Aacutesmall
+    .{ .code = 226, .sid = 349 }, // Acircumflexsmall
+    .{ .code = 227, .sid = 350 }, // Atildesmall
+    .{ .code = 228, .sid = 351 }, // Adieresissmall
+    .{ .code = 229, .sid = 352 }, // Aringsmall
+    .{ .code = 230, .sid = 353 }, // AEsmall
+    .{ .code = 231, .sid = 354 }, // Ccedillasmall
+    .{ .code = 232, .sid = 355 }, // Egravesmall
+    .{ .code = 233, .sid = 356 }, // Eacutesmall
+    .{ .code = 234, .sid = 357 }, // Ecircumflexsmall
+    .{ .code = 235, .sid = 358 }, // Edieresissmall
+    .{ .code = 236, .sid = 359 }, // Igravesmall
+    .{ .code = 237, .sid = 360 }, // Iacutesmall
+    .{ .code = 238, .sid = 361 }, // Icircumflexsmall
+    .{ .code = 239, .sid = 362 }, // Idieresissmall
+    .{ .code = 240, .sid = 363 }, // Ethsmall
+    .{ .code = 241, .sid = 364 }, // Ntildesmall
+    .{ .code = 242, .sid = 365 }, // Ogravesmall
+    .{ .code = 243, .sid = 366 }, // Oacutesmall
+    .{ .code = 244, .sid = 367 }, // Ocircumflexsmall
+    .{ .code = 245, .sid = 368 }, // Otildesmall
+    .{ .code = 246, .sid = 369 }, // Odieresissmall
+    .{ .code = 247, .sid = 370 }, // OEsmall
+    .{ .code = 248, .sid = 371 }, // Oslashsmall
+    .{ .code = 249, .sid = 372 }, // Ugravesmall
+    .{ .code = 250, .sid = 373 }, // Uacutesmall
+    .{ .code = 251, .sid = 374 }, // Ucircumflexsmall
+    .{ .code = 252, .sid = 375 }, // Udieresissmall
+    .{ .code = 253, .sid = 376 }, // Yacutesmall
+    .{ .code = 254, .sid = 377 }, // Thornsmall
+    .{ .code = 255, .sid = 378 }, // Ydieresissmall
 };
 
 test "parseType1Encoding parses PFA custom array, comments, Notice string traps, and TeX glyphs" {

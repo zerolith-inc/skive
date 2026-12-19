@@ -138,19 +138,53 @@ pub const PageTape = struct {
 
             if (has_prev) {
                 if (q.writing_mode == @intFromEnum(font.WritingMode.horizontal)) {
-                    const dy = @abs(q.origin_y - prev_origin_y);
-                    if (dy > 0.55 * max_fs) {
-                        if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
-                            out_buf.appendAssumeCapacity('\n');
-                            last_was_ws = true;
+                    const g_dx = q.end_x - q.origin_x;
+                    const g_dy = q.end_y - q.origin_y;
+                    const is_rotated_vert = (@abs(g_dy) > @abs(g_dx));
+                    const is_reversed_x = (!is_rotated_vert and g_dx < -1e-4);
+                    const ref_space = @max(q.space_width, prev_space_width);
+                    const space_thresh = if (ref_space > 0.1) @max(0.05 * fs, 0.35 * ref_space) else 0.20 * fs;
+                    if (is_rotated_vert) {
+                        const dx_b = @abs(q.origin_x - prev_origin_x);
+                        if (dx_b > 0.55 * max_fs) {
+                            if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
+                                out_buf.appendAssumeCapacity('\n');
+                                last_was_ws = true;
+                            }
+                        } else if (!is_ws and !last_was_ws) {
+                            const v_gap = if (g_dy >= 0) (q.origin_y - prev_end_y) else (prev_end_y - q.origin_y);
+                            if (v_gap > space_thresh or v_gap < -0.5 * max_fs) {
+                                out_buf.appendAssumeCapacity(' ');
+                                last_was_ws = true;
+                            }
                         }
-                    } else if (!is_ws and !last_was_ws) {
-                        const gap = q.origin_x - prev_end_x;
-                        const ref_space = @max(q.space_width, prev_space_width);
-                        const space_thresh = @max(0.20 * fs, 0.35 * ref_space);
-                        if (gap > space_thresh or gap < -0.5 * max_fs) {
-                            out_buf.appendAssumeCapacity(' ');
-                            last_was_ws = true;
+                    } else if (is_reversed_x) {
+                        const dy = @abs(q.origin_y - prev_origin_y);
+                        if (dy > 0.55 * max_fs) {
+                            if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
+                                out_buf.appendAssumeCapacity('\n');
+                                last_was_ws = true;
+                            }
+                        } else if (!is_ws and !last_was_ws) {
+                            const gap = prev_end_x - q.origin_x;
+                            if (gap > space_thresh or gap < -0.5 * max_fs) {
+                                out_buf.appendAssumeCapacity(' ');
+                                last_was_ws = true;
+                            }
+                        }
+                    } else {
+                        const dy = @abs(q.origin_y - prev_origin_y);
+                        if (dy > 0.55 * max_fs) {
+                            if (out_buf.items.len > page_start and out_buf.items[out_buf.items.len - 1] != '\n') {
+                                out_buf.appendAssumeCapacity('\n');
+                                last_was_ws = true;
+                            }
+                        } else if (!is_ws and !last_was_ws) {
+                            const gap = q.origin_x - prev_end_x;
+                            if (gap > space_thresh or gap < -0.5 * max_fs) {
+                                out_buf.appendAssumeCapacity(' ');
+                                last_was_ws = true;
+                            }
                         }
                     }
                 } else {
@@ -675,8 +709,26 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
             };
         }
 
+        fn isCombiningMarkUtf8(utf8: []const u8) bool {
+            const view = std.unicode.Utf8View.init(utf8) catch return false;
+            var it = view.iterator();
+            const cp = it.nextCodepoint() orelse return false;
+            if (it.nextCodepoint() != null) return false;
+            return (cp >= 0x0300 and cp <= 0x036F) or
+                (cp >= 0x0591 and cp <= 0x05C7) or
+                (cp >= 0x0610 and cp <= 0x061A) or
+                (cp >= 0x064B and cp <= 0x065F) or
+                cp == 0x0670 or
+                (cp >= 0x06D6 and cp <= 0x06ED) or
+                (cp >= 0x1AB0 and cp <= 0x1AFF) or
+                (cp >= 0x1DC0 and cp <= 0x1DFF) or
+                (cp >= 0x20D0 and cp <= 0x20FF) or
+                (cp >= 0xFE20 and cp <= 0xFE2F);
+        }
+
         fn isPseudoBoldDuplicate(self: *const Self, ev: content.GlyphEvent) bool {
             if (self.recent_len == 0 or ev.utf8.len > 16) return false;
+            if (isCombiningMarkUtf8(ev.utf8)) return false;
             const fs: f32 = if (ev.font_size > 0.1) ev.font_size else 12.0;
             const max_disp: f32 = 0.15 * fs;
 
@@ -704,7 +756,7 @@ pub fn PageTapeBuilder(comptime Resolver: type) type {
                     const dx = @abs(ev.origin_x - prev.origin_x);
                     const dy = @abs(ev.origin_y - prev.origin_y);
                     const overlap = bboxOverlapRatio(prev.bbox, ev.bbox);
-                    if (overlap >= 0.85 or (dx < 0.06 * fs and dy < 0.06 * fs)) {
+                    if (overlap >= 0.85 or (dx < 0.03 * fs and dy < 0.03 * fs)) {
                         return true;
                     }
                 }

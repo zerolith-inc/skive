@@ -65,14 +65,44 @@ pub const PredefinedCMap = enum(u8) {
     rksj_90ms_v,
     euc_h,
     euc_v,
+    jis_7bit_h,
+    jis_7bit_v,
+    gb_7bit_h,
+    gb_7bit_v,
+    ksc_7bit_h,
+    ksc_7bit_v,
     b5pc_h,
     b5pc_v,
     kscms_uhc_h,
     kscms_uhc_v,
+    uni_utf8_h,
+    uni_utf8_v,
+    uni_utf32_h,
+    uni_utf32_v,
 
     pub fn fromName(name: []const u8) ?PredefinedCMap {
         if (std.mem.eql(u8, name, "Identity-H")) return .identity_h;
         if (std.mem.eql(u8, name, "Identity-V")) return .identity_v;
+
+        // Adobe Unicode UTF-8 / UTF-32 CMaps
+        if (std.mem.eql(u8, name, "UniJIS-UTF8-H") or std.mem.eql(u8, name, "UniJIS2004-UTF8-H") or
+            std.mem.eql(u8, name, "UniGB-UTF8-H") or std.mem.eql(u8, name, "UniCNS-UTF8-H") or
+            std.mem.eql(u8, name, "UniKS-UTF8-H"))
+            return .uni_utf8_h;
+        if (std.mem.eql(u8, name, "UniJIS-UTF8-V") or std.mem.eql(u8, name, "UniJIS2004-UTF8-V") or
+            std.mem.eql(u8, name, "UniJISPro-UTF8-V") or std.mem.eql(u8, name, "UniGB-UTF8-V") or
+            std.mem.eql(u8, name, "UniCNS-UTF8-V") or std.mem.eql(u8, name, "UniKS-UTF8-V"))
+            return .uni_utf8_v;
+        if (std.mem.eql(u8, name, "UniJIS-UTF32-H") or std.mem.eql(u8, name, "UniJIS2004-UTF32-H") or
+            std.mem.eql(u8, name, "UniJISX0213-UTF32-H") or std.mem.eql(u8, name, "UniJISX02132004-UTF32-H") or
+            std.mem.eql(u8, name, "UniGB-UTF32-H") or std.mem.eql(u8, name, "UniCNS-UTF32-H") or
+            std.mem.eql(u8, name, "UniKS-UTF32-H"))
+            return .uni_utf32_h;
+        if (std.mem.eql(u8, name, "UniJIS-UTF32-V") or std.mem.eql(u8, name, "UniJIS2004-UTF32-V") or
+            std.mem.eql(u8, name, "UniJISX0213-UTF32-V") or std.mem.eql(u8, name, "UniJISX02132004-UTF32-V") or
+            std.mem.eql(u8, name, "UniGB-UTF32-V") or std.mem.eql(u8, name, "UniCNS-UTF32-V") or
+            std.mem.eql(u8, name, "UniKS-UTF32-V"))
+            return .uni_utf32_v;
 
         // Adobe-Japan1 Unicode CMaps
         if (std.mem.eql(u8, name, "UniJIS-UTF16-H") or std.mem.eql(u8, name, "UniJIS2004-UTF16-H")) return .unijis_utf16_h;
@@ -103,45 +133,62 @@ pub const PredefinedCMap = enum(u8) {
         // Legacy Adobe-GB1 CMaps
         if (std.mem.eql(u8, name, "GBK-EUC-H") or std.mem.eql(u8, name, "GBKp-EUC-H") or
             std.mem.eql(u8, name, "GBK2K-H") or std.mem.eql(u8, name, "GB-EUC-H") or
-            std.mem.eql(u8, name, "GBpc-EUC-H"))
+            std.mem.eql(u8, name, "GBpc-EUC-H") or std.mem.eql(u8, name, "GBT-EUC-H") or
+            std.mem.eql(u8, name, "GBTpc-EUC-H"))
             return .gbk_euc_h;
         if (std.mem.eql(u8, name, "GBK-EUC-V") or std.mem.eql(u8, name, "GBKp-EUC-V") or
             std.mem.eql(u8, name, "GBK2K-V") or std.mem.eql(u8, name, "GB-EUC-V") or
-            std.mem.eql(u8, name, "GBpc-EUC-V"))
+            std.mem.eql(u8, name, "GBpc-EUC-V") or std.mem.eql(u8, name, "GBT-EUC-V") or
+            std.mem.eql(u8, name, "GBTpc-EUC-V"))
             return .gbk_euc_v;
+        if (std.mem.eql(u8, name, "GB-H") or std.mem.eql(u8, name, "GBT-H")) return .gb_7bit_h;
+        if (std.mem.eql(u8, name, "GB-V") or std.mem.eql(u8, name, "GBT-V")) return .gb_7bit_v;
 
         // Legacy Adobe-Japan1 Shift-JIS CMaps
         if (std.mem.eql(u8, name, "90ms-RKSJ-H") or std.mem.eql(u8, name, "90msp-RKSJ-H") or
             std.mem.eql(u8, name, "90pv-RKSJ-H") or std.mem.eql(u8, name, "83pv-RKSJ-H") or
             std.mem.eql(u8, name, "RKSJ-H") or std.mem.eql(u8, name, "78ms-RKSJ-H") or
             std.mem.eql(u8, name, "78-RKSJ-H") or std.mem.eql(u8, name, "Ext-RKSJ-H") or
-            std.mem.eql(u8, name, "Add-RKSJ-H"))
+            std.mem.eql(u8, name, "Add-RKSJ-H") or std.mem.eql(u8, name, "WINP-RKSJ-H"))
             return .rksj_90ms_h;
         if (std.mem.eql(u8, name, "90ms-RKSJ-V") or std.mem.eql(u8, name, "90msp-RKSJ-V") or
             std.mem.eql(u8, name, "90pv-RKSJ-V") or std.mem.eql(u8, name, "RKSJ-V") or
             std.mem.eql(u8, name, "78ms-RKSJ-V") or std.mem.eql(u8, name, "78-RKSJ-V") or
-            std.mem.eql(u8, name, "Ext-RKSJ-V") or std.mem.eql(u8, name, "Add-RKSJ-V"))
+            std.mem.eql(u8, name, "Ext-RKSJ-V") or std.mem.eql(u8, name, "Add-RKSJ-V") or
+            std.mem.eql(u8, name, "WINP-RKSJ-V"))
             return .rksj_90ms_v;
 
-        // Legacy Adobe-Japan1 EUC-JP CMaps
+        // Legacy Adobe-Japan1 EUC-JP & 7-bit JIS CMaps
         if (std.mem.eql(u8, name, "EUC-H") or std.mem.eql(u8, name, "78-EUC-H")) return .euc_h;
         if (std.mem.eql(u8, name, "EUC-V") or std.mem.eql(u8, name, "78-EUC-V")) return .euc_v;
+        if (std.mem.eql(u8, name, "H") or std.mem.eql(u8, name, "78-H") or
+            std.mem.eql(u8, name, "Add-H") or std.mem.eql(u8, name, "Ext-H"))
+            return .jis_7bit_h;
+        if (std.mem.eql(u8, name, "V") or std.mem.eql(u8, name, "78-V") or
+            std.mem.eql(u8, name, "Add-V") or std.mem.eql(u8, name, "Ext-V"))
+            return .jis_7bit_v;
 
-        // Legacy Adobe-CNS1 Big5 CMaps
+        // Legacy Adobe-CNS1 Big5 / CNS-EUC CMaps
         if (std.mem.eql(u8, name, "B5pc-H") or std.mem.eql(u8, name, "ETen-B5-H") or
-            std.mem.eql(u8, name, "ETenms-B5-H") or std.mem.eql(u8, name, "HKscs-B5-H"))
+            std.mem.eql(u8, name, "ETenms-B5-H") or std.mem.eql(u8, name, "HKscs-B5-H") or
+            std.mem.eql(u8, name, "HKgccs-B5-H") or std.mem.eql(u8, name, "HKm314-B5-H") or
+            std.mem.eql(u8, name, "HKm471-B5-H") or std.mem.eql(u8, name, "CNS-EUC-H"))
             return .b5pc_h;
         if (std.mem.eql(u8, name, "B5pc-V") or std.mem.eql(u8, name, "ETen-B5-V") or
-            std.mem.eql(u8, name, "ETenms-B5-V") or std.mem.eql(u8, name, "HKscs-B5-V"))
+            std.mem.eql(u8, name, "ETenms-B5-V") or std.mem.eql(u8, name, "HKscs-B5-V") or
+            std.mem.eql(u8, name, "HKgccs-B5-V") or std.mem.eql(u8, name, "HKm314-B5-V") or
+            std.mem.eql(u8, name, "HKm471-B5-V") or std.mem.eql(u8, name, "CNS-EUC-V"))
             return .b5pc_v;
 
-        // Legacy Adobe-Korea1 UHC / EUC-KR CMaps
+        // Legacy Adobe-Korea1 UHC / EUC-KR / 7-bit KSC CMaps
         if (std.mem.eql(u8, name, "KSCms-UHC-H") or std.mem.eql(u8, name, "KSCms-UHC-HW-H") or
             std.mem.eql(u8, name, "KSC-EUC-H") or std.mem.eql(u8, name, "KSCpc-EUC-H"))
             return .kscms_uhc_h;
         if (std.mem.eql(u8, name, "KSCms-UHC-V") or std.mem.eql(u8, name, "KSCms-UHC-HW-V") or
             std.mem.eql(u8, name, "KSC-EUC-V") or std.mem.eql(u8, name, "KSCpc-EUC-V"))
             return .kscms_uhc_v;
+        if (std.mem.eql(u8, name, "KSC-H")) return .ksc_7bit_h;
+        if (std.mem.eql(u8, name, "KSC-V")) return .ksc_7bit_v;
 
         return null;
     }
@@ -160,8 +207,13 @@ pub const PredefinedCMap = enum(u8) {
             .gbk_euc_v,
             .rksj_90ms_v,
             .euc_v,
+            .jis_7bit_v,
+            .gb_7bit_v,
+            .ksc_7bit_v,
             .b5pc_v,
             .kscms_uhc_v,
+            .uni_utf8_v,
+            .uni_utf32_v,
             => .vertical,
             else => .horizontal,
         };
@@ -189,6 +241,10 @@ pub const PredefinedCMap = enum(u8) {
             .uniks_utf16_v,
             .uniks_ucs2_h,
             .uniks_ucs2_v,
+            .uni_utf8_h,
+            .uni_utf8_v,
+            .uni_utf32_h,
+            .uni_utf32_v,
             => true,
             else => false,
         };
@@ -212,10 +268,11 @@ pub const PredefinedCMap = enum(u8) {
     pub fn defaultRos(self: PredefinedCMap) ?RosKind {
         return switch (self) {
             .identity_h, .identity_v => null,
-            .unijis_utf16_h, .unijis_utf16_v, .unijis_ucs2_h, .unijis_ucs2_v, .rksj_90ms_h, .rksj_90ms_v, .euc_h, .euc_v => .adobe_japan1,
-            .unigb_utf16_h, .unigb_utf16_v, .unigb_ucs2_h, .unigb_ucs2_v, .gbk_euc_h, .gbk_euc_v => .adobe_gb1,
+            .unijis_utf16_h, .unijis_utf16_v, .unijis_ucs2_h, .unijis_ucs2_v, .rksj_90ms_h, .rksj_90ms_v, .euc_h, .euc_v, .jis_7bit_h, .jis_7bit_v => .adobe_japan1,
+            .unigb_utf16_h, .unigb_utf16_v, .unigb_ucs2_h, .unigb_ucs2_v, .gbk_euc_h, .gbk_euc_v, .gb_7bit_h, .gb_7bit_v => .adobe_gb1,
             .unicns_utf16_h, .unicns_utf16_v, .unicns_ucs2_h, .unicns_ucs2_v, .b5pc_h, .b5pc_v => .adobe_cns1,
-            .uniks_utf16_h, .uniks_utf16_v, .uniks_ucs2_h, .uniks_ucs2_v, .kscms_uhc_h, .kscms_uhc_v => .adobe_korea1,
+            .uniks_utf16_h, .uniks_utf16_v, .uniks_ucs2_h, .uniks_ucs2_v, .kscms_uhc_h, .kscms_uhc_v, .ksc_7bit_h, .ksc_7bit_v => .adobe_korea1,
+            .uni_utf8_h, .uni_utf8_v, .uni_utf32_h, .uni_utf32_v => null,
         };
     }
 
@@ -230,6 +287,14 @@ pub const PredefinedCMap = enum(u8) {
                 return .{ .code = code, .cid = code, .byte_len = 2, .matched = true };
             }
             return .{ .code = bytes[0], .cid = bytes[0], .byte_len = 1, .matched = false };
+        }
+
+        if (self == .uni_utf8_h or self == .uni_utf8_v) {
+            return stepUtf8(bytes);
+        }
+
+        if (self == .uni_utf32_h or self == .uni_utf32_v) {
+            return stepUtf32(bytes);
         }
 
         if (self.isUnicode()) {
@@ -265,6 +330,9 @@ pub const PredefinedCMap = enum(u8) {
             .gbk_euc_h, .gbk_euc_v => stepGbkEuc(bytes),
             .rksj_90ms_h, .rksj_90ms_v => step90msRksj(bytes),
             .euc_h, .euc_v => stepEucJp(bytes),
+            .jis_7bit_h, .jis_7bit_v => step7BitEuc(bytes, data.cmap_euc_jp),
+            .gb_7bit_h, .gb_7bit_v => step7BitEuc(bytes, data.cmap_gbk_euc),
+            .ksc_7bit_h, .ksc_7bit_v => step7BitEuc(bytes, data.cmap_kscms_uhc),
             .b5pc_h, .b5pc_v => stepB5pc(bytes),
             .kscms_uhc_h, .kscms_uhc_v => stepKscmsUhc(bytes),
             else => unreachable,
@@ -354,6 +422,46 @@ fn stepB5pc(bytes: []const u8) PredefinedStep {
         return .{ .code = code, .cid = cid, .byte_len = 2, .matched = true };
     }
     return .{ .code = b0, .cid = 0, .byte_len = 1, .matched = false };
+}
+
+fn stepUtf8(bytes: []const u8) PredefinedStep {
+    const seq_len = std.unicode.utf8ByteSequenceLength(bytes[0]) catch {
+        return .{ .code = bytes[0], .cid = 0, .byte_len = 1, .matched = false };
+    };
+    if (bytes.len < seq_len) {
+        return .{ .code = bytes[0], .cid = 0, .byte_len = 1, .matched = false };
+    }
+    const cp = std.unicode.utf8Decode(bytes[0..seq_len]) catch {
+        return .{ .code = bytes[0], .cid = 0, .byte_len = 1, .matched = false };
+    };
+    var code: u32 = 0;
+    for (bytes[0..seq_len]) |b| code = (code << 8) | b;
+    return .{ .code = code, .cid = cp, .byte_len = @intCast(seq_len), .matched = true, .direct_unicode = if (cp == 0) null else cp };
+}
+
+fn stepUtf32(bytes: []const u8) PredefinedStep {
+    if (bytes.len < 4) {
+        return .{ .code = bytes[0], .cid = 0, .byte_len = 1, .matched = false };
+    }
+    const code: u32 = (@as(u32, bytes[0]) << 24) | (@as(u32, bytes[1]) << 16) | (@as(u32, bytes[2]) << 8) | bytes[3];
+    const valid = code != 0 and code <= 0x10FFFF and !(code >= 0xD800 and code <= 0xDFFF);
+    return .{
+        .code = code,
+        .cid = if (valid) code else 0,
+        .byte_len = 4,
+        .matched = true,
+        .direct_unicode = if (valid) @intCast(code) else null,
+    };
+}
+
+fn step7BitEuc(bytes: []const u8, table: data.CompactRangeTable) PredefinedStep {
+    if (bytes.len >= 2 and bytes[0] >= 0x21 and bytes[0] <= 0x7E and bytes[1] >= 0x21 and bytes[1] <= 0x7E) {
+        const euc_code: u16 = (@as(u16, bytes[0] | 0x80) << 8) | @as(u16, bytes[1] | 0x80);
+        const orig_code: u16 = (@as(u16, bytes[0]) << 8) | bytes[1];
+        const cid: u32 = table.lookup(euc_code) orelse 0;
+        return .{ .code = orig_code, .cid = cid, .byte_len = 2, .matched = true };
+    }
+    return .{ .code = bytes[0], .cid = 0, .byte_len = 1, .matched = false };
 }
 
 fn stepKscmsUhc(bytes: []const u8) PredefinedStep {
@@ -522,4 +630,33 @@ test "Adobe-Korea1 decodes KS X 1001 Korean Hanja in CID 4000..9332" {
     try std.testing.expectEqual(@as(?u21, 0x71C1), cidToUnicode(.adobe_korea1, 6000)); // 燁
     try std.testing.expectEqual(@as(?u21, 0x6689), cidToUnicode(.adobe_korea1, 8000)); // 暉
     try std.testing.expectEqual(@as(?u21, 0x3002), cidToUnicode(.adobe_korea1, 9332)); // 。
+}
+
+test "PredefinedCMap covers UTF-8, UTF-32, WINP-RKSJ, and 7-bit JIS/GB/KSC" {
+    try std.testing.expectEqual(@as(?PredefinedCMap, .rksj_90ms_h), PredefinedCMap.fromName("WINP-RKSJ-H"));
+    try std.testing.expectEqual(@as(?PredefinedCMap, .rksj_90ms_v), PredefinedCMap.fromName("WINP-RKSJ-V"));
+    try std.testing.expectEqual(@as(?PredefinedCMap, .uni_utf8_h), PredefinedCMap.fromName("UniJIS-UTF8-H"));
+    try std.testing.expectEqual(@as(?PredefinedCMap, .uni_utf8_v), PredefinedCMap.fromName("UniJISPro-UTF8-V"));
+    try std.testing.expectEqual(@as(?PredefinedCMap, .uni_utf32_h), PredefinedCMap.fromName("UniJIS2004-UTF32-H"));
+    try std.testing.expectEqual(@as(?PredefinedCMap, .uni_utf32_v), PredefinedCMap.fromName("UniGB-UTF32-V"));
+    try std.testing.expectEqual(@as(?PredefinedCMap, .jis_7bit_h), PredefinedCMap.fromName("78-H"));
+    try std.testing.expectEqual(@as(?PredefinedCMap, .jis_7bit_v), PredefinedCMap.fromName("V"));
+    try std.testing.expectEqual(@as(?PredefinedCMap, .gb_7bit_h), PredefinedCMap.fromName("GB-H"));
+    try std.testing.expectEqual(@as(?PredefinedCMap, .ksc_7bit_h), PredefinedCMap.fromName("KSC-H"));
+
+    const u8m = PredefinedCMap.fromName("UniJIS-UTF8-H").?;
+    const s8 = u8m.nextStep("あ");
+    try std.testing.expectEqual(@as(u8, 3), s8.byte_len);
+    try std.testing.expectEqual(@as(?u21, 0x3042), s8.direct_unicode);
+
+    const u32m = PredefinedCMap.fromName("UniJIS-UTF32-H").?;
+    const s32 = u32m.nextStep(&[_]u8{ 0x00, 0x00, 0x30, 0x42 });
+    try std.testing.expectEqual(@as(u8, 4), s32.byte_len);
+    try std.testing.expectEqual(@as(?u21, 0x3042), s32.direct_unicode);
+
+    // 7-bit JIS "日" = 0x46 0x7C
+    const j7 = PredefinedCMap.fromName("H").?;
+    const sj = j7.nextStep(&[_]u8{ 0x46, 0x7C });
+    try std.testing.expectEqual(@as(u8, 2), sj.byte_len);
+    try std.testing.expectEqual(@as(?u21, 0x65E5), cidToUnicode(.adobe_japan1, sj.cid));
 }

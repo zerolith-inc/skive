@@ -71,22 +71,90 @@ pub const XObjectKind = union(enum) {
     form: FormXObject,
 };
 
-/// Decodes a PDF text string (UTF-16BE with BOM, PDF 2.0 UTF-8 with BOM, or PDFDocEncoding)
-/// into UTF-8 bytes allocated from `allocator`.
-pub fn decodePdfTextString(allocator: std.mem.Allocator, raw: []const u8) std.mem.Allocator.Error![]u8 {
-    if (raw.len >= 3 and raw[0] == 0xEF and raw[1] == 0xBB and raw[2] == 0xBF) {
-        return allocator.dupe(u8, raw[3..]);
+fn appendSanitizedUtf8(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), bytes: []const u8) std.mem.Allocator.Error!void {
+    const fffd = "\xEF\xBF\xBD";
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const b = bytes[i];
+        if (b == 0x00) {
+            try out.appendSlice(allocator, fffd);
+            i += 1;
+            continue;
+        }
+        if (b < 0x80) {
+            try out.append(allocator, b);
+            i += 1;
+            continue;
+        }
+        const seq_len = std.unicode.utf8ByteSequenceLength(b) catch {
+            try out.appendSlice(allocator, fffd);
+            i += 1;
+            continue;
+        };
+        if (i + seq_len > bytes.len) {
+            try out.appendSlice(allocator, fffd);
+            i += 1;
+            continue;
+        }
+        const cp = std.unicode.utf8Decode(bytes[i .. i + seq_len]) catch {
+            try out.appendSlice(allocator, fffd);
+            i += 1;
+            continue;
+        };
+        if (cp == 0) {
+            try out.appendSlice(allocator, fffd);
+        } else {
+            try out.appendSlice(allocator, bytes[i .. i + seq_len]);
+        }
+        i += seq_len;
     }
-    if (raw.len >= 2 and raw[0] == 0xFE and raw[1] == 0xFF) {
+}
+
+fn containsIso2022JpEscape(raw: []const u8) bool {
+    var i: usize = 0;
+    while (i + 2 < raw.len) : (i += 1) {
+        if (raw[i] == 0x1B and raw[i + 1] == 0x24 and (raw[i + 2] == 0x42 or raw[i + 2] == 0x40)) {
+            return true;
+        }
+        if (i + 3 < raw.len and raw[i] == 0x1B and raw[i + 1] == 0x24 and raw[i + 2] == 0x28 and raw[i + 3] == 0x44) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Decodes a PDF text string (PDF 2.0 UTF-8 with BOM, UTF-16BE/LE with BOM,
+/// ISO-2022-JP, BOM-less valid multi-byte UTF-8, or PDFDocEncoding) into valid UTF-8.
+pub fn decodePdfTextString(allocator: std.mem.Allocator, raw: []const u8) std.mem.Allocator.Error![]u8 {
+    const fffd = "\xEF\xBF\xBD";
+    // PDF 2.0 UTF-8 with BOM (validated and sanitized to valid UTF-8).
+    if (raw.len >= 3 and raw[0] == 0xEF and raw[1] == 0xBB and raw[2] == 0xBF) {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer out.deinit(allocator);
+        try out.ensureTotalCapacity(allocator, raw.len - 3);
+        try appendSanitizedUtf8(allocator, &out, raw[3..]);
+        return out.toOwnedSlice(allocator);
+    }
+    // UTF-16BE or UTF-16LE with BOM.
+    if (raw.len >= 2 and ((raw[0] == 0xFE and raw[1] == 0xFF) or (raw[0] == 0xFF and raw[1] == 0xFE))) {
+        const is_le = (raw[0] == 0xFF and raw[1] == 0xFE);
         var out: std.ArrayListUnmanaged(u8) = .empty;
         errdefer out.deinit(allocator);
         var enc: [4]u8 = undefined;
         var i: usize = 2;
         while (i + 1 < raw.len) : (i += 2) {
-            const u16_val = (@as(u16, raw[i]) << 8) | raw[i + 1];
+            const u16_val: u16 = if (is_le)
+                (@as(u16, raw[i + 1]) << 8) | raw[i]
+            else
+                (@as(u16, raw[i]) << 8) | raw[i + 1];
             var cp: u21 = u16_val;
-            if (u16_val >= 0xD800 and u16_val <= 0xDBFF and i + 3 < raw.len) {
-                const lo = (@as(u16, raw[i + 2]) << 8) | raw[i + 3];
+            if (u16_val == 0) {
+                cp = 0xFFFD;
+            } else if (u16_val >= 0xD800 and u16_val <= 0xDBFF and i + 3 < raw.len) {
+                const lo: u16 = if (is_le)
+                    (@as(u16, raw[i + 3]) << 8) | raw[i + 2]
+                else
+                    (@as(u16, raw[i + 2]) << 8) | raw[i + 3];
                 if (lo >= 0xDC00 and lo <= 0xDFFF) {
                     cp = 0x10000 + ((@as(u21, u16_val - 0xD800) << 10) | @as(u21, lo - 0xDC00));
                     i += 2;
@@ -99,6 +167,75 @@ pub fn decodePdfTextString(allocator: std.mem.Allocator, raw: []const u8) std.me
             const n = std.unicode.utf8Encode(cp, &enc) catch continue;
             try out.appendSlice(allocator, enc[0..n]);
         }
+        if (i < raw.len) {
+            try out.appendSlice(allocator, fffd);
+        }
+        return out.toOwnedSlice(allocator);
+    }
+    // ISO-2022-JP (ESC $ B / ESC $ @ / ESC $ ( D).
+    if (containsIso2022JpEscape(raw)) {
+        const cjk_data = @import("../font/cjk_data.zig");
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer out.deinit(allocator);
+        var enc: [4]u8 = undefined;
+        var in_jis = false;
+        var i: usize = 0;
+        while (i < raw.len) {
+            if (raw[i] == 0x1B and i + 2 < raw.len) {
+                if (raw[i + 1] == 0x24 and (raw[i + 2] == 0x42 or raw[i + 2] == 0x40)) {
+                    in_jis = true;
+                    i += 3;
+                    continue;
+                }
+                if (raw[i + 1] == 0x24 and raw[i + 2] == 0x28 and i + 3 < raw.len and raw[i + 3] == 0x44) {
+                    in_jis = true;
+                    i += 4;
+                    continue;
+                }
+                if (raw[i + 1] == 0x28 and (raw[i + 2] == 0x42 or raw[i + 2] == 0x4A or raw[i + 2] == 0x49)) {
+                    in_jis = false;
+                    i += 3;
+                    continue;
+                }
+            }
+            if (in_jis and i + 1 < raw.len and raw[i] >= 0x21 and raw[i] <= 0x7E and raw[i + 1] >= 0x21 and raw[i + 1] <= 0x7E) {
+                const euc_code: u16 = (@as(u16, raw[i] | 0x80) << 8) | @as(u16, raw[i + 1] | 0x80);
+                i += 2;
+                if (cjk_data.cmap_euc_jp.lookup(euc_code)) |cid| {
+                    if (font.cjk.cidToUnicode(.adobe_japan1, cid)) |cp| {
+                        const n = std.unicode.utf8Encode(cp, &enc) catch continue;
+                        try out.appendSlice(allocator, enc[0..n]);
+                        continue;
+                    }
+                }
+                try out.appendSlice(allocator, fffd);
+            } else {
+                const b = raw[i];
+                i += 1;
+                if (b == 0x00) {
+                    try out.appendSlice(allocator, fffd);
+                } else if (b < 0x80) {
+                    try out.append(allocator, b);
+                } else {
+                    try out.appendSlice(allocator, fffd);
+                }
+            }
+        }
+        return out.toOwnedSlice(allocator);
+    }
+    // BOM-less valid multi-byte UTF-8 (only when non-ASCII bytes are present and form valid UTF-8).
+    var has_non_ascii = false;
+    for (raw) |b| {
+        if (b >= 0x80) {
+            has_non_ascii = true;
+            break;
+        }
+    }
+    if (has_non_ascii and std.unicode.utf8ValidateSlice(raw)) {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        errdefer out.deinit(allocator);
+        try out.ensureTotalCapacity(allocator, raw.len);
+        try appendSanitizedUtf8(allocator, &out, raw);
         return out.toOwnedSlice(allocator);
     }
 
@@ -111,6 +248,10 @@ pub fn decodePdfTextString(allocator: std.mem.Allocator, raw: []const u8) std.me
     errdefer out.deinit(allocator);
     try out.ensureTotalCapacity(allocator, raw.len);
     for (raw) |b| {
+        if (b == 0x00) {
+            try out.appendSlice(allocator, fffd);
+            continue;
+        }
         const m = table.lookup(b);
         if (!m.isEmpty()) {
             try out.appendSlice(allocator, m.utf8Slice());
@@ -738,7 +879,7 @@ pub fn Executor(comptime Sink: type) type {
                 const scale_x = trm.scaleX();
                 const effective_fs = if (scale_y > 1e-6) scale_y else if (scale_x > 1e-6) scale_x else @abs(gs.font_size);
 
-                const is_single_byte_space = (!fm.is_cid and g.code == 0x20);
+                const is_single_byte_space = (g.byte_len == 1 and g.code == 0x20);
                 const tw: f64 = if (is_single_byte_space) gs.word_spacing else 0.0;
 
                 var end_pt: [2]f64 = undefined;
@@ -767,7 +908,8 @@ pub fn Executor(comptime Sink: type) type {
                     self.tm.advance(0.0, ty);
                 }
 
-                const space_w_page = (@as(f64, fm.space_width) / 1000.0) * @max(scale_x, effective_fs);
+                const horiz_scale_ref = if (scale_x > 1e-6) scale_x else effective_fs;
+                const space_w_page = (@as(f64, fm.space_width) / 1000.0) * horiz_scale_ref;
                 const clipped = gs.clip.isClipped(glyph_rect);
 
                 if (actual_frame) |af| {
@@ -1029,4 +1171,42 @@ test "Regression: fill-only wide rects do not emit fake rules and vector BDC Act
     try std.testing.expectEqual(@as(usize, 0), sink.clipped_count);
     try std.testing.expectApproxEqAbs(@as(f32, 100.0), sink.glyph_positions.items[0][0], 0.5);
     try std.testing.expectApproxEqAbs(@as(f32, 700.0), sink.glyph_positions.items[0][1], 0.5);
+}
+
+test "decodePdfTextString sanitizes UTF-8 BOM, UTF-16BE/LE, ISO-2022-JP, and BOM-less UTF-8" {
+    const gpa = std.testing.allocator;
+
+    // UTF-8 BOM with invalid byte and NUL -> U+FFFD (valid UTF-8 guaranteed)
+    const bad_utf8 = try decodePdfTextString(gpa, "\xEF\xBB\xBFHi\x00\xFF!");
+    defer gpa.free(bad_utf8);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(bad_utf8));
+    try std.testing.expectEqualStrings("Hi\xEF\xBF\xBD\xEF\xBF\xBD!", bad_utf8);
+
+    // UTF-16BE with odd trailing byte -> U+FFFD
+    const odd_be = try decodePdfTextString(gpa, "\xFE\xFF\x00A\x00");
+    defer gpa.free(odd_be);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(odd_be));
+    try std.testing.expectEqualStrings("A\xEF\xBF\xBD", odd_be);
+
+    // UTF-16LE with surrogate pair (U+1F600) and odd tail -> U+FFFD
+    const le = try decodePdfTextString(gpa, "\xFF\xFE\x41\x00\x3D\xD8\x00\xDE\x42");
+    defer gpa.free(le);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(le));
+    try std.testing.expectEqualStrings("A😀\xEF\xBF\xBD", le);
+
+    // ISO-2022-JP (日 = 0x46 0x7C, 本 = 0x4B 0x5C)
+    const iso = try decodePdfTextString(gpa, "\x1B\x24\x42\x46\x7C\x4B\x5C\x1B\x28\x42!");
+    defer gpa.free(iso);
+    try std.testing.expectEqualStrings("日本!", iso);
+
+    // BOM-less valid multi-byte UTF-8
+    const bomless = try decodePdfTextString(gpa, "日本語");
+    defer gpa.free(bomless);
+    try std.testing.expectEqualStrings("日本語", bomless);
+
+    // Single-byte PDFDocEncoding (NOT valid UTF-8) must stay PDFDocEncoding
+    const pdfdoc = try decodePdfTextString(gpa, "\x80\xA0A");
+    defer gpa.free(pdfdoc);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(pdfdoc));
+    try std.testing.expectEqualStrings("•€A", pdfdoc);
 }

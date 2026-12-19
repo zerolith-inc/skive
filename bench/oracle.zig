@@ -709,15 +709,13 @@ fn computeRealUnionRecall(
         }
     }
 
-    if ((pdf_ok and pdf_real_len == 0) or (mu_ok and mu_real_len == 0)) {
+    if ((!pdf_ok or pdf_real_len == 0) and (!mu_ok or mu_real_len == 0)) {
         return .{ .recall = 1.0, .denom = 0 };
     }
-    const denom: usize = if (pdf_ok and mu_ok)
+    const denom: usize = if (pdf_real_len > 0 and mu_real_len > 0)
         @min(pdf_real_len, mu_real_len)
-    else if (pdf_ok)
-        pdf_real_len
     else
-        mu_real_len;
+        @max(pdf_real_len, mu_real_len);
     if (denom == 0) return .{ .recall = 1.0, .denom = 0 };
 
     // Build union multiset: max(pdf_real[c], mu_real[c]).
@@ -759,10 +757,6 @@ fn oracleTextIsClean(text: []const u8, norm_chars: usize) bool {
     if (!std.unicode.utf8ValidateSlice(text)) return false;
     if (countDisallowedControlChars(text) != 0) return false;
     if (countUfffd(text) != 0) return false;
-    var idx: usize = 0;
-    while (nextCodepoint(text, &idx)) |cp| {
-        if (isPuaCodepoint(cp)) return false;
-    }
     return true;
 }
 
@@ -807,65 +801,44 @@ fn countNonPua(cps: []const u21) usize {
     return n;
 }
 
-fn isAsciiAlnum(cp: u21) bool {
-    return (cp >= '0' and cp <= '9') or
-        (cp >= 'A' and cp <= 'Z') or
-        (cp >= 'a' and cp <= 'z');
-}
-
-fn asciiAlnumRecall(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !f64 {
-    var ref_counts: std.AutoHashMapUnmanaged(u21, u32) = .empty;
-    defer ref_counts.deinit(gpa);
-    var ref_total: usize = 0;
-    for (ref_cps) |cp| {
-        if (!isAsciiAlnum(cp)) continue;
-        const g = try ref_counts.getOrPut(gpa, cp);
-        g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
-        ref_total += 1;
-    }
-    if (ref_total == 0) return 1.0;
-    var hit: usize = 0;
-    for (cand_cps) |cp| {
-        if (!isAsciiAlnum(cp)) continue;
-        if (ref_counts.getPtr(cp)) |cnt| {
-            if (cnt.* > 0) {
-                cnt.* -= 1;
-                hit += 1;
-            }
+fn countPuaOrControlSlice(cps: []const u21) usize {
+    var n: usize = 0;
+    for (cps) |cp| {
+        if (isPuaCodepoint(cp) or (cp < 0x20 and cp != '\t' and cp != '\n' and cp != '\r' and cp != 0x0C)) {
+            n += 1;
         }
     }
-    return @as(f64, @floatFromInt(hit)) / @as(f64, @floatFromInt(ref_total));
+    return n;
 }
 
-/// Case A: engine-agnostic check for oracle PUA/C0/OT1 math font substitutions
-/// where candidate emits clean Unicode math symbols instead of PUA/control garbage.
-fn pagePassesOraclePuaMath(gpa: std.mem.Allocator, rp: []const u21, mp: []const u21, cp: []const u21, p_cp: f64) !bool {
-    if (countUfffdSlice(cp) != 0) return false;
-    const ref_has_pua_or_ctl = hasPuaOrControlSlice(rp) or hasPuaOrControlSlice(mp);
-    const cand_more_math = countUnicodeMathSymbols(cp) > @max(countUnicodeMathSymbols(rp), countUnicodeMathSymbols(mp));
-    if (!ref_has_pua_or_ctl and !cand_more_math) return false;
+/// Case A: strict 1-for-1 multiset accounting across ALL scripts (including CJK/Unicode)
+/// for oracle PUA/C0/OT1 math font substitutions. Returns the exact substitution credit
+/// used on this page when all non-explained codepoints match at >= 0.995 multiset F1.
+fn pagePassesOraclePuaMath(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !?usize {
+    if (ref_cps.len == 0 or countUfffdSlice(cand_cps) != 0) return null;
+    const ref_pua_or_c0 = countPuaOrControlSlice(ref_cps);
+    const extra_math = countUnicodeMathSymbols(cand_cps) -| countUnicodeMathSymbols(ref_cps);
+    if (ref_pua_or_c0 == 0 and extra_math == 0) return null;
 
-    const rp_non_pua = countNonPua(rp);
-    if (cp.len * 100 < rp_non_pua * 98) return false;
-    if (p_cp >= 0.980) return true;
-    const alnum_rec = try asciiAlnumRecall(gpa, rp, cp);
-    return alnum_rec >= 0.98;
+    const explained = ref_pua_or_c0 + extra_math;
+    if (ref_pua_or_c0 == 0 and explained * 20 > ref_cps.len) return null;
+
+    const s = try codepointMultisetF1FromSlicesRaw(gpa, ref_cps, cand_cps);
+    const sub_credit = @min(explained, ref_cps.len -| s.intersection);
+    if (2 * (s.intersection + sub_credit) * 1000 < (ref_cps.len + cand_cps.len) * 995) {
+        return null;
+    }
+    return sub_credit;
 }
 
-const SixGramKey = packed struct(u126) {
-    c0: u21,
-    c1: u21,
-    c2: u21,
-    c3: u21,
-    c4: u21,
-    c5: u21,
-};
+/// Computes per-codepoint reference-only stutter/overprint counts covered by:
+/// (a) adjacent k-gram repeats (`1 <= k <= 32`), or
+/// (b) 2nd+ occurrences on the same page of a 10-codepoint window appearing >= 3 times.
+fn computeRefStutterCounts(gpa: std.mem.Allocator, ref_cps: []const u21) !std.AutoHashMapUnmanaged(u21, usize) {
+    var counts: std.AutoHashMapUnmanaged(u21, usize) = .empty;
+    errdefer counts.deinit(gpa);
+    if (ref_cps.len < 2) return counts;
 
-/// Pure reference-only stutter/overprint budget: counts duplicate positions in `ref_cps`
-/// covered by (a) adjacent k-gram repeats (`1 <= k <= 32`), or (b) 2nd+ occurrences of
-/// exact 6-codepoint windows. Zero dependence on candidate output.
-pub fn refStutterBudget(gpa: std.mem.Allocator, ref_cps: []const u21) !usize {
-    if (ref_cps.len < 2) return 0;
     const covered = try gpa.alloc(bool, ref_cps.len);
     defer gpa.free(covered);
     @memset(covered, false);
@@ -881,38 +854,56 @@ pub fn refStutterBudget(gpa: std.mem.Allocator, ref_cps: []const u21) !usize {
         }
     }
 
-    if (ref_cps.len >= 6) {
-        var seen: std.AutoHashMapUnmanaged(SixGramKey, void) = .empty;
-        defer seen.deinit(gpa);
+    if (ref_cps.len >= 10) {
+        var freq: std.AutoHashMapUnmanaged([10]u21, u32) = .empty;
+        defer freq.deinit(gpa);
         var i: usize = 0;
-        while (i + 6 <= ref_cps.len) : (i += 1) {
-            const key = SixGramKey{
-                .c0 = ref_cps[i],
-                .c1 = ref_cps[i + 1],
-                .c2 = ref_cps[i + 2],
-                .c3 = ref_cps[i + 3],
-                .c4 = ref_cps[i + 4],
-                .c5 = ref_cps[i + 5],
-            };
+        while (i + 10 <= ref_cps.len) : (i += 1) {
+            var key: [10]u21 = undefined;
+            @memcpy(&key, ref_cps[i .. i + 10]);
+            const gop = try freq.getOrPut(gpa, key);
+            gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
+        }
+
+        var seen: std.AutoHashMapUnmanaged([10]u21, void) = .empty;
+        defer seen.deinit(gpa);
+        i = 0;
+        while (i + 10 <= ref_cps.len) : (i += 1) {
+            var key: [10]u21 = undefined;
+            @memcpy(&key, ref_cps[i .. i + 10]);
+            if ((freq.get(key) orelse 0) < 3) continue;
             const gop = try seen.getOrPut(gpa, key);
             if (gop.found_existing) {
-                @memset(covered[i .. i + 6], true);
+                @memset(covered[i .. i + 10], true);
             }
         }
     }
 
-    var count: usize = 0;
-    for (covered) |b| {
-        if (b) count += 1;
+    for (covered, ref_cps) |b, cp| {
+        if (!b) continue;
+        const gop = try counts.getOrPut(gpa, cp);
+        gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
     }
-    return count;
+    return counts;
+}
+
+/// Pure reference-only stutter/overprint budget (sum of per-codepoint stutter counts).
+pub fn refStutterBudget(gpa: std.mem.Allocator, ref_cps: []const u21) !usize {
+    var counts = try computeRefStutterCounts(gpa, ref_cps);
+    defer counts.deinit(gpa);
+    var total: usize = 0;
+    var it = counts.valueIterator();
+    while (it.next()) |v| total += v.*;
+    return total;
 }
 
 /// Case B: verifies that a candidate deduplicated reference overprint stutter cleanly
-/// without dropping any unique non-PUA non-U+FFFD codepoint or inventing garbage.
-fn pagePassesRefStutter(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !bool {
-    if (ref_cps.len == 0 or cand_cps.len == 0) return false;
-    var ref_counts: std.AutoHashMapUnmanaged(u21, u32) = .empty;
+/// with per-codepoint multiset stutter accounting. Returns the exact total credited
+/// excess removed from `ref_cps` when accepted, or `null` otherwise.
+fn pagePassesRefStutter(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: []const u21) !?usize {
+    if (ref_cps.len == 0 or cand_cps.len == 0) return null;
+
+    var ref_counts: std.AutoHashMapUnmanaged(u21, usize) = .empty;
     defer ref_counts.deinit(gpa);
     for (ref_cps) |cp| {
         if (cp == 0xFFFD) continue;
@@ -920,33 +911,49 @@ fn pagePassesRefStutter(gpa: std.mem.Allocator, ref_cps: []const u21, cand_cps: 
         g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
     }
 
-    var cand_set: std.AutoHashMapUnmanaged(u21, void) = .empty;
-    defer cand_set.deinit(gpa);
+    var cand_counts: std.AutoHashMapUnmanaged(u21, usize) = .empty;
+    defer cand_counts.deinit(gpa);
     var cand_non_fffd: usize = 0;
-    var intersection: usize = 0;
     for (cand_cps) |cp| {
         if (cp == 0xFFFD) continue;
         cand_non_fffd += 1;
-        try cand_set.put(gpa, cp, {});
-        if (ref_counts.getPtr(cp)) |cnt| {
-            if (cnt.* > 0) {
-                cnt.* -= 1;
-                intersection += 1;
-            }
-        }
+        const g = try cand_counts.getOrPut(gpa, cp);
+        g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
     }
-    if (cand_non_fffd == 0) return false;
-    // (1) 100% unique non-PUA non-U+FFFD codepoint recall
-    var rit = ref_counts.keyIterator();
-    while (rit.next()) |key| {
-        if (isPuaCodepoint(key.*)) continue;
-        if (!cand_set.contains(key.*)) return false;
+    if (cand_non_fffd == 0) return null;
+
+    var intersection: usize = 0;
+    var rit = ref_counts.iterator();
+    while (rit.next()) |e| {
+        const key = e.key_ptr.*;
+        const rc = e.value_ptr.*;
+        const cc = cand_counts.get(key) orelse 0;
+        // (1) Every distinct non-PUA non-U+FFFD codepoint must appear at least once.
+        if (!isPuaCodepoint(key) and cc == 0) return null;
+        intersection += @min(rc, cc);
     }
-    // (2) Candidate precision >= 99.5%
-    if (intersection * 1000 < cand_non_fffd * 995) return false;
-    // (3) Length accounted for by pure reference-only stutter budget
-    const budget = try refStutterBudget(gpa, ref_cps);
-    return (cand_cps.len + budget) * 1000 >= ref_cps.len * 995;
+
+    // (2) Candidate precision >= 99.5%.
+    if (intersection * 1000 < cand_non_fffd * 995) return null;
+
+    // (3) Per-codepoint stutter credit capped by ref_count[k] -| cand_count[k].
+    var stutter_counts = try computeRefStutterCounts(gpa, ref_cps);
+    defer stutter_counts.deinit(gpa);
+
+    var total_credited: usize = 0;
+    var rit2 = ref_counts.iterator();
+    while (rit2.next()) |e| {
+        const key = e.key_ptr.*;
+        const rc = e.value_ptr.*;
+        const cc = cand_counts.get(key) orelse 0;
+        const sc = stutter_counts.get(key) orelse 0;
+        total_credited += @min(rc -| cc, sc);
+    }
+
+    // (4) Adjusted multiset F1 >= 0.995 after removing only exact per-codepoint stutter excess.
+    const adj_ref = ref_cps.len -| total_credited;
+    if (2 * intersection * 1000 < (adj_ref + cand_cps.len) * 995) return null;
+    return total_credited;
 }
 
 fn normalizePagesForMultiset(gpa: std.mem.Allocator, text: []const u8) ![][]u21 {
@@ -1164,7 +1171,8 @@ pub fn evaluateGate3File(gpa: std.mem.Allocator, file: Gate3FileInput) !Gate3Fil
     if (consensus) {
         const page_count_ok = (cand_pages.len == pdf_pages.len);
         var per_page_ok = page_count_ok;
-        var any_page_verified_alt = false;
+        var doc_explained_ref_excess: usize = 0;
+        var doc_explained_sub: usize = 0;
         var word_boundary_fail = false;
         var line_shattering = false;
         var min_word_f1: f64 = 1.0;
@@ -1193,15 +1201,18 @@ pub fn evaluateGate3File(gpa: std.mem.Allocator, file: Gate3FileInput) !Gate3Fil
                 const p_tri = @max(tri_r.f1, tri_m.f1);
 
                 if (p_cp < CANDIDATE_CONSENSUS_F1_THRESHOLD or (require_page_tri and p_tri < CANDIDATE_CONSENSUS_F1_THRESHOLD)) {
-                    const case_a = try pagePassesOraclePuaMath(gpa, rp, mp, cp, p_cp);
-                    const case_b = if (!case_a)
-                        (try pagePassesRefStutter(gpa, rp, cp)) or (try pagePassesRefStutter(gpa, mp, cp))
-                    else
-                        false;
-                    if (case_a or case_b) {
-                        any_page_verified_alt = true;
+                    const pua_r = try pagePassesOraclePuaMath(gpa, rp, cp);
+                    const pua_m = if (pua_r == null) try pagePassesOraclePuaMath(gpa, mp, cp) else null;
+                    if (pua_r orelse pua_m) |sub_used| {
+                        doc_explained_sub += sub_used;
                     } else {
-                        per_page_ok = false;
+                        const st_r = try pagePassesRefStutter(gpa, rp, cp);
+                        const st_m = if (st_r == null) try pagePassesRefStutter(gpa, mp, cp) else null;
+                        if (st_r orelse st_m) |excess_used| {
+                            doc_explained_ref_excess += excess_used;
+                        } else {
+                            per_page_ok = false;
+                        }
                     }
                 }
 
@@ -1231,8 +1242,14 @@ pub fn evaluateGate3File(gpa: std.mem.Allocator, file: Gate3FileInput) !Gate3Fil
             if (cp_f1 + REGRESSION_EPSILON < base_cp) silent_regression = true;
         }
         const require_doc_tri = tri_agree.f1 >= CONSENSUS_F1_THRESHOLD;
-        const doc_scores_ok = (cp_f1 >= CANDIDATE_CONSENSUS_F1_THRESHOLD and
-            (!require_doc_tri or trigram_f1 >= CANDIDATE_CONSENSUS_F1_THRESHOLD)) or any_page_verified_alt;
+        const doc_cp_best = if (cp_vs_mu.f1 > cp_vs_pdf.f1) cp_vs_mu else cp_vs_pdf;
+        const has_alt_accounting = (doc_explained_ref_excess > 0 or doc_explained_sub > 0);
+        const doc_scores_ok = if (!has_alt_accounting)
+            (cp_f1 >= CANDIDATE_CONSENSUS_F1_THRESHOLD and
+                (!require_doc_tri or trigram_f1 >= CANDIDATE_CONSENSUS_F1_THRESHOLD))
+        else
+            (2 * (doc_cp_best.intersection + doc_explained_sub) * 1000 >=
+                ((doc_cp_best.ref_count -| doc_explained_ref_excess) + doc_cp_best.cand_count) * 995);
         const meets_threshold = per_page_ok and
             doc_scores_ok and
             !word_boundary_fail and
@@ -1257,10 +1274,10 @@ pub fn evaluateGate3File(gpa: std.mem.Allocator, file: Gate3FileInput) !Gate3Fil
     }
 
     // Split or single-oracle evaluation: honest non-U+FFFD union recall + char-drop check.
-    const active_oracle_empty = (file.pdftotext_ok and pdf_chars == 0) or (file.mutool_ok and mu_chars == 0);
-    const ref_chars = file.baseline_non_ws_chars orelse if (both_ok) @min(pdf_chars, mu_chars) else @max(pdf_chars, mu_chars);
+    const all_oracles_empty = (!file.pdftotext_ok or pdf_chars == 0) and (!file.mutool_ok or mu_chars == 0);
+    const ref_chars = file.baseline_non_ws_chars orelse if (pdf_chars > 0 and mu_chars > 0) @min(pdf_chars, mu_chars) else @max(pdf_chars, mu_chars);
     const drop_pct: usize = if (clean_oracle_exists) 99 else 92;
-    const split_drop = !active_oracle_empty and (ref_chars > 0) and (cand_chars * 100 < ref_chars * drop_pct);
+    const split_drop = !all_oracles_empty and (ref_chars > 0) and (cand_chars * 100 < ref_chars * drop_pct);
     const split_pages_ok = !both_ok or (pdf_pages.len != mu_pages.len) or (cand_pages.len == pdf_pages.len);
 
     // Flatten normalized codepoints for union recall check.
@@ -1979,8 +1996,10 @@ test "Gate 3 empty both-oracle PDF is not consensus" {
     try std.testing.expect(!out.split_garbage);
 }
 
-test "oracleTextIsClean treats PUA as non-clean and dual-oracle clean_oracle_exists requires both" {
-    try std.testing.expect(!oracleTextIsClean("math \u{F8EB} glyph", 10));
+test "oracleTextIsClean separates PUA from U+FFFD/C0 and dual-oracle clean_oracle_exists requires both" {
+    try std.testing.expect(oracleTextIsClean("math \u{F8EB} glyph", 10));
+    try std.testing.expect(!oracleTextIsClean("bad \u{FFFD} glyph", 10));
+    try std.testing.expect(!oracleTextIsClean("bad \x01 ctl", 9));
     try std.testing.expect(oracleTextIsClean("clean text", 9));
 
     const gpa = std.testing.allocator;
@@ -2024,11 +2043,15 @@ test "computeRealUnionRecall uses single-document real-slot denominator" {
     try std.testing.expectEqual(@as(usize, 48), rec.denom);
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), rec.recall, 1e-9);
 
-    // If an active oracle has 0 real chars, denom=0 and recall=1.0
+    // If ONE oracle is empty and the OTHER has real chars, denom uses the non-empty oracle.
     const empty: []const u21 = &.{};
-    const rec_empty = try computeRealUnionRecall(gpa, empty, mu, cand, true, true);
-    try std.testing.expectEqual(@as(usize, 0), rec_empty.denom);
-    try std.testing.expectApproxEqAbs(@as(f64, 1.0), rec_empty.recall, 1e-9);
+    const rec_one_empty = try computeRealUnionRecall(gpa, empty, mu, empty, true, true);
+    try std.testing.expectEqual(@as(usize, 48), rec_one_empty.denom);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0), rec_one_empty.recall, 1e-9);
+    // Only when ALL active oracles are empty is denom=0.
+    const rec_both_empty = try computeRealUnionRecall(gpa, empty, empty, cand, true, true);
+    try std.testing.expectEqual(@as(usize, 0), rec_both_empty.denom);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), rec_both_empty.recall, 1e-9);
 }
 
 test "Gate 3 Case A PUA/math substitution and Case B refStutterBudget without clamping" {
@@ -2064,4 +2087,89 @@ test "validateMarkdownOutput allows matching U+FFFD cross-mode and threshold 0.7
     try std.testing.expect(res.passed);
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), res.cp_f1, 1e-9);
     try std.testing.expectApproxEqAbs(@as(f64, 0.70), MD_ORDER_TRIGRAM_THRESHOLD, 1e-9);
+}
+
+test "adversarial PROBE1: PUA/math bypass replacing CJK prose is rejected and no blanket doc bypass" {
+    const gpa = std.testing.allocator;
+    const ref = "Report FY2026 Revenue 42500000 日本語テストデータ重要報告書完全版";
+    const cand = "Report FY2026 Revenue 42500000 ∑xxxxxxxxxxxxxxxxx";
+    const res = try evaluateGate3File(gpa, .{
+        .pdftotext_ok = true,
+        .mutool_ok = true,
+        .pdftotext_text = ref,
+        .mutool_text = ref,
+        .candidate_text = cand,
+    });
+    try std.testing.expect(!res.passed);
+    try std.testing.expect(res.cp_f1 < 0.70);
+
+    // Multi-page: page 1 hits Case B stutter, page 2 drops 5 chars -> doc MUST still fail.
+    const p1_ref = "The quick brown fox jumps over the lazy dog while scanning clean archival documents across twenty regions. SSttuutttteerriinngg!";
+    const p1_cand = "The quick brown fox jumps over the lazy dog while scanning clean archival documents across twenty regions. Stuttering!";
+    const p2_ref = "Second page clean prose that must not be exempted by page one stutter accounting at all.";
+    const p2_cand = "Second page clean prose that must not be exempted by page one stutter accounting";
+    const mp_res = try evaluateGate3File(gpa, .{
+        .pdftotext_ok = true,
+        .mutool_ok = true,
+        .pdftotext_text = p1_ref ++ "\x0c" ++ p2_ref,
+        .mutool_text = p1_ref ++ "\x0c" ++ p2_ref,
+        .candidate_text = p1_cand ++ "\x0c" ++ p2_cand,
+    });
+    try std.testing.expect(!mp_res.passed);
+}
+
+test "adversarial PROBE2: PUA bullet in clean oracle does not hide candidate U+FFFD regression" {
+    const gpa = std.testing.allocator;
+    const ref = "Summary: \u{F0B7} Revenue grew 18% across global markets in FY2026.";
+    const cand = "Summary: \u{FFFD} Revenue grew 18% across global markets in FY2026.";
+    const res = try evaluateGate3File(gpa, .{
+        .pdftotext_ok = true,
+        .mutool_ok = true,
+        .pdftotext_text = ref,
+        .mutool_text = ref,
+        .candidate_text = cand,
+    });
+    try std.testing.expect(res.ufffd_regression);
+    try std.testing.expect(!res.passed);
+}
+
+test "adversarial PROBE3: empty candidate fails when one oracle is empty and the other has text" {
+    const gpa = std.testing.allocator;
+    const mu_text = "Important financial report FY2026 with detailed tables and metrics across all global regions.";
+    const res = try evaluateGate3File(gpa, .{
+        .pdftotext_ok = true,
+        .mutool_ok = true,
+        .pdftotext_text = "",
+        .mutool_text = mu_text,
+        .candidate_text = "",
+    });
+    try std.testing.expect(res.split_char_drop);
+    try std.testing.expect(res.split_garbage);
+    try std.testing.expect(!res.passed);
+}
+
+test "adversarial PROBE4: refStutterBudget rejects dropped non-stuttered sentences (ASCII and CJK)" {
+    const gpa = std.testing.allocator;
+    const ref = "Section 1: please see the report details. Section 2: please see the report details. Section 3: please see the report details. Section 4: please see the report details.";
+    const cand = "Section 1: please see the report details. Section 2: please see the report details. Section 3: please see the report details.";
+    const res = try evaluateGate3File(gpa, .{
+        .pdftotext_ok = true,
+        .mutool_ok = true,
+        .pdftotext_text = ref,
+        .mutool_text = ref,
+        .candidate_text = cand,
+    });
+    try std.testing.expect(!res.passed);
+
+    // CJK case: repeated phrase present, separate sentence whose chars also appear elsewhere is dropped.
+    const cjk_ref = "情報通信白書 情報通信白書 重要な結論です 情要重報な結通論信で白す書";
+    const cjk_cand = "情報通信白書 情報通信白書 情要重報な結通論信で白す書";
+    const cjk_res = try evaluateGate3File(gpa, .{
+        .pdftotext_ok = true,
+        .mutool_ok = true,
+        .pdftotext_text = cjk_ref,
+        .mutool_text = cjk_ref,
+        .candidate_text = cjk_cand,
+    });
+    try std.testing.expect(!cjk_res.passed);
 }

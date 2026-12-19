@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import http.server
+import importlib.util
+import re
 import json
 import os
 import shutil
@@ -27,6 +29,8 @@ REQUIRED_CATEGORIES = [
     "two_column_papers",
     "financial_tables",
     "japanese_cjk_vertical",
+    "multilingual_non_latin",
+    "semantics_primary",
     "objstm_hybrid_xref",
     "empty_password_encrypted",
     "large_200_plus_pages",
@@ -62,16 +66,60 @@ def sha256_bytes(data: bytes) -> str:
 
 
 class CountingHTTPHandler(http.server.SimpleHTTPRequestHandler):
-    """Serve a local directory while counting GET requests per path."""
+    """Serve a local directory with HTTP Range support while recording requests and User-Agents."""
 
     serve_dir: Path
     request_counts: dict[str, int]
+    range_requests: list[tuple[str, str]]
+    full_get_counts: dict[str, int]
+    user_agents: list[str]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(self.serve_dir), **kwargs)
 
     def do_GET(self) -> None:
         self.request_counts[self.path] = self.request_counts.get(self.path, 0) + 1
+        ua = self.headers.get("User-Agent", "")
+        if ua:
+            self.user_agents.append(ua)
+        range_hdr = self.headers.get("Range")
+        if range_hdr and range_hdr.startswith("bytes="):
+            self.range_requests.append((self.path, range_hdr))
+            file_path = Path(self.translate_path(self.path))
+            if not file_path.is_file():
+                self.send_error(404, "File not found")
+                return
+            data = file_path.read_bytes()
+            total = len(data)
+            spec = range_hdr[len("bytes="):].strip()
+            m_suffix = re.fullmatch(r"-(\d+)", spec)
+            m_range = re.fullmatch(r"(\d+)-(\d*)", spec)
+            if m_suffix:
+                length = int(m_suffix.group(1))
+                start = max(0, total - length)
+                end = total - 1
+            elif m_range:
+                start = int(m_range.group(1))
+                end = int(m_range.group(2)) if m_range.group(2) else total - 1
+                end = min(end, total - 1)
+            else:
+                self.send_error(416, "Requested Range Not Satisfiable")
+                return
+            if start >= total or start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.end_headers()
+                return
+            chunk = data[start : end + 1]
+            self.send_response(206)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.end_headers()
+            self.wfile.write(chunk)
+            return
+        self.full_get_counts[self.path] = self.full_get_counts.get(self.path, 0) + 1
         super().do_GET()
 
     def log_message(self, format: str, *args) -> None:
@@ -84,10 +132,19 @@ class LocalFileServer:
     def __init__(self, serve_dir: Path) -> None:
         self.serve_dir = serve_dir
         self.request_counts: dict[str, int] = {}
+        self.range_requests: list[tuple[str, str]] = []
+        self.full_get_counts: dict[str, int] = {}
+        self.user_agents: list[str] = []
         handler_cls = type(
             "BoundCountingHandler",
             (CountingHTTPHandler,),
-            {"serve_dir": serve_dir, "request_counts": self.request_counts},
+            {
+                "serve_dir": serve_dir,
+                "request_counts": self.request_counts,
+                "range_requests": self.range_requests,
+                "full_get_counts": self.full_get_counts,
+                "user_agents": self.user_agents,
+            },
         )
         self.httpd = socketserver.TCPServer(("127.0.0.1", 0), handler_cls)
         self.port = self.httpd.server_address[1]
@@ -144,8 +201,8 @@ class TestCorpusConfig(unittest.TestCase):
         self.assertTrue(SOURCES_JSON.is_file(), f"Missing {SOURCES_JSON}")
         cfg = json.loads(SOURCES_JSON.read_text(encoding="utf-8"))
         self.assertEqual(cfg["required_categories"], REQUIRED_CATEGORIES)
-        self.assertGreaterEqual(cfg["fast_target_min"], 200)
-        self.assertLessEqual(cfg["fast_target_max"], 250)
+        self.assertGreaterEqual(cfg["fast_target_min"], 220)
+        self.assertLessEqual(cfg["fast_target_max"], 260)
 
         source_ids = [s["id"] for s in cfg["sources"]]
         self.assertEqual(len(source_ids), len(set(source_ids)), "Duplicate source IDs")
@@ -165,7 +222,7 @@ class TestCorpusConfig(unittest.TestCase):
         ]:
             self.assertIn(required_source, full_ids)
 
-        valid_types = {"http_files", "http_zip", "s3_or_http_zip", "git_repo", "git_sparse"}
+        valid_types = {"http_files", "http_zip", "s3_or_http_zip", "http_zip_members", "git_repo", "git_sparse"}
         for src in cfg["sources"]:
             self.assertIn(src["type"], valid_types)
             self.assertTrue(set(src["tiers"]).issubset({"fast", "full"}))
@@ -184,6 +241,10 @@ class TestFetchCorpusEndToEnd(unittest.TestCase):
 
         self.jp_pdf = make_minimal_pdf("soumu-jp-whitepaper")
         (self.http_dir / "jp_whitepaper.pdf").write_bytes(self.jp_pdf)
+        self.arabic_pdf = make_minimal_pdf("arabic-non-latin-sample")
+        (self.http_dir / "arabic_sample.pdf").write_bytes(self.arabic_pdf)
+        self.semantics_pdf = make_minimal_pdf("semantics-primary-sample")
+        (self.http_dir / "sec_10k_sample.pdf").write_bytes(self.semantics_pdf)
 
         # Single archive_member zip (like source2e.pdf inside latex-base-dev.zip)
         self.large_pdf = make_minimal_pdf("large-book-200p")
@@ -287,6 +348,18 @@ class TestFetchCorpusEndToEnd(unittest.TestCase):
                         "sha256": sha256_bytes(self.jp_pdf),
                         "category": "japanese_cjk_vertical",
                     },
+                    {
+                        "name": "arabic_sample.pdf",
+                        "url": f"{base_url}/arabic_sample.pdf",
+                        "sha256": sha256_bytes(self.arabic_pdf),
+                        "category": "multilingual_non_latin",
+                    },
+                    {
+                        "name": "sec_10k_sample.pdf",
+                        "url": f"{base_url}/sec_10k_sample.pdf",
+                        "sha256": sha256_bytes(self.semantics_pdf),
+                        "category": "semantics_primary",
+                    },
                 ],
             },
             {
@@ -324,8 +397,8 @@ class TestFetchCorpusEndToEnd(unittest.TestCase):
 
         cfg = {
             "required_categories": REQUIRED_CATEGORIES,
-            "fast_target_min": 9,
-            "fast_target_max": 12,
+            "fast_target_min": 11,
+            "fast_target_max": 16,
             "fast_category_quotas": {cat: 2 for cat in REQUIRED_CATEGORIES},
             "sources": sources,
         }
@@ -519,6 +592,166 @@ class TestFetchCorpusEndToEnd(unittest.TestCase):
             by_name_flip = {Path(r["rel_path"]).name: r for r in rows_flip}
             self.assertEqual(by_name_flip["case_02.fuzz"]["sha256"], sha256_bytes(self.malformed_fuzz))
             self.assertEqual(int(by_name_flip["case_02.fuzz"]["bytes"]), len(self.malformed_fuzz))
+
+
+
+    def test_http_zip_members_range_fetch_idempotency_and_repair(self) -> None:
+        ko_pdf = make_minimal_pdf("korean-hancom-member")
+        zh_pdf = make_minimal_pdf("zh-simp-member")
+        jp_pdf = make_minimal_pdf("jp-ichitaro-member")
+        remote_zip = self.http_dir / "shard_0042.zip"
+        with zipfile.ZipFile(remote_zip, "w") as zf:
+            zf.writestr("0042001.pdf", ko_pdf, compress_type=zipfile.ZIP_STORED)
+            zf.writestr("0042002.pdf", zh_pdf, compress_type=zipfile.ZIP_DEFLATED)
+            zf.writestr("0042003.pdf", jp_pdf, compress_type=zipfile.ZIP_DEFLATED)
+            zf.writestr("0042999.pdf", make_minimal_pdf("unselected-filler") * 50, compress_type=zipfile.ZIP_STORED)
+
+        with LocalFileServer(self.http_dir) as server:
+            extra = [
+                {
+                    "id": "cc-range-members",
+                    "tiers": ["fast", "full"],
+                    "type": "http_zip_members",
+                    "pin_in_fast": True,
+                    "default_category": "multilingual_non_latin",
+                    "members": [
+                        {
+                            "name": "kor_0042001.pdf",
+                            "zip_url": f"{server.base_url}/shard_0042.zip",
+                            "member": "0042001.pdf",
+                            "sha256": sha256_bytes(ko_pdf),
+                            "category": "multilingual_non_latin",
+                        },
+                        {
+                            "name": "zho_0042002.pdf",
+                            "zip_url": f"{server.base_url}/shard_0042.zip",
+                            "member": "0042002.pdf",
+                            "sha256": sha256_bytes(zh_pdf),
+                            "category": "multilingual_non_latin",
+                        },
+                        {
+                            "name": "jpn_0042003.pdf",
+                            "zip_url": f"{server.base_url}/shard_0042.zip",
+                            "member": "0042003.pdf",
+                            "sha256": sha256_bytes(jp_pdf),
+                            "category": "japanese_cjk_vertical",
+                        },
+                    ],
+                }
+            ]
+            cfg_path = self.write_config(server.base_url, extra_sources=extra)
+            res = self.run_fetcher(cfg_path, "fast")
+            self.assertEqual(res.returncode, 0, f"stderr:\n{res.stderr}\nstdout:\n{res.stdout}")
+
+            # Must use HTTP Range requests and NEVER perform a full GET of shard_0042.zip
+            self.assertEqual(server.full_get_counts.get("/shard_0042.zip", 0), 0)
+            self.assertTrue(any(p == "/shard_0042.zip" for p, _ in server.range_requests))
+
+            # Descriptive User-Agent must be sent
+            self.assertTrue(any("SkiveCorpusFetcher/" in ua for ua in server.user_agents))
+
+            # All 3 members extracted with exact content and category
+            src_dir = self.corpus_dir / "sources" / "cc-range-members"
+            self.assertEqual((src_dir / "kor_0042001.pdf").read_bytes(), ko_pdf)
+            self.assertEqual((src_dir / "zho_0042002.pdf").read_bytes(), zh_pdf)
+            self.assertEqual((src_dir / "jpn_0042003.pdf").read_bytes(), jp_pdf)
+            self.assertFalse((src_dir / "0042999.pdf").exists())
+
+            _, rows = parse_manifest(self.corpus_dir / "manifest-fast.tsv")
+            by_name = {Path(r["rel_path"]).name: r for r in rows}
+            self.assertEqual(by_name["kor_0042001.pdf"]["category"], "multilingual_non_latin")
+            self.assertEqual(by_name["zho_0042002.pdf"]["category"], "multilingual_non_latin")
+            self.assertEqual(by_name["jpn_0042003.pdf"]["category"], "japanese_cjk_vertical")
+
+            # Re-run must issue ZERO HTTP requests
+            counts_before = dict(server.request_counts)
+            res_2 = self.run_fetcher(cfg_path, "fast")
+            self.assertEqual(res_2.returncode, 0, f"stderr:\n{res_2.stderr}")
+            self.assertEqual(server.request_counts, counts_before)
+
+            # Corrupt one extracted member -> fetcher re-fetches ONLY via Range and restores it
+            (src_dir / "zho_0042002.pdf").write_bytes(b"corrupted")
+            res_3 = self.run_fetcher(cfg_path, "fast")
+            self.assertEqual(res_3.returncode, 0, f"stderr:\n{res_3.stderr}")
+            self.assertEqual((src_dir / "zho_0042002.pdf").read_bytes(), zh_pdf)
+            self.assertEqual(server.full_get_counts.get("/shard_0042.zip", 0), 0)
+            self.assertGreater(server.request_counts["/shard_0042.zip"], counts_before["/shard_0042.zip"])
+
+
+class TestMultilingualClassification(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        spec = importlib.util.spec_from_file_location("fetch_corpus", FETCH_SCRIPT)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["fetch_corpus"] = mod
+        spec.loader.exec_module(mod)
+        cls.mod = mod
+
+    def test_parse_provenance_languages_and_tika(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            prov = Path(td) / "prov.csv"
+            prov.write_text(
+                "file_name,url\n"
+                "001.pdf,https://www.example.co.jp/a.pdf\n"
+                "002.pdf,https://www.example.cn/b.pdf\n"
+                "003.pdf,https://www.example.kr/c.pdf\n"
+                "004.pdf,https://www.example.sa/d.pdf\n"
+                "005.pdf,https://www.example.ru/e.pdf\n"
+                "006.pdf,https://www.example.org/f.pdf\n",
+                encoding="utf-8",
+            )
+            cats = self.mod.parse_provenance_languages(prov)
+            self.assertEqual(cats["001.pdf"], "japanese_cjk_vertical")
+            self.assertEqual(cats["002.pdf"], "multilingual_non_latin")
+            self.assertEqual(cats["003.pdf"], "multilingual_non_latin")
+            self.assertEqual(cats["004.pdf"], "multilingual_non_latin")
+            self.assertEqual(cats["005.pdf"], "multilingual_non_latin")
+            self.assertNotIn("006.pdf", cats)
+
+            tika = Path(td) / "tika.csv"
+            tika.write_text(
+                "key,lang\n"
+                "0000010.pdf,jpn\n"
+                "0000011.pdf,zho-simp\n"
+                "0000012.pdf,kor\n"
+                "0000013.pdf,ara\n"
+                "0000014.pdf,hin-rom\n"
+                "0000015.pdf,eng\n",
+                encoding="utf-8",
+            )
+            tika_cats = self.mod.parse_tika_languages(tika)
+            self.assertEqual(tika_cats["0000010.pdf"], "japanese_cjk_vertical")
+            self.assertEqual(tika_cats["0000011.pdf"], "multilingual_non_latin")
+            self.assertEqual(tika_cats["0000012.pdf"], "multilingual_non_latin")
+            self.assertEqual(tika_cats["0000013.pdf"], "multilingual_non_latin")
+            self.assertNotIn("0000014.pdf", tika_cats)
+            self.assertNotIn("0000015.pdf", tika_cats)
+
+    def test_classify_pdf_non_latin_without_english_false_positives(self) -> None:
+        probe = self.mod.ProbeResult(pages=5, encrypted_empty_pw=False, probe_error=False)
+        src = {"default_category": "wild_general"}
+        self.assertEqual(
+            self.mod.classify_pdf("sources/x/arabic_invoice.pdf", src, probe, None, set()),
+            "multilingual_non_latin",
+        )
+        self.assertEqual(
+            self.mod.classify_pdf("sources/x/hangul_test.pdf", src, probe, None, set()),
+            "multilingual_non_latin",
+        )
+        self.assertEqual(
+            self.mod.classify_pdf("sources/x/cyrillic_report.pdf", src, probe, None, set()),
+            "multilingual_non_latin",
+        )
+        self.assertEqual(
+            self.mod.classify_pdf("sources/x/adobe-japan1-sample.pdf", src, probe, None, set()),
+            "japanese_cjk_vertical",
+        )
+        # Ensure short language codes do NOT trigger false positives on English words
+        self.assertEqual(
+            self.mod.classify_pdf("sources/x/paper_benchmark_summary_panel.pdf", src, probe, None, set()),
+            "wild_general",
+        )
 
 
 if __name__ == "__main__":

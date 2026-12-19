@@ -766,6 +766,18 @@
       "default_category": "multilingual_non_latin"
     },
     {
+      "id": "cc-semantics-primary",
+      "tiers": [
+        "fast",
+        "full"
+      ],
+      "type": "http_zip_members",
+      "license": "AWS Open Data / Common Crawl Terms (local evaluation only)",
+      "zip_url_template": "https://digitalcorpora.s3.amazonaws.com/corpora/files/CC-MAIN-2021-31-PDF-UNTRUNCATED/zipfiles/{shard_group}/{shard}.zip",
+      "members_file": "cc-semantics-primary-members.json",
+      "default_category": "semantics_primary"
+    },
+    {
       "id": "semantics-primary",
       "tiers": [
         "fast",

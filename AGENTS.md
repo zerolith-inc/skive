@@ -24,6 +24,7 @@ Run Zig commands inside `nix develop` (pinned to Zig 0.16.0):
 - Cap WASM allocations with a 64 MiB `BudgetAllocator`, reset the request-scoped `ArenaAllocator` after every request, and render in 256 px horizontal bands to stay inside Cloudflare Workers 128 MB isolate limits.
 - Emit deterministic outputs (`threads=1`, `threads=N`, and `wasm32` must match UTF-8 SHA-256) with `GroundedSpan` locators and five-class `PageTriage` for `semantics`.
 - Never edit frozen `bench/abi.zig` or `bench/` oracle rules during Arena or Hillclimb worktree runs.
+- Zero-reward-hacking oracle: never sanitize candidate UTF-8, never clamp scores (`@max(cp_f1, ...)` / `@max(trigram_f1, ...)`), never reward `U+FFFD == U+FFFD` hits, never emit NUL/C0 control bytes or lone surrogates (across UTF-8, UTF-16BE/LE, ISO-2022-JP, CJK CID, and legacy encodings), and enforce all-mode (`extract` + `markdown` + `json` + `GroundedSpan` UTF-8 boundary) evaluation in `skive-bench`.
 - Never report or accept performance numbers unless Gates 1 through 3 pass, `SkiveBenchStats` proves real work ran, alternating runs (`A, B, A, B...`, minimum 7 pairs) beat run-to-run noise, and a `perf` profile names the limiter.
 - Record every Arena and Hillclimb trial in gitignored `decision.tsv`. Keep one accepted hypothesis per commit.
 - Never commit PDFs into git. All corpus files live in gitignored `bench/corpus/` and are fetched from `bench/corpus-sources.json`.

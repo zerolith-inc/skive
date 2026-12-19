@@ -378,6 +378,18 @@ async function runSelfTest(wasmPath = DEFAULT_WASM_PATH) {
   if (ex.skive_extract_json_opts(p, minimalPdf.length, s, s + 4, 0x80000000) !== 1) {
     throw new Error("expected INVALID_ARG (1) for unknown WASM flag bits");
   }
+  if (ex.skive_extract_utf8_opts(p, minimalPdf.length, s, s + 4, SKIVE_EXTRACT_FLAG_NO_SPANS) !== 1) {
+    throw new Error("expected INVALID_ARG (1) for NO_SPANS on WASM utf8_opts");
+  }
+  if (ex.skive_extract_markdown_opts(p, minimalPdf.length, s, s + 4, SKIVE_EXTRACT_FLAG_NO_SPANS) !== 1) {
+    throw new Error("expected INVALID_ARG (1) for NO_SPANS on WASM markdown_opts");
+  }
+  if (ex.skive_extract_paged_utf8_opts(BigInt(minimalPdf.length), s, s + 4, SKIVE_EXTRACT_FLAG_NO_SPANS) !== 1) {
+    throw new Error("expected INVALID_ARG (1) for NO_SPANS on WASM paged_utf8_opts");
+  }
+  if (ex.skive_extract_paged_markdown_opts(BigInt(minimalPdf.length), s, s + 4, SKIVE_EXTRACT_FLAG_NO_SPANS) !== 1) {
+    throw new Error("expected INVALID_ARG (1) for NO_SPANS on WASM paged_markdown_opts");
+  }
   ex.skive_free(s, 8);
   ex.skive_free(p, minimalPdf.length);
   rt.assertZeroLeaks("unknown flags");

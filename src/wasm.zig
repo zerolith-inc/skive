@@ -233,6 +233,7 @@ fn extractMemory(
     if (out_len) |ol| ol.* = 0;
     const bytes_ptr = pdf_ptr orelse return 1;
     if ((flags & ~valid_extract_flags_mask) != 0) return 1;
+    if (mode != .json and (flags & SKIVE_EXTRACT_FLAG_NO_SPANS) != 0) return 1;
     if (pdf_len == 0) return 2;
     return extractFromSource(mode, skive.ByteSource.fromMemory(bytes_ptr[0..pdf_len]), flags, out_ptr, out_len);
 }
@@ -247,6 +248,7 @@ fn extractPaged(
     if (out_ptr) |op| op.* = null;
     if (out_len) |ol| ol.* = 0;
     if ((flags & ~valid_extract_flags_mask) != 0) return 1;
+    if (mode != .json and (flags & SKIVE_EXTRACT_FLAG_NO_SPANS) != 0) return 1;
     if (pdf_len == 0) return 2;
 
     const alloc = wasm_budget.allocator();
@@ -329,7 +331,7 @@ fn mapWasmError(err: anyerror) i32 {
     return switch (err) {
         error.Encrypted, error.InvalidPassword => 4,
         error.UnsupportedEncryption, error.UnsupportedFilter => 3,
-        error.OutOfMemory, error.MemoryBudgetExceeded, error.StreamTooLarge, error.TooManyObjects => 5,
+        error.OutOfMemory, error.MemoryBudgetExceeded, error.StreamTooLarge, error.StreamTooLong, error.TooManyObjects => 5,
         error.IoError => 7,
         error.MissingHeader,
         error.InvalidVersion,
@@ -343,6 +345,7 @@ fn mapWasmError(err: anyerror) i32 {
         error.ObjectNotFoundInObjStm,
         error.InvalidPdf,
         error.CorruptStream,
+        error.InvalidCiphertext,
         error.InvalidDecodeParms,
         error.UnexpectedEof,
         error.UnexpectedToken,

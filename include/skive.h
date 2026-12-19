@@ -67,6 +67,8 @@ typedef struct SkiveEngineVTable {
     uint32_t abi_version;
     const char *name;
     SkiveExtractUtf8Fn extract_utf8;
+    SkiveExtractUtf8Fn extract_markdown;
+    SkiveExtractUtf8Fn extract_json;
 } SkiveEngineVTable;
 
 /**
@@ -92,6 +94,8 @@ int32_t skive_extract_utf8_alloc(
 
 /**
  * Extracts deterministic UTF-8 text with explicit `SkiveExtractOptions` (`threads`, `flags`, `mem_budget_bytes`).
+ * Supported flags: `SKIVE_EXTRACT_FLAG_BORN_DIGITAL_ONLY`. Passing `SKIVE_EXTRACT_FLAG_NO_SPANS`
+ * returns `SKIVE_ERR_INVALID_ARG`.
  * Pass `options == NULL` for defaults (`threads = 1`, `flags = 0`, `mem_budget_bytes = 0`).
  * On `SKIVE_OK` (including `*out_len == 0`), `*out_ptr` is guaranteed non-null and aligned;
  * release via `skive_free_buffer(*out_ptr, *out_len)`.
@@ -121,6 +125,7 @@ int32_t skive_extract_markdown_alloc(
 
 /**
  * Extracts deterministic GFM Markdown with explicit `SkiveExtractOptions` (`SKIVE_EXTRACT_FLAG_BORN_DIGITAL_ONLY`).
+ * Passing `SKIVE_EXTRACT_FLAG_NO_SPANS` returns `SKIVE_ERR_INVALID_ARG`.
  * Pass `options == NULL` for defaults. On `SKIVE_OK` (including `*out_len == 0`), `*out_ptr` is
  * guaranteed non-null and aligned; release via `skive_free_buffer(*out_ptr, *out_len)`.
  */
@@ -169,7 +174,8 @@ int32_t skive_extract_json_with_options(
 void skive_free_buffer(uint8_t *ptr, size_t len);
 
 /**
- * Returns the frozen benchmark engine vtable.
+ * Returns the frozen benchmark engine vtable (`extract_utf8`, `extract_markdown`, `extract_json`).
+ * Passing `mem_budget_bytes == 0` to vtable callbacks defaults to the 64 MiB WASM ceiling.
  */
 const SkiveEngineVTable *skive_bench_vtable(void);
 

@@ -21,7 +21,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libutf8proc-dev qpdf mupdf-tools poppler-utils zstd curl ca-certificates
+          sudo apt-get install -y --no-install-recommends pkg-config libutf8proc-dev qpdf mupdf-tools poppler-utils zstd curl ca-certificates
 
       - name: Set up Python 3
         uses: actions/setup-python@v5
@@ -41,8 +41,10 @@ jobs:
       - name: Test corpus fetcher and manifest generator
         run: python3 -m unittest scripts/test_fetch_corpus.py
 
-      - name: Run Zig unit and integration tests
-        run: zig build test --summary all
+      - name: Run Zig unit and integration tests (Debug & ReleaseSafe)
+        run: |
+          zig build test --summary all
+          zig build test -Doptimize=ReleaseSafe --summary all
 
       - name: Build ReleaseFast CLI, C-ABI static library, ReleaseSmall WASM, and benchmark harness
         run: |
@@ -58,7 +60,11 @@ jobs:
           gzip_bytes="$(gzip -9 -c zig-out/bin/skive.wasm | wc -c)"
           echo "skive.wasm raw=${raw_bytes} bytes, gzip=${gzip_bytes} bytes"
 
-      - name: Run skive-bench oracle sensitivity self-check
+      - name: Mechanical anti-reward-hacking lint on bench/oracle.zig
+        run: |
+          ! grep -En '@max\(cp_f1|@max\(trigram_f1|sanitizeUtf8|passesFakeBoldDeduplication|passesOracleEnvelope' bench/oracle.zig
+
+      - name: Run skive-bench oracle sensitivity self-check (8 poison pills)
         run: ./zig-out/bin/skive-bench self-check --runs 7
 
       - name: Verify C-ABI static library contract

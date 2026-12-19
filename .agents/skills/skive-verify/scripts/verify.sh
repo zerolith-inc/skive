@@ -73,6 +73,13 @@ build_and_unit_test() {
         zig build bench -Doptimize=ReleaseFast
     '
 
+    echo "=== [skive-verify] Anti-reward-hacking mechanical lint ==="
+    if grep -En '@max\(cp_f1|@max\(trigram_f1|sanitizeUtf8|passesFakeBoldDeduplication|passesOracleEnvelope' bench/oracle.zig; then
+        echo "FAIL: forbidden reward-hacking pattern detected in bench/oracle.zig" >&2
+        exit 1
+    fi
+    echo "PASS anti-reward-hacking lint (bench/oracle.zig)"
+
     echo "=== [skive-verify] Benchmark oracle self-check ==="
     ./zig-out/bin/skive-bench self-check --runs 7
 }

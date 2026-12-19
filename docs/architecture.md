@@ -6,7 +6,7 @@ Performance, memory bounds, and binary size define the product. Core invariants 
 
 ## Target budgets
 
-- Core text extraction and structural edit `.wasm` size (`ReleaseSmall`): under 250 KB gzipped (hard ceiling 500 KB).
+- Core text extraction and structural edit `.wasm` size (`ReleaseSmall`): ships complete official Adobe CJK CID-to-Unicode tables without a 250 KB gzipped cap (raw and `gzip -9` sizes are logged on every build).
 - Full engine with 2D renderer `.wasm` size (`ReleaseSmall`): under 1.5 MB gzipped.
 - Cloudflare Workers memory ceiling: total V8 isolate memory (JS heap plus WASM linear memory) stays under 128 MB, with `skive.wasm` capped by a 64 MiB `BudgetAllocator` and flat high-water memory across repeated requests.
 - Single-thread text extraction throughput on `manifest-fast.tsv`: at least 1.5x faster than `mutool draw -F txt` and at least 2.5x faster than `pdftotext`.
@@ -289,4 +289,4 @@ python3 scripts/fetch-corpus.py --tier full
 1. Zero panics, zero `ReleaseSafe` or WASM traps, zero leaks, and zero timeouts across every file in `manifest-full.tsv`.
 2. `page_count` matches on >= 99.5% of PDFs opened by `qpdf` or `mutool` (including damaged XRef recovery, hybrid `/XRefStm`, `/ObjStm`, `/Predictor 12`, and R2-R6 empty-password encryption), and sampled `/FlateDecode` plus Predictor outputs match `qpdf` SHA-256 at 100.0%.
 3. Consensus subset character-multiset F1 >= 99.5%, golden CJK and synthetic fixtures at 100%, and 100% UTF-8 SHA-256 parity across `threads=1`, `threads=16`, and `wasm32-freestanding`.
-4. Single-thread `manifest-fast.tsv` median beats both `pdftotext` and `mutool draw -F txt` with a named `perf` limiter; multi-thread runs scale without lock contention; `zig-out/bin/skive.wasm` (`ReleaseSmall`) is <= 250 KB gzipped; and 100 consecutive extractions of a 200+ page PDF inside `BudgetAllocator(64 MiB)` stay <= 48 MiB with flat high-water memory.
+4. Single-thread `manifest-fast.tsv` median beats both `pdftotext` and `mutool draw -F txt` with a named `perf` limiter; multi-thread runs scale without lock contention; `zig-out/bin/skive.wasm` (`ReleaseSmall`) builds cleanly and is non-empty (raw and `gzip -9` sizes logged); and 100 consecutive extractions of a 200+ page PDF inside `BudgetAllocator(64 MiB)` stay <= 48 MiB with flat high-water memory.

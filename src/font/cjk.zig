@@ -26,8 +26,8 @@ pub fn cidToUnicode(ros: RosKind, cid: u32) ?u21 {
     return switch (ros) {
         .adobe_japan1 => data.adobe_japan1.lookup(cid),
         .adobe_gb1 => data.adobe_gb1.lookup(cid),
-        .adobe_cns1 => data.adobe_cns1_core.lookup(cid),
-        .adobe_korea1 => data.adobe_korea1_lo.lookup(cid) orelse data.adobe_korea1_hangul.lookup(cid),
+        .adobe_cns1 => data.adobe_cns1.lookup(cid),
+        .adobe_korea1 => data.adobe_korea1.lookup(cid),
     };
 }
 
@@ -501,4 +501,25 @@ test "Adobe-CNS1 CID-to-Unicode decodes Big5 Level 1 Traditional Chinese CIDs" {
     try std.testing.expectEqual(@as(?u21, 0x7D09), cidToUnicode(.adobe_cns1, 2000));
     try std.testing.expectEqual(@as(?u21, 0x5718), cidToUnicode(.adobe_cns1, 4000));
     try std.testing.expectEqual(@as(?u21, 0x7ACA), cidToUnicode(.adobe_cns1, 5887));
+}
+
+test "Adobe-CNS1 decodes high-CID Big5 Level 2 and supplementary non-BMP ideographs" {
+    // High-CID BMP (Big5 Level 2 / Extension A / rare Traditional Chinese)
+    try std.testing.expectEqual(@as(?u21, 0x4F4C), cidToUnicode(.adobe_cns1, 6400)); // 佌
+    try std.testing.expectEqual(@as(?u21, 0x6EFC), cidToUnicode(.adobe_cns1, 10000)); // 滼
+    try std.testing.expectEqual(@as(?u21, 0x3B42), cidToUnicode(.adobe_cns1, 18000)); // 㭂
+    try std.testing.expectEqual(@as(?u21, 0x9C47), cidToUnicode(.adobe_cns1, 19178)); // 鱇
+
+    // Non-BMP SIP ideographs (> 0xFFFF from UniCNS-UTF32-H / Adobe-CNS1-UCS2)
+    try std.testing.expectEqual(@as(?u21, 0x200CC), cidToUnicode(.adobe_cns1, 14000));
+    try std.testing.expectEqual(@as(?u21, 0x2008A), cidToUnicode(.adobe_cns1, 14002));
+    try std.testing.expectEqual(@as(?u21, 0x2ADFF), cidToUnicode(.adobe_cns1, 19152));
+}
+
+test "Adobe-Korea1 decodes KS X 1001 Korean Hanja in CID 4000..9332" {
+    try std.testing.expectEqual(@as(?u21, 0x7845), cidToUnicode(.adobe_korea1, 4000)); // 硅
+    try std.testing.expectEqual(@as(?u21, 0x756A), cidToUnicode(.adobe_korea1, 5000)); // 番
+    try std.testing.expectEqual(@as(?u21, 0x71C1), cidToUnicode(.adobe_korea1, 6000)); // 燁
+    try std.testing.expectEqual(@as(?u21, 0x6689), cidToUnicode(.adobe_korea1, 8000)); // 暉
+    try std.testing.expectEqual(@as(?u21, 0x3002), cidToUnicode(.adobe_korea1, 9332)); // 。
 }

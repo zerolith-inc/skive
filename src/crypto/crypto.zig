@@ -43,6 +43,8 @@ pub const CryptoError = error{
     InvalidEncryptParams,
 };
 
+pub const DecryptError = Allocator.Error || error{InvalidCiphertext};
+
 /// Standard 32-byte PDF password padding string (ISO 32000-1, Algorithm 2).
 const standard_padding = [32]u8{
     0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41,
@@ -98,7 +100,7 @@ pub const DecryptContext = struct {
         obj_num: u32,
         gen_num: u16,
         ciphertext: []const u8,
-    ) Allocator.Error![]u8 {
+    ) DecryptError![]u8 {
         return self.decryptObject(gpa, obj_num, gen_num, self.str_cfm, ciphertext);
     }
 
@@ -112,7 +114,7 @@ pub const DecryptContext = struct {
         gen_num: u16,
         cfm_override: ?CipherMethod,
         ciphertext: []const u8,
-    ) Allocator.Error![]u8 {
+    ) DecryptError![]u8 {
         const cfm = cfm_override orelse self.stm_cfm;
         return self.decryptObject(gpa, obj_num, gen_num, cfm, ciphertext);
     }
@@ -124,7 +126,7 @@ pub const DecryptContext = struct {
         gen_num: u16,
         cfm: CipherMethod,
         ciphertext: []const u8,
-    ) Allocator.Error![]u8 {
+    ) DecryptError![]u8 {
         if (ciphertext.len == 0) {
             return gpa.alloc(u8, 0);
         }
@@ -533,42 +535,40 @@ fn aesCbcDecryptBlocks(comptime Aes: type, key: [Aes.key_bits / 8]u8, iv: [16]u8
     }
 }
 
-/// AES-CBC object decryption with 16-byte IV prefix and tolerant PKCS#7 unpadding.
-/// Never panics on truncated ciphertext, trailing unaligned bytes, or malformed padding.
+/// AES-CBC object decryption with 16-byte IV prefix and strict framing/PKCS#7 validation.
+/// Rejects truncated (<32B), non-16-byte-aligned, or invalidly padded non-empty payloads.
 fn decryptAesObject(
     comptime Aes: type,
     gpa: Allocator,
     key: [Aes.key_bits / 8]u8,
     ciphertext: []const u8,
-) Allocator.Error![]u8 {
+) DecryptError![]u8 {
     if (ciphertext.len < 32) {
-        return gpa.alloc(u8, 0);
+        return error.InvalidCiphertext;
     }
 
     const iv: [16]u8 = ciphertext[0..16].*;
     const payload = ciphertext[16..];
-    const aligned_len = (payload.len / 16) * 16;
+    if (payload.len % 16 != 0) {
+        return error.InvalidCiphertext;
+    }
 
-    const out = try gpa.alloc(u8, aligned_len);
+    const out = try gpa.alloc(u8, payload.len);
     errdefer gpa.free(out);
 
-    aesCbcDecryptBlocks(Aes, key, iv, payload[0..aligned_len], out);
+    aesCbcDecryptBlocks(Aes, key, iv, payload, out);
 
-    const pad = out[aligned_len - 1];
-    if (pad >= 1 and pad <= 16) {
-        var valid = true;
-        for (out[aligned_len - pad .. aligned_len]) |b| {
-            if (b != pad) {
-                valid = false;
-                break;
-            }
-        }
-        if (valid) {
-            return gpa.realloc(out, aligned_len - pad);
+    const pad = out[out.len - 1];
+    if (pad == 0 or pad > 16) {
+        return error.InvalidCiphertext;
+    }
+    for (out[out.len - pad .. out.len]) |b| {
+        if (b != pad) {
+            return error.InvalidCiphertext;
         }
     }
 
-    return out;
+    return gpa.realloc(out, out.len - pad);
 }
 
 fn hexNibble(c: u8) u8 {
@@ -891,15 +891,11 @@ test "AES edge cases: empty, full-block padding, truncated, non-block-aligned, a
     defer std.testing.allocator.free(empty);
     try std.testing.expectEqual(@as(usize, 0), empty.len);
 
-    // Truncated < 16 bytes (short IV)
-    const short_iv = try ctx.decryptString(std.testing.allocator, 1, 0, "short_iv");
-    defer std.testing.allocator.free(short_iv);
-    try std.testing.expectEqual(@as(usize, 0), short_iv.len);
+    // Truncated < 16 bytes (short IV) -> explicit InvalidCiphertext
+    try std.testing.expectError(error.InvalidCiphertext, ctx.decryptString(std.testing.allocator, 1, 0, "short_iv"));
 
-    // Exactly 16 bytes (IV only, zero payload blocks)
-    const iv_only = try ctx.decryptString(std.testing.allocator, 1, 0, "0123456789abcdef");
-    defer std.testing.allocator.free(iv_only);
-    try std.testing.expectEqual(@as(usize, 0), iv_only.len);
+    // Exactly 16 bytes (IV only, zero payload blocks) -> explicit InvalidCiphertext
+    try std.testing.expectError(error.InvalidCiphertext, ctx.decryptString(std.testing.allocator, 1, 0, "0123456789abcdef"));
 
     // Full 16-byte PKCS#7 padding block (encrypted empty string) -> 0 bytes, no leak
     var full_pad_ct: [32]u8 = undefined;
@@ -917,19 +913,18 @@ test "AES edge cases: empty, full-block padding, truncated, non-block-aligned, a
     // Explicit bad PKCS#7 padding (last byte = 2, second-to-last byte = 1) -> kept intact without panic
     var bad_pad_ct: [32]u8 = undefined;
     @memcpy(bad_pad_ct[0..16], &iv);
-    var bad_block = [16]u8{ 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 0x01, 0x02 };
+    const bad_block = [16]u8{ 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 0x01, 0x02 };
     var xored_bad: [16]u8 = undefined;
     for (0..16) |k| xored_bad[k] = bad_block[k] ^ iv[k];
     enc256.encrypt(bad_pad_ct[16..32], &xored_bad);
 
-    const bad_pad_out = try ctx.decryptString(std.testing.allocator, 1, 0, &bad_pad_ct);
-    defer std.testing.allocator.free(bad_pad_out);
-    try std.testing.expectEqualSlices(u8, &bad_block, bad_pad_out);
+    try std.testing.expectError(error.InvalidCiphertext, ctx.decryptString(std.testing.allocator, 1, 0, &bad_pad_ct));
 
-    // 16-byte IV + 16-byte block + 5 trailing garbage bytes (tolerant)
-    const trailing = try ctx.decryptStream(std.testing.allocator, 1, 0, null, "0123456789abcdef" ++ "fedcba9876543210" ++ "extra");
-    defer std.testing.allocator.free(trailing);
-    try std.testing.expect(trailing.len <= 16);
+    // 16-byte IV + 16-byte block + 5 trailing garbage bytes -> explicit InvalidCiphertext
+    try std.testing.expectError(
+        error.InvalidCiphertext,
+        ctx.decryptStream(std.testing.allocator, 1, 0, null, "0123456789abcdef" ++ "fedcba9876543210" ++ "extra"),
+    );
 }
 
 test "Per-object key derivation uses full 24-bit obj_num and 16-bit gen_num" {

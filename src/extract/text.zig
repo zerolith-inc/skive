@@ -399,26 +399,47 @@ pub const PageResolver = struct {
             .array => |arr| {
                 const cap = @min(arr.len, 4096);
                 if (cap == 0) return empty_tbl;
-                const dense = try a.alloc(?[]const u8, cap);
-                @memset(dense, null);
+                var dense: ?[]?[]const u8 = null;
                 var sparse: std.ArrayListUnmanaged(McidSparsePair) = .empty;
+                var elem_scratch = core.PageScratch{
+                    .backing_allocator = self.scratch.backing_allocator,
+                    .arena = std.heap.ArenaAllocator.init(self.scratch.backing_allocator),
+                    .retain_limit = 64 * 1024,
+                    .local_names = core.NameTable.initOverlay(self.scratch.backing_allocator, &self.doc.names),
+                    .objstm_cache = self.scratch.objstm_cache,
+                };
+                defer {
+                    self.scratch.objstm_cache = elem_scratch.objstm_cache;
+                    elem_scratch.objstm_cache = .{};
+                    elem_scratch.deinit();
+                }
                 for (arr[0..cap], 0..) |elem_entry, idx| {
-                    const elem_val = try resolveIndirectNonFatal(self.doc, self.scratch, elem_entry);
+                    elem_scratch.reset();
+                    const elem_val = try resolveIndirectNonFatal(self.doc, &elem_scratch, elem_entry);
                     const elem_dict = elem_val.asDict() orelse continue;
                     const at_entry = elem_dict.get(.ActualText) orelse continue;
-                    const at_val = try resolveIndirectNonFatal(self.doc, self.scratch, at_entry);
+                    const at_val = try resolveIndirectNonFatal(self.doc, &elem_scratch, at_entry);
                     const s = at_val.asString() orelse continue;
-                    dense[idx] = s.bytes;
-                    if (self.lookupDictDynamic(elem_dict, "K")) |k_entry| {
-                        const k_val = try resolveIndirectNonFatal(self.doc, self.scratch, k_entry);
+                    const copied = try a.dupe(u8, s.bytes);
+                    if (dense == null) {
+                        const buf = try a.alloc(?[]const u8, cap);
+                        @memset(buf, null);
+                        dense = buf;
+                    }
+                    dense.?[idx] = copied;
+                    if (if (elem_scratch.local_names.lookup("K")) |k_nid| elem_dict.get(k_nid) else null) |k_entry| {
+                        const k_val = try resolveIndirectNonFatal(self.doc, &elem_scratch, k_entry);
                         if (k_val.asInt()) |k_mcid| {
                             if (k_mcid >= 0 and k_mcid != @as(i64, @intCast(idx))) {
-                                try sparse.append(a, .{ .mcid = k_mcid, .raw_bytes = s.bytes });
+                                try sparse.append(a, .{ .mcid = k_mcid, .raw_bytes = copied });
                             }
                         }
                     }
                 }
-                return .{ .sp_key = sp_key, .dense = dense, .sparse = sparse.items };
+                if (dense) |buf| {
+                    return .{ .sp_key = sp_key, .dense = buf, .sparse = sparse.items };
+                }
+                return empty_tbl;
             },
             .dict => |elem_dict| {
                 const at_entry = elem_dict.get(.ActualText) orelse return empty_tbl;

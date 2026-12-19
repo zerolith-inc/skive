@@ -491,3 +491,14 @@ test "UniJIS-UCS2-H rejects undefined BMP codepoints while keeping defined Japan
         try std.testing.expectEqual(@as(u32, 0), st.cid);
     }
 }
+
+test "Adobe-CNS1 CID-to-Unicode decodes Big5 Level 1 Traditional Chinese CIDs" {
+    try std.testing.expectEqual(@as(?RosKind, .adobe_cns1), RosKind.fromRegistryOrdering("Adobe", "CNS1"));
+    try std.testing.expectEqual(@as(?u21, 0x0041), cidToUnicode(.adobe_cns1, 34));
+    try std.testing.expectEqual(@as(?u21, 0x6C5D), cidToUnicode(.adobe_cns1, 999));
+    try std.testing.expectEqual(@as(?u21, 0x6C57), cidToUnicode(.adobe_cns1, 1000));
+    try std.testing.expectEqual(@as(?u21, 0x626F), cidToUnicode(.adobe_cns1, 1200));
+    try std.testing.expectEqual(@as(?u21, 0x7D09), cidToUnicode(.adobe_cns1, 2000));
+    try std.testing.expectEqual(@as(?u21, 0x5718), cidToUnicode(.adobe_cns1, 4000));
+    try std.testing.expectEqual(@as(?u21, 0x7ACA), cidToUnicode(.adobe_cns1, 5887));
+}

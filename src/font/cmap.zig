@@ -195,6 +195,22 @@ pub const CMap = struct {
             codespaces.deinit(allocator);
             break :blk &identity_codespaces;
         } else try codespaces.toOwnedSlice(allocator);
+        errdefer if (cs_slice.len > 0 and cs_slice.ptr != (&identity_codespaces).ptr) allocator.free(cs_slice);
+
+        const bf_single_slice = try bf_single.toOwnedSlice(allocator);
+        errdefer if (bf_single_slice.len > 0) allocator.free(bf_single_slice);
+
+        const bf_ranges_slice = try bf_ranges.toOwnedSlice(allocator);
+        errdefer if (bf_ranges_slice.len > 0) allocator.free(bf_ranges_slice);
+
+        const utf8_pool_slice = try utf8_pool.toOwnedSlice(allocator);
+        errdefer if (utf8_pool_slice.len > 0) allocator.free(utf8_pool_slice);
+
+        const cid_single_slice = try cid_single.toOwnedSlice(allocator);
+        errdefer if (cid_single_slice.len > 0) allocator.free(cid_single_slice);
+
+        const cid_ranges_slice = try cid_ranges.toOwnedSlice(allocator);
+        errdefer if (cid_ranges_slice.len > 0) allocator.free(cid_ranges_slice);
 
         return .{
             .writing_mode = writing_mode,
@@ -202,11 +218,11 @@ pub const CMap = struct {
             .is_identity = is_identity,
             .use_cmap_name = owned_use_name,
             .codespaces = cs_slice,
-            .bf_single = try bf_single.toOwnedSlice(allocator),
-            .bf_ranges = try bf_ranges.toOwnedSlice(allocator),
-            .utf8_pool = try utf8_pool.toOwnedSlice(allocator),
-            .cid_single = try cid_single.toOwnedSlice(allocator),
-            .cid_ranges = try cid_ranges.toOwnedSlice(allocator),
+            .bf_single = bf_single_slice,
+            .bf_ranges = bf_ranges_slice,
+            .utf8_pool = utf8_pool_slice,
+            .cid_single = cid_single_slice,
+            .cid_ranges = cid_ranges_slice,
             .owns_memory = true,
         };
     }
@@ -1398,4 +1414,34 @@ test "CMap.inheritBase merges base codespaces with child extension codespaces" {
     const s3 = child.nextCode(&.{ 0xF0, 0x40 });
     try std.testing.expect(s3.matched);
     try std.testing.expectEqual(@as(u8, 2), s3.byte_len);
+}
+
+test "CMap.parse does not leak under any allocation failure" {
+    const sample =
+        \\/CMapName /TestUseCMap def
+        \\/BaseCMap usecmap
+        \\1 begincodespacerange
+        \\<0000> <FFFF>
+        \\endcodespacerange
+        \\2 beginbfchar
+        \\<0041> <0041>
+        \\<0042> <00420043>
+        \\endbfchar
+        \\1 beginbfrange
+        \\<0050> <0055> <0061>
+        \\endbfrange
+        \\1 begincidchar
+        \\<0010> 100
+        \\endcidchar
+        \\1 begincidrange
+        \\<0020> <0025> 200
+        \\endcidrange
+    ;
+    const Runner = struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            var cm = try CMap.parse(allocator, sample);
+            defer cm.deinit(allocator);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Runner.run, .{});
 }

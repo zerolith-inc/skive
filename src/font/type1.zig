@@ -6,8 +6,8 @@ const encoding = @import("encoding.zig");
 /// program to extract its built-in 256-entry `EncodingTable`. Returns `null` for CID-keyed
 /// CFF fonts (`/CIDFontType0C`), unsupported formats, or programs with no `/Encoding`.
 pub fn parseFontProgramEncoding(data: []const u8) ?encoding.EncodingTable {
-    if (isCffHeader(data)) {
-        return parseCffEncoding(data);
+    if (cffSlice(data)) |cff| {
+        return parseCffEncoding(cff);
     }
     return parseType1Encoding(data);
 }
@@ -16,6 +16,36 @@ fn isCffHeader(data: []const u8) bool {
     if (data.len < 4) return false;
     return data[0] == 1 and data[1] == 0 and data[2] >= 4 and data[2] <= data.len and data[3] >= 1 and data[3] <= 4;
 }
+
+fn cffSlice(data: []const u8) ?[]const u8 {
+    if (isCffHeader(data)) return data;
+    // OpenType CFF wrapper ('OTTO' sfnt header containing a 'CFF ' table).
+    if (data.len >= 12 and std.mem.eql(u8, data[0..4], "OTTO")) {
+        const num_tables: usize = std.mem.readInt(u16, data[4..6], .big);
+        const dir_end = 12 + num_tables * 16;
+        if (dir_end <= data.len) {
+            var i: usize = 0;
+            while (i < num_tables) : (i += 1) {
+                const rec = 12 + i * 16;
+                if (std.mem.eql(u8, data[rec .. rec + 4], "CFF ")) {
+                    const off: usize = std.mem.readInt(u32, data[rec + 8 ..][0..4], .big);
+                    const len: usize = std.mem.readInt(u32, data[rec + 12 ..][0..4], .big);
+                    if (off <= data.len and len <= data.len - off) {
+                        const sub = data[off .. off + len];
+                        if (isCffHeader(sub)) return sub;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    return null;
+}
+
+pub const RosStrings = struct {
+    registry: []const u8,
+    ordering: []const u8,
+};
 
 /// Extract the built-in `/Encoding` table from a PostScript Type 1 font program (PFA or PFB).
 /// Handles:
@@ -309,6 +339,8 @@ fn readBeVar(data: []const u8, off: usize, size: u8) usize {
 
 const TopDictInfo = struct {
     is_cid: bool = false,
+    ros_registry_sid: ?u16 = null,
+    ros_ordering_sid: ?u16 = null,
     charset_offset: usize = 0,
     encoding_offset: usize = 0,
     charstrings_offset: ?usize = null,
@@ -330,8 +362,14 @@ fn parseTopDict(dict: []const u8) TopDictInfo {
                 const b1 = dict[pos];
                 pos += 1;
                 if (b1 == 30) {
-                    // ROS operator => CID-keyed CFF font
+                    // ROS operator => CID-keyed CFF font (operands: registry SID, ordering SID, supplement)
                     info.is_cid = true;
+                    if (sp >= 3) {
+                        const reg = stack[sp - 3];
+                        const ord = stack[sp - 2];
+                        if (reg >= 0 and reg <= std.math.maxInt(u16)) info.ros_registry_sid = @intCast(reg);
+                        if (ord >= 0 and ord <= std.math.maxInt(u16)) info.ros_ordering_sid = @intCast(ord);
+                    }
                 }
             } else {
                 if (sp >= 1) {
@@ -405,10 +443,29 @@ fn parseTopDict(dict: []const u8) TopDictInfo {
     return info;
 }
 
-/// Extract the built-in 256-entry encoding from a non-CID CFF 1.0 (`FontFile3` `/Type1C`) program.
+/// Extract the `(Registry, Ordering)` strings from a CID-keyed CFF 1.0 (`CIDFontType0C` or OpenType `CFF `) ROS operator.
+pub fn parseCffRos(data: []const u8) ?RosStrings {
+    const cff = cffSlice(data) orelse return null;
+    const hdr_size: usize = cff[2];
+
+    const name_idx = CffIndex.parse(cff, hdr_size) orelse return null;
+    const top_dict_idx = CffIndex.parse(cff, name_idx.end_pos) orelse return null;
+    const string_idx = CffIndex.parse(cff, top_dict_idx.end_pos) orelse return null;
+
+    const top_dict_bytes = top_dict_idx.get(0) orelse return null;
+    const info = parseTopDict(top_dict_bytes);
+    if (!info.is_cid) return null;
+    const reg_sid = info.ros_registry_sid orelse return null;
+    const ord_sid = info.ros_ordering_sid orelse return null;
+    const reg = resolveSidName(string_idx, reg_sid) orelse return null;
+    const ord = resolveSidName(string_idx, ord_sid) orelse return null;
+    return .{ .registry = reg, .ordering = ord };
+}
+
+/// Extract the built-in 256-entry encoding from a non-CID CFF 1.0 (`FontFile3` `/Type1C` or OpenType `CFF `) program.
 /// Returns `null` for CID-keyed CFF fonts or malformed CFF data.
-pub fn parseCffEncoding(data: []const u8) ?encoding.EncodingTable {
-    if (!isCffHeader(data)) return null;
+pub fn parseCffEncoding(raw_data: []const u8) ?encoding.EncodingTable {
+    const data = cffSlice(raw_data) orelse return null;
     const hdr_size: usize = data[2];
 
     const name_idx = CffIndex.parse(data, hdr_size) orelse return null;
@@ -867,4 +924,38 @@ test "parseCffEncoding parses custom Format 0/1 encodings, custom charset, Strin
     // Malformed / truncated inputs return null without panicking.
     try std.testing.expectEqual(@as(?encoding.EncodingTable, null), parseFontProgramEncoding("short"));
     try std.testing.expectEqual(@as(?encoding.EncodingTable, null), parseCffEncoding(&.{ 1, 0, 4, 1, 0, 1 }));
+}
+
+test "parseCffRos extracts Registry and Ordering from CIDFontType0C and tolerates malformed input" {
+    const cff = [_]u8{
+        // Header
+        1, 0,   4, 1,
+        // Name INDEX (1 entry: "F")
+        0, 1,   1, 1,
+        2, 'F',
+        // Top DICT INDEX (1 entry: SID 391="Adobe", SID 392="Japan1", supp=6, op 12 30)
+        0, 1,
+        1, 1,   8,
+        0xF8, 0x1B, // 391 = (248-247)*256 + 27 + 108
+        0xF8, 0x1C, // 392
+        139 + 6, // 6
+        12,  30, // ROS
+        // String INDEX (2 entries: "Adobe", "Japan1")
+        0,   2,
+        1,   1,
+        6,   12,
+        'A', 'd',
+        'o', 'b',
+        'e', 'J',
+        'a', 'p',
+        'a', 'n',
+        '1',
+    };
+    const ros = parseCffRos(&cff) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("Adobe", ros.registry);
+    try std.testing.expectEqualStrings("Japan1", ros.ordering);
+    try std.testing.expect(parseCffEncoding(&cff) == null);
+    try std.testing.expect(parseCffRos(&.{}) == null);
+    try std.testing.expect(parseCffRos(&.{ 1, 0, 4, 9 }) == null);
+    try std.testing.expect(parseCffRos("OTTO\x00\x01\x00\x00\x00\x00\x00\x00CFF \x00\x00\x00\x00\xff\xff\xff\xff\x00\x00\x00\x10") == null);
 }

@@ -607,7 +607,7 @@ pub const ResourceTable = struct {
                 var group_end = i + 1;
                 while (group_end < annot_links.items.len and annot_links.items[group_end].ref.toKey() == key) : (group_end += 1) {}
 
-                if (!doc.isLinkAnnotWithoutAp(&scratch, ref)) {
+                if (!try doc.isLinkAnnotWithoutApChecked(&scratch, ref)) {
                     resolved_since_reset += 1;
                     if (resolved_since_reset >= 64) {
                         scratch.reset();
@@ -839,8 +839,13 @@ pub fn decodeFontDict(
     if (font_dict.get(.ToUnicode)) |tu_entry| {
         const tu_val = try resolveOrNull(doc, scratch, tu_entry);
         if (tu_val.asStream()) |st| {
-            if (try parseCMapStreamWithUseCMap(doc, scratch, out_alloc, st, 0)) |parsed_tu| {
-                fm.to_unicode = parsed_tu.cmap;
+            if (parseCMapStreamWithUseCMap(doc, scratch, out_alloc, st, 0)) |maybe_parsed| {
+                if (maybe_parsed) |parsed_tu| {
+                    fm.to_unicode = parsed_tu.cmap;
+                }
+            } else |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {},
             }
         }
     }
@@ -921,13 +926,19 @@ pub fn decodeFontDict(
                         if (desc_dict.get(.W)) |w_entry| {
                             const w_val = try resolveOrNull(doc, scratch, w_entry);
                             if (w_val.asArray()) |w_arr| {
-                                fm.cid_widths = try parseCidWidths(doc, scratch, out_alloc, w_arr);
+                                fm.cid_widths = parseCidWidths(doc, scratch, out_alloc, w_arr) catch |err| switch (err) {
+                                    error.OutOfMemory => return err,
+                                    else => .{},
+                                };
                             }
                         }
                         if (desc_dict.get(.W2)) |w2_entry| {
                             const w2_val = try resolveOrNull(doc, scratch, w2_entry);
                             if (w2_val.asArray()) |w2_arr| {
-                                fm.cid_v_metrics = try parseCidVerticalMetrics(doc, scratch, out_alloc, w2_arr);
+                                fm.cid_v_metrics = parseCidVerticalMetrics(doc, scratch, out_alloc, w2_arr) catch |err| switch (err) {
+                                    error.OutOfMemory => return err,
+                                    else => .{},
+                                };
                             }
                         }
                         // Load embedded `/FontFile2` reverse cmap (even when `/ToUnicode` is present,
@@ -942,7 +953,10 @@ pub fn decodeFontDict(
                         const need_tt_cmap = !has_predefined_unicode;
                         const need_tt_widths = (fm.cid_widths.ranges.len == 0 and !has_explicit_dw);
                         if (need_tt_cmap or need_tt_widths) {
-                            try loadEmbeddedTrueType(doc, scratch, out_alloc, desc_dict, &fm, need_tt_cmap, need_tt_widths, tu_missing_or_empty or tu_is_small_partial);
+                            loadEmbeddedTrueType(doc, scratch, out_alloc, desc_dict, &fm, need_tt_cmap, need_tt_widths, tu_missing_or_empty or tu_is_small_partial) catch |err| switch (err) {
+                                error.OutOfMemory => return err,
+                                else => {},
+                            };
                             if (fm.tt_gid_to_unicode != null or fm.tt_font != null) {
                                 if (desc_dict.get(.CIDToGIDMap)) |cgm_entry| {
                                     const cgm_val = try resolveOrNull(doc, scratch, cgm_entry);
@@ -956,6 +970,12 @@ pub fn decodeFontDict(
                                     }
                                 }
                             }
+                        }
+                        if (fm.cid_ros == null) {
+                            fm.cid_ros = loadEmbeddedCffRos(doc, scratch, desc_dict) catch |err| switch (err) {
+                                error.OutOfMemory => return err,
+                                else => null,
+                            };
                         }
                     }
                 }
@@ -1101,7 +1121,10 @@ pub fn decodeFontDict(
     const need_tt_cmap = (fm.encoding_table == null);
     const need_tt_widths = (!has_explicit_widths and fm.std14_fallback == null);
     if (need_tt_cmap or need_tt_widths) {
-        try loadEmbeddedTrueType(doc, scratch, out_alloc, font_dict, &fm, need_tt_cmap, need_tt_widths, tu_missing_or_empty);
+        loadEmbeddedTrueType(doc, scratch, out_alloc, font_dict, &fm, need_tt_cmap, need_tt_widths, tu_missing_or_empty) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {},
+        };
     }
 
     // Ensure non-CID fonts always have an encoding fallback when ToUnicode & TrueType cmap are absent.
@@ -1247,6 +1270,27 @@ fn resolveCidSpaceWidth(fm: *const font.FontMetrics) f32 {
     }
 
     return @min(@max(fm.default_width * 0.25, 200.0), 300.0);
+}
+
+fn loadEmbeddedCffRos(
+    doc: *const core.Document,
+    scratch: *core.PageScratch,
+    dict: core.DictView,
+) anyerror!?font.cjk.RosKind {
+    const fd_entry = dict.get(.FontDescriptor) orelse return null;
+    const fd_val = try resolveOrNull(doc, scratch, fd_entry);
+    const fd_dict = fd_val.asDict() orelse return null;
+    const ff3_entry = fd_dict.get(.FontFile3) orelse return null;
+    const ff3_val = try resolveOrNull(doc, scratch, ff3_entry);
+    const st = ff3_val.asStream() orelse return null;
+    if (st.data_len > max_partial_tu_type1_stream_bytes) return null;
+    const raw = doc.decodeStreamToBacking(scratch, st) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return null,
+    };
+    defer scratch.backing_allocator.free(raw);
+    const ros = font.type1.parseCffRos(raw) orelse return null;
+    return font.cjk.RosKind.fromRegistryOrdering(ros.registry, ros.ordering);
 }
 
 fn loadEmbeddedType1OrCffEncoding(

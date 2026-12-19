@@ -487,14 +487,17 @@ pub const TrueTypeFont = struct {
     }
 };
 
+const max_collect_steps: u32 = 131_072;
+
 const DenseCollector = struct {
     dense: []u21,
 
-    fn put(self: *DenseCollector, gid: u16, cp: u21) void {
-        if (gid == 0 or gid >= self.dense.len) return;
+    fn put(self: *DenseCollector, gid: u16, cp: u21) bool {
+        if (gid == 0 or gid >= self.dense.len) return true;
         if (self.dense[gid] == 0 or cp < self.dense[gid]) {
             self.dense[gid] = cp;
         }
+        return true;
     }
 };
 
@@ -504,12 +507,15 @@ const SparseCollector = struct {
     oom: bool,
     limit: u32,
 
-    fn put(self: *SparseCollector, gid: u16, cp: u21) void {
-        if (self.oom or gid == 0) return;
-        if (self.list.items.len >= 131_072) return;
+    fn put(self: *SparseCollector, gid: u16, cp: u21) bool {
+        if (self.oom) return false;
+        if (gid == 0) return true;
+        if (self.list.items.len >= max_collect_steps) return false;
         self.list.append(self.allocator, .{ .gid = gid, .codepoint = cp }) catch {
             self.oom = true;
+            return false;
         };
+        return self.list.items.len < max_collect_steps;
     }
 };
 
@@ -517,7 +523,7 @@ fn collectSubtable(
     sel: SelectedCmap,
     max_gids: u32,
     ctx: anytype,
-    comptime put_fn: fn (@TypeOf(ctx), u16, u21) void,
+    comptime put_fn: fn (@TypeOf(ctx), u16, u21) bool,
 ) void {
     switch (sel.format) {
         4 => collectFormat4(sel.subtable, sel.is_symbol, ctx, put_fn),
@@ -576,7 +582,7 @@ fn collectFormat4(
     sub: []const u8,
     is_symbol: bool,
     ctx: anytype,
-    comptime put_fn: fn (@TypeOf(ctx), u16, u21) void,
+    comptime put_fn: fn (@TypeOf(ctx), u16, u21) bool,
 ) void {
     if (sub.len < 14) return;
     const seg_count_x2: usize = readU16Be(sub, 6);
@@ -589,8 +595,9 @@ fn collectFormat4(
     const range_off: usize = delta_off + seg_count_x2;
     if (range_off + seg_count_x2 > sub.len) return;
 
+    var steps: u32 = 0;
     var s: usize = 0;
-    while (s < seg_count) : (s += 1) {
+    outer: while (s < seg_count) : (s += 1) {
         const end_code = readU16Be(sub, end_off + s * 2);
         const start_code = readU16Be(sub, start_off + s * 2);
         if (start_code == 0xFFFF and end_code == 0xFFFF) break;
@@ -602,6 +609,8 @@ fn collectFormat4(
 
         var c: u32 = start_code;
         while (c <= end_code) : (c += 1) {
+            if (steps >= max_collect_steps) break :outer;
+            steps += 1;
             const c16: u16 = @intCast(c);
             const gid: u16 = blk: {
                 if (id_range_offset == 0) {
@@ -620,7 +629,7 @@ fn collectFormat4(
                 continue
             else
                 @intCast(c);
-            put_fn(ctx, gid, cp);
+            if (!put_fn(ctx, gid, cp)) break :outer;
         }
     }
 }
@@ -657,7 +666,7 @@ fn collectFormat12(
     sub: []const u8,
     max_gids: u32,
     ctx: anytype,
-    comptime put_fn: fn (@TypeOf(ctx), u16, u21) void,
+    comptime put_fn: fn (@TypeOf(ctx), u16, u21) bool,
 ) void {
     if (sub.len < 16) return;
     const raw_groups = readU32Be(sub, 12);
@@ -665,8 +674,9 @@ fn collectFormat12(
     const num_groups: usize = @min(raw_groups, max_groups);
     const cap_span: u32 = if (max_gids > 0) max_gids else 65535;
 
+    var steps: u32 = 0;
     var g: usize = 0;
-    while (g < num_groups) : (g += 1) {
+    outer: while (g < num_groups) : (g += 1) {
         const off = 16 + g * 12;
         const start_cc = readU32Be(sub, off);
         const end_cc = readU32Be(sub, off + 4);
@@ -680,11 +690,13 @@ fn collectFormat12(
 
         var i: u32 = 0;
         while (i < span) : (i += 1) {
+            if (steps >= max_collect_steps) break :outer;
+            steps += 1;
             const cc = start_cc + i;
             if (cc >= 0xD800 and cc <= 0xDFFF) continue;
             const gid: u16 = @intCast(start_gid + i);
             if (gid != 0) {
-                put_fn(ctx, gid, @intCast(cc));
+                if (!put_fn(ctx, gid, @intCast(cc))) break :outer;
             }
         }
     }
@@ -731,7 +743,7 @@ fn collectFormat6(
     is_mac_roman: bool,
     is_symbol: bool,
     ctx: anytype,
-    comptime put_fn: fn (@TypeOf(ctx), u16, u21) void,
+    comptime put_fn: fn (@TypeOf(ctx), u16, u21) bool,
 ) void {
     if (sub.len < 10) return;
     const first_code: u32 = readU16Be(sub, 6);
@@ -748,7 +760,7 @@ fn collectFormat6(
             if (code > 0xFF) break;
             const cp = encoding.baseCodepoint(.mac_roman, @intCast(code));
             if (cp != 0) {
-                put_fn(ctx, gid, cp);
+                if (!put_fn(ctx, gid, cp)) return;
             }
         } else {
             if (code > 0xFFFF) break;
@@ -758,7 +770,7 @@ fn collectFormat6(
                 continue
             else
                 @intCast(code);
-            put_fn(ctx, gid, cp);
+            if (!put_fn(ctx, gid, cp)) return;
         }
     }
 }
@@ -779,7 +791,7 @@ fn lookupFormat0(sub: []const u8, cp: u21) ?u16 {
 fn collectFormat0(
     sub: []const u8,
     ctx: anytype,
-    comptime put_fn: fn (@TypeOf(ctx), u16, u21) void,
+    comptime put_fn: fn (@TypeOf(ctx), u16, u21) bool,
 ) void {
     if (sub.len < 262) return;
     var b: usize = 0;
@@ -788,7 +800,7 @@ fn collectFormat0(
         if (gid == 0) continue;
         const cp = encoding.baseCodepoint(.mac_roman, @intCast(b));
         if (cp != 0) {
-            put_fn(ctx, gid, cp);
+            if (!put_fn(ctx, gid, cp)) return;
         }
     }
 }
@@ -1098,4 +1110,42 @@ test "TrueTypeFont.buildSimpleEncodingTable maps (3,0) Symbol -> (3,1) Unicode a
     try std.testing.expectEqualStrings("α", enc_dual.lookup(0x21).utf8Slice());
     try std.testing.expectEqualStrings("β", enc_dual.lookup(0x22).utf8Slice());
     try std.testing.expect(enc_dual.lookup(0x23).isEmpty());
+}
+
+test "TrueTypeFont collectFormat4 caps work on 500 overlapping 0..0xFFFF segments" {
+    const seg_count: usize = 500;
+    const seg_x2: usize = seg_count * 2;
+    const total_len: usize = 14 + seg_x2 + 2 + seg_x2 + seg_x2 + seg_x2;
+    const sub = try std.testing.allocator.alloc(u8, total_len);
+    defer std.testing.allocator.free(sub);
+    @memset(sub, 0);
+    std.mem.writeInt(u16, sub[0..2], 4, .big);
+    std.mem.writeInt(u16, sub[2..4], @intCast(total_len), .big);
+    std.mem.writeInt(u16, sub[6..8], @intCast(seg_x2), .big);
+    const end_off: usize = 14;
+    const start_off: usize = end_off + seg_x2 + 2;
+    const delta_off: usize = start_off + seg_x2;
+    for (0..seg_count) |i| {
+        if (i + 1 == seg_count) {
+            std.mem.writeInt(u16, sub[end_off + i * 2 ..][0..2], 0xFFFF, .big);
+            std.mem.writeInt(u16, sub[start_off + i * 2 ..][0..2], 0xFFFF, .big);
+        } else {
+            std.mem.writeInt(u16, sub[end_off + i * 2 ..][0..2], 0xFFFE, .big);
+            std.mem.writeInt(u16, sub[start_off + i * 2 ..][0..2], 0x0000, .big);
+            std.mem.writeInt(u16, sub[delta_off + i * 2 ..][0..2], 1, .big);
+        }
+    }
+    var entries: std.ArrayListUnmanaged(GidUnicodeEntry) = .empty;
+    defer entries.deinit(std.testing.allocator);
+    var collector = SparseCollector{
+        .allocator = std.testing.allocator,
+        .list = &entries,
+        .oom = false,
+        .limit = 131_072,
+    };
+    const start_ns = std.Io.Clock.Timestamp.now(std.testing.io, .awake);
+    collectFormat4(sub, false, &collector, SparseCollector.put);
+    const end_ns = std.Io.Clock.Timestamp.now(std.testing.io, .awake);
+    const elapsed_ns = start_ns.durationTo(end_ns).raw.nanoseconds;
+    try std.testing.expect(elapsed_ns < 10_000_000);
 }

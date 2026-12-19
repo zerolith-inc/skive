@@ -608,13 +608,13 @@ fn parseAsciiXRefTable(
 
                             switch (gen_tok) {
                                 .int => |g_i64| {
-                                    if (g_i64 < 0 or g_i64 > std.math.maxInt(u16)) return error.InvalidXRef;
-                                    gen_u16 = @intCast(g_i64);
+                                    if (g_i64 < 0) return error.InvalidXRef;
+                                    gen_u16 = @intCast(@min(g_i64, std.math.maxInt(u16)));
                                     const flag_tok = lex.next() catch return error.UnexpectedEof;
                                     switch (flag_tok) {
                                         .keyword => |fkw| {
                                             if (fkw.len == 1 and (fkw[0] == 'n' or fkw[0] == 'f')) {
-                                                flag_char = fkw[0];
+                                                flag_char = if (entry_off_i64 == 0 and g_i64 >= 65535) 'f' else fkw[0];
                                             } else {
                                                 // Might be a premature new subsection or `trailer`; rewind!
                                                 lex.pos = entry_saved;
@@ -630,11 +630,11 @@ fn parseAsciiXRefTable(
                                 .keyword => |kw| {
                                     // Tolerate missing space between gen and flag, e.g. `00000n` or `65535f`.
                                     if (kw.len >= 2 and (kw[kw.len - 1] == 'n' or kw[kw.len - 1] == 'f')) {
-                                        const parsed_gen = std.fmt.parseInt(u16, kw[0 .. kw.len - 1], 10) catch {
+                                        const parsed_gen = std.fmt.parseInt(u32, kw[0 .. kw.len - 1], 10) catch {
                                             return error.InvalidXRef;
                                         };
-                                        gen_u16 = parsed_gen;
-                                        flag_char = kw[kw.len - 1];
+                                        gen_u16 = @intCast(@min(parsed_gen, std.math.maxInt(u16)));
+                                        flag_char = if (entry_off_i64 == 0 and parsed_gen >= 65535) 'f' else kw[kw.len - 1];
                                     } else {
                                         return error.InvalidXRef;
                                     }
@@ -2328,4 +2328,38 @@ test "loadXRef reconstructs when /Encrypt XRef entry offset is shifted even if >
     try std.testing.expect(xr.reconstructed);
     try std.testing.expectEqual(@as(u64, o5), xr.entries[5].payload_a);
     try std.testing.expect(xr.trailer.getRef(.Encrypt) != null);
+}
+
+test "loadXRef tolerates 65536 generation overflow in free/zero-offset ASCII XRef entries (InDesign quirk)" {
+    const gpa = std.testing.allocator;
+    const pdf =
+        "%PDF-1.4\n" ++
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n" ++
+        "2 0 obj << /Type /Pages /Kids [4 0 R] /Count 1 >> endobj\n" ++
+        "4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n";
+    var buf: std.ArrayListUnmanaged(u8) = .empty;
+    defer buf.deinit(gpa);
+    try buf.appendSlice(gpa, pdf);
+    const off1 = std.mem.indexOf(u8, buf.items, "1 0 obj").?;
+    const off2 = std.mem.indexOf(u8, buf.items, "2 0 obj").?;
+    const off4 = std.mem.indexOf(u8, buf.items, "4 0 obj").?;
+    const xref1 = buf.items.len;
+    try buf.print(
+        gpa,
+        "xref\n0 5\n0000000000 65535 f \n{d:0>10} 00000 n \n{d:0>10} 00000 n \n0000000000 65536 n \n{d:0>10} 00000 n \n" ++
+            "trailer << /Size 5 /Root 1 0 R >>\nstartxref\n{d}\n%%EOF\n",
+        .{ off1, off2, off4, xref1 },
+    );
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var names = NameTable.init(gpa);
+    defer names.deinit();
+    const src = ByteSource.fromMemory(buf.items);
+    const h = try parseHeader(src);
+    const xr = try loadXRef(gpa, arena.allocator(), &names, src, h, .{});
+    defer gpa.free(xr.entries);
+    try std.testing.expect(!xr.reconstructed);
+    try std.testing.expect(xr.entries[3].kind == .free);
+    try std.testing.expect(xr.entries[4].kind == .in_file);
+    try std.testing.expectEqual(@as(u64, off4), xr.entries[4].payload_a);
 }

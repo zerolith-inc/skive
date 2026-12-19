@@ -143,7 +143,8 @@ pub const PageTape = struct {
                     const is_rotated_vert = (@abs(g_dy) > @abs(g_dx));
                     const is_reversed_x = (!is_rotated_vert and g_dx < -1e-4);
                     const ref_space = @max(q.space_width, prev_space_width);
-                    const space_thresh = if (ref_space > 0.1) @max(0.05 * fs, 0.35 * ref_space) else 0.20 * fs;
+                    const eff_fs = if (ref_space > 0.1) @min(fs, ref_space * 3.6) else fs;
+                    const space_thresh = @max(0.20 * eff_fs, 0.35 * ref_space);
                     if (is_rotated_vert) {
                         const dx_b = @abs(q.origin_x - prev_origin_x);
                         if (dx_b > 0.55 * max_fs) {

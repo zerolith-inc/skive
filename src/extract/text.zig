@@ -434,6 +434,16 @@ pub const PageResolver = struct {
                                 try sparse.append(a, .{ .mcid = k_mcid, .raw_bytes = copied });
                                 wrote_sparse = true;
                             }
+                        } else if (k_val.asArray()) |k_arr| {
+                            for (k_arr) |k_item| {
+                                const ki = try resolveIndirectNonFatal(self.doc, &elem_scratch, k_item);
+                                if (ki.asInt()) |kv| {
+                                    if (kv >= 0) {
+                                        try sparse.append(a, .{ .mcid = kv, .raw_bytes = copied });
+                                        wrote_sparse = true;
+                                    }
+                                }
+                            }
                         }
                     }
                     if (!wrote_sparse) {

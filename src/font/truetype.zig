@@ -465,6 +465,8 @@ pub const TrueTypeFont = struct {
                 if (gid == 0 or gid >= cap_gids) continue;
                 const cp: u21 = if (code < 0x80)
                     @intCast(code)
+                else if (spec.enc_id == 2 and code >= 0xA0 and code <= 0xDF)
+                    (cjk.cidToUnicode(.adobe_japan1, 326 + (code - 0xA0)) orelse continue)
                 else blk: {
                     const cid = spec.cmap_tbl.lookup(@intCast(code)) orelse continue;
                     break :blk cjk.cidToUnicode(spec.ros, cid) orelse continue;

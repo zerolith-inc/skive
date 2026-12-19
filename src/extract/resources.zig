@@ -177,14 +177,12 @@ pub const NamedCryptFilter = struct {
 pub const CryptoAdapter = struct {
     ctx: crypto.DecryptContext,
     encrypt_obj_ref: ?core.ObjRef = null,
-    cf_entries: []NamedCryptFilter = &.{},
-    cf_len: usize = 0,
+    cf_entries: []const NamedCryptFilter = &.{},
 
     pub fn deinit(self: *CryptoAdapter, gpa: std.mem.Allocator) void {
         if (self.cf_entries.len > 0) {
             gpa.free(self.cf_entries);
             self.cf_entries = &.{};
-            self.cf_len = 0;
         }
     }
 
@@ -326,12 +324,11 @@ pub const CryptoAdapter = struct {
             },
         };
 
-        const cf_slice: []NamedCryptFilter = if (cf_list.items.len > 0) try cf_list.toOwnedSlice(gpa) else @constCast(@as([]const NamedCryptFilter, &.{}));
+        const cf_slice: []const NamedCryptFilter = if (cf_list.items.len > 0) try cf_list.toOwnedSlice(gpa) else &.{};
         return CryptoAdapter{
             .ctx = dctx,
             .encrypt_obj_ref = encrypt_obj_ref,
             .cf_entries = cf_slice,
-            .cf_len = cf_slice.len,
         };
     }
 
@@ -370,7 +367,7 @@ pub const CryptoAdapter = struct {
             if (cname == .Identity) {
                 cfm_override = .none;
             } else {
-                for (self.cf_entries[0..self.cf_len]) |ce| {
+                for (self.cf_entries) |ce| {
                     if (ce.name == cname) {
                         cfm_override = ce.cfm;
                         break;

@@ -924,7 +924,7 @@ fn syntheticFffdMatchingExtract(pdf_ptr: ?[*]const u8, pdf_len: usize, _: u32, _
     const bytes = (pdf_ptr orelse return @intFromEnum(abi.SkiveErrorCode.invalid_arg))[0..pdf_len];
     _ = skive.parseHeader(bytes) catch return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
     const doc = matchSyntheticDoc(bytes) orelse return @intFromEnum(abi.SkiveErrorCode.invalid_pdf);
-    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/fffd-vs-clean.pdf")) doc.pdftotext_text else doc.expected_utf8;
+    const text = if (std.mem.eql(u8, doc.rel_path, "synthetic/report-en.pdf")) "Quarterly Financial Report FY2026: Revenue reached $42,500,000 across global markets. \u{FFFD}" else doc.expected_utf8;
     return syntheticEmit(doc, text, out_buf, stats);
 }
 
